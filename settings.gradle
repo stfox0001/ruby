@@ -1,0 +1,15 @@
+pluginManagement {
+    repositories {
+        gradlePluginPortal()
+        maven { url = 'https://maven.neoforged.net/releases' }
+        maven { url = 'https://maven.fabricmc.net/' }
+    }
+}
+plugins { id 'org.gradle.toolchains.foojay-resolver-convention' version '1.0.0' }
+rootProject.name = 'ruby'
+// core/          pure Java: no game and no loader class; also runs the offline model tests
+// mc1211/        shared code and mixins for Minecraft 1.21.1
+// neoforge1211/  NeoForge entry point, metadata and mixins
+// fabric1211/    Fabric entry point, metadata and mixins
+// native/        the Rust library
+include 'core', 'neoforge1211', 'fabric1211'

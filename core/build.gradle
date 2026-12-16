@@ -1,0 +1,14 @@
+// Pure Java part of rustcore: no Minecraft and no loader on the class path, so a game class used here fails the build.
+// The loader projects compile these same sources into their own copy (see ../forge1201/build.gradle).
+// Offline model tests: gradle :core:modelTest (plain programs, no JUnit, nothing to download).
+plugins { id 'java' }
+layout.buildDirectory = rootProject.layout.buildDirectory.dir('core')
+java.toolchain.languageVersion = JavaLanguageVersion.of(17)
+tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
+tasks.named('test') { enabled = false }
+tasks.register('modelTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the offline model tests of rustcore.free (rustcore.free.ModelTest).'
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'rustcore.free.ModelTest'
+}

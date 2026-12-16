@@ -1,0 +1,25 @@
+// Fabric 1.21.1, Fabric Loader only (no Fabric API). Same layout as fabric1201: core/ + mc1211/ + fabric1211/, Mojang names in the
+// source, intermediary names in the jar (Loom).
+plugins {
+    id 'fabric-loom' version '1.17.21'
+}
+version = '1.0.0'
+base.archivesName = 'rustcore-fabric1211'
+layout.buildDirectory = rootProject.layout.buildDirectory.dir('fabric1211')
+java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+sourceSets {
+    main {
+        java.srcDirs = ['../core/src/main/java', '../mc1211/src/main/java', 'src/main/java']
+        resources.srcDirs = ['../mc1211/src/main/resources', 'src/main/resources']
+    }
+}
+loom { accessWidenerPath = file('src/main/resources/rustcore.accesswidener') }
+dependencies {
+    minecraft 'com.mojang:minecraft:1.21.1'
+    mappings loom.officialMojangMappings()
+    modImplementation 'net.fabricmc:fabric-loader:0.20.1'
+}
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.compilerArgs << '-Xmaxerrs' << '5000'
+}

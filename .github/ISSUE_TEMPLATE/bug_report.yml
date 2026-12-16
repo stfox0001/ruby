@@ -1,0 +1,41 @@
+name: Bug report / 回報問題
+description: Report a crash, a bug or a slowdown / 回報當機、錯誤或變慢
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Ruby version and Minecraft version / Ruby 和 Minecraft 版本
+      placeholder: Ruby 1.0.0, Minecraft 1.20.1
+    validations:
+      required: true
+  - type: dropdown
+    id: loader
+    attributes:
+      label: Mod loader / 載入器
+      options:
+        - Forge
+        - NeoForge
+        - Fabric
+    validations:
+      required: true
+  - type: input
+    id: pack
+    attributes:
+      label: Modpack name and version, or mod list / 模組包名稱和版本，或模組清單
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and how can it be repeated? / 發生什麼事？怎麼重現？
+    validations:
+      required: true
+  - type: input
+    id: without
+    attributes:
+      label: Does it also happen without Ruby? / 拿掉 Ruby 後還會發生嗎？
+  - type: textarea
+    id: files
+    attributes:
+      label: Logs / 紀錄檔
+      description: |
+        Run `/ruby report` on the server and attach the zip file, plus `logs/latest.log` and the crash report if there is one. Issues are public: check latest.log for player names and IP addresses first.
+        在伺服器執行 `/ruby report`，附上 zip 檔、`logs/latest.log`，以及當機報告（如果有）。這裡是公開的，請先檢查 latest.log 裡有沒有玩家名稱和 IP。

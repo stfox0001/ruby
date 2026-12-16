@@ -1,0 +1,178 @@
+// One jar for NeoForge 1.21.1 and Fabric 1.21.1. NeoForge runs on Mojang names and Fabric on intermediary names, so the jar holds two copies:
+//   rustcore/**              the NeoForge copy, with META-INF/neoforge.mods.toml and META-INF/accesstransformer.cfg
+//   rustcore/fabric1211/**   the Fabric copy, with fabric.mod.json and rustcore.accesswidener
+//   rustcore/NativeLib.class and the Rust library are shared by both
+//
+// Build: gradlew build -> build/libs/ruby-1.0.0-mc1.21.1.jar        Model tests: gradlew :core:modelTest
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
+import groovy.json.JsonSlurper
+import org.objectweb.asm.AnnotationVisitor
+import org.objectweb.asm.ClassReader
+import org.objectweb.asm.ClassVisitor
+import org.objectweb.asm.ClassWriter
+import org.objectweb.asm.Opcodes
+import org.objectweb.asm.commons.ClassRemapper
+import org.objectweb.asm.commons.Remapper
+
+buildscript {
+    repositories { mavenCentral() }
+    dependencies { classpath 'org.ow2.asm:asm-commons:9.7.1' }
+}
+
+plugins { id 'base' }
+
+version = '1.0.0'
+
+/** The Rust library for the system of this build: rustcore.dll on Windows, librustcore.so on Linux. Local paths are kept out of it. */
+def WINDOWS = System.getProperty('os.name').toLowerCase().startsWith('windows')
+def cargoBuild = tasks.register('cargoBuild', Exec) {
+    workingDir 'native'
+    commandLine 'cargo', 'build', '--release', '--lib'
+    environment 'CARGO_TARGET_DIR', layout.buildDirectory.dir('cargo').get().asFile.path
+    def home = System.getProperty('user.home')
+    environment 'CARGO_ENCODED_RUSTFLAGS', [System.getenv('RUSTUP_HOME') ?: "$home/.rustup", System.getenv('CARGO_HOME') ?: "$home/.cargo", file('native').path, projectDir.path, home]
+        .collect { "--remap-path-prefix=${new File(it).path}=." }.reverse().join('\u001f')
+    inputs.files fileTree('native') { include 'src/**', 'Cargo.toml', 'Cargo.lock' }
+    outputs.file layout.buildDirectory.file(WINDOWS ? 'cargo/release/rustcore.dll' : 'cargo/release/librustcore.so')
+}
+
+/** Moves the Fabric 1.21.1 copy from rustcore/ to rustcore/fabric1211/, except NativeLib. Strings that name mixins or loader classes move too. */
+class Relocate extends Remapper {
+    static final String TO = 'rustcore/fabric1211/'
+    static final List<String> MOVED_STRINGS = ['mixin', 'loader']
+
+    @Override
+    String map(String name) {
+        if (name.startsWith('rustcore/') && name != 'rustcore/NativeLib' && !name.startsWith(TO)) return TO + name.substring('rustcore/'.length())
+        return name
+    }
+
+    @Override
+    Object mapValue(Object value) {
+        if (value instanceof String) {
+            String s = (String) value
+            for (String p : MOVED_STRINGS) {
+                if (s.startsWith('rustcore.' + p + '.')) return 'rustcore.fabric1211.' + s.substring('rustcore.'.length())
+                if (s.startsWith('rustcore/' + p + '/')) return TO + s.substring('rustcore/'.length())
+            }
+            return s
+        }
+        return super.mapValue(value)
+    }
+}
+
+/** Internal names of the classes with @Mixin in a jar. */
+static Set<String> mixinClasses(File jar) {
+    Set<String> found = new TreeSet<>()
+    new ZipFile(jar).withCloseable { zip ->
+        zip.entries().each { e ->
+            if (!e.name.endsWith('.class') || !e.name.startsWith('rustcore/mixin/')) return
+            new ClassReader(zip.getInputStream(e).bytes).accept(new ClassVisitor(Opcodes.ASM9) {
+                @Override
+                AnnotationVisitor visitAnnotation(String desc, boolean visible) {
+                    if (desc == 'Lorg/spongepowered/asm/mixin/Mixin;') found.add(e.name - '.class')
+                    return null
+                }
+            }, ClassReader.SKIP_CODE)
+        }
+    }
+    return found
+}
+
+/** Every class with @Mixin must be in one of the configs of its loader, and every entry of the configs must exist. */
+static void checkMixins(File jar, List<String> configNames, Collection<String> notListed) {
+    Set<String> listed = new TreeSet<>()
+    Set<String> unlistedOk = new TreeSet<>()
+    new ZipFile(jar).withCloseable { zip ->
+        for (String configName : configNames) {
+            Map config = (Map) new JsonSlurper().parseText(zip.getInputStream(zip.getEntry(configName)).getText('UTF-8'))
+            String pkg = ((String) config.package).replace('.', '/') + '/'
+            listed.addAll(((List<String>) config.mixins).collect { pkg + it.replace('.', '/') })
+            unlistedOk.addAll(notListed.collect { pkg + it.replace('.', '/') })
+        }
+    }
+    Set<String> present = mixinClasses(jar)
+    Set<String> missing = listed - present
+    Set<String> unlisted = present - listed - unlistedOk
+    if (missing || unlisted) throw new GradleException("$configNames in ${jar.name}: listed but not in the jar: $missing; in the jar but not listed: $unlisted")
+}
+
+/** Shared mixins that only exist for Forge/NeoForge mods (as in the 1.20.1 build): Radium's section search and the Forge test mod hordelab. */
+/** Fabric only: NeoForge has its own Holder.Reference.hashCode. */
+def NOT_ON_NEOFORGE = ['free.PoiTypeHashMixin']
+def NOT_ON_FABRIC = ['RadiumSectionMixin', 'region.PathLabMixin']
+
+/** Data files both copies read at the same resource path: one file serves both, and both jars must have the same bytes. */
+static boolean sharedData(String name) {
+    return ((name.startsWith('rustcore/scan/') || name.startsWith('rustcore/known/')) && !name.endsWith('.class')) ||
+        name.startsWith('assets/ruby/') || name == 'rustcore/rustcore.dll' || name.startsWith('rustcore/linux-x86_64/')
+}
+
+tasks.register('oneJar') {
+    group = 'build'
+    description = 'Merges the NeoForge 1.21.1 jar and the relocated Fabric 1.21.1 jar into one jar.'
+    dependsOn ':neoforge1211:jar', ':fabric1211:remapJar'
+    def neoFile = layout.buildDirectory.file('neoforge1211/libs/rustcore-neoforge1211-1.0.0.jar').get().asFile
+    def fabricFile = layout.buildDirectory.file('fabric1211/libs/rustcore-fabric1211-1.0.0.jar').get().asFile
+    def out = layout.buildDirectory.file('libs/ruby-1.0.0-mc1.21.1.jar')
+    inputs.files(neoFile, fabricFile)
+    outputs.file(out)
+    doLast {
+        File neo = neoFile, fabric = fabricFile, merged = out.get().asFile
+        checkMixins(neo, ['rustcore.mixins.json', 'rustcore.cells.mixins.json', 'rustcore.ordered.mixins.json'], NOT_ON_NEOFORGE)
+        checkMixins(fabric, ['rustcore.fabric.mixins.json', 'rustcore.cells.fabric.mixins.json', 'rustcore.ordered.fabric.mixins.json'], NOT_ON_FABRIC)
+        merged.parentFile.mkdirs()
+        Set<String> written = new HashSet<>()
+        Map<String, byte[]> shared = [:]
+        int moved = 0
+        new ZipOutputStream(new FileOutputStream(merged)).withCloseable { zip ->
+            def put = { String name, byte[] data ->
+                if (!written.add(name)) throw new GradleException("two files named $name")
+                zip.putNextEntry(new ZipEntry(name))
+                zip.write(data)
+                zip.closeEntry()
+            }
+            new ZipFile(neo).withCloseable { jar ->
+                jar.entries().each { e ->
+                    if (e.directory) return
+                    byte[] data = jar.getInputStream(e).bytes
+                    if (sharedData(e.name)) shared[e.name] = data
+                    put(e.name, data)
+                }
+            }
+            Relocate relocate = new Relocate()
+            new ZipFile(fabric).withCloseable { jar ->
+                jar.entries().each { e ->
+                    if (e.directory) return
+                    String name = e.name
+                    byte[] data = jar.getInputStream(e).bytes
+                    // The NeoForge copy's manifest, pack.mcmeta and NativeLib serve both.
+                    if (name == 'META-INF/MANIFEST.MF' || name == 'pack.mcmeta' || name == 'rustcore/NativeLib.class') return
+                    if (sharedData(name) && written.contains(name)) {
+                        if (!Arrays.equals(shared[name], data)) throw new GradleException("$name differs between the NeoForge and the Fabric jar")
+                        return
+                    }
+                    if (name.startsWith('rustcore/') && name.endsWith('.class')) {
+                        ClassWriter writer = new ClassWriter(0)
+                        new ClassReader(data).accept(new ClassRemapper(writer, relocate), 0)
+                        put(relocate.map(name - '.class') + '.class', writer.toByteArray())
+                        moved++
+                    } else if (name == 'fabric.mod.json' || name == 'rustcore.fabric.mixins.json' || name == 'rustcore.cells.fabric.mixins.json' || name == 'rustcore.ordered.fabric.mixins.json') {
+                        String text = new String(data, 'UTF-8')
+                            .replace('"rustcore.loader.', '"rustcore.fabric1211.loader.')
+                            .replace('"rustcore.mixin', '"rustcore.fabric1211.mixin')
+                            .replace('rustcore/mixin/', 'rustcore/fabric1211/mixin/')
+                        put(name, text.getBytes('UTF-8'))
+                    } else {
+                        put(name, data)
+                    }
+                }
+            }
+        }
+        logger.lifecycle("one jar: ${merged} (${merged.length()} bytes, ${moved} Fabric classes under rustcore/fabric1211/)")
+    }
+}
+
+tasks.named('assemble') { dependsOn 'oneJar' }

@@ -1,0 +1,46 @@
+// NeoForge 1.21.1 (21.1.x). Compiles core/, mc1211/ and neoforge1211/ against NeoForge with Mojang names. NeoForge runs with Mojang
+// names, so the jar keeps them: no SRG remap and no mixin refmap.
+plugins {
+    id 'java-library'
+    id 'net.neoforged.moddev' version '2.0.149'
+}
+version = '1.0.0'
+base.archivesName = 'rustcore-neoforge1211'
+layout.buildDirectory = rootProject.layout.buildDirectory.dir('neoforge1211')
+java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+sourceSets {
+    main {
+        java.srcDirs = ['../core/src/main/java', '../mc1211/src/main/java', 'src/main/java']
+        resources.srcDirs = ['../mc1211/src/main/resources', 'src/main/resources']
+    }
+}
+neoForge {
+    version = '21.1.268'
+    // META-INF/accesstransformer.cfg (the default location) is also listed in neoforge.mods.toml for the runtime.
+    validateAccessTransformers = true
+}
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.compilerArgs << '-Xmaxerrs' << '5000'
+}
+processResources {
+    // The Rust library of this system comes from cargoBuild. -PwindowsLib= and -PlinuxLib= add a library built elsewhere.
+    def windows = System.getProperty('os.name').toLowerCase().startsWith('windows')
+    def windowsLib = rootProject.findProperty('windowsLib'), linuxLib = rootProject.findProperty('linuxLib')
+    if (windowsLib) from(rootProject.file(windowsLib)) { into 'rustcore' }
+    else if (windows) from(rootProject.tasks.named('cargoBuild')) { into 'rustcore' }
+    if (linuxLib) from(rootProject.file(linuxLib)) { into 'rustcore/linux-x86_64'; rename { 'librustcore.so' } }
+    else if (!windows) from(rootProject.tasks.named('cargoBuild')) { into 'rustcore/linux-x86_64' }
+    from(rootProject.files('LICENSE', 'LICENSE.GPL')) { into 'META-INF/ruby' }
+}
+tasks.named('test') { enabled = false }
+
+// 使用建置時的 NeoForge 類別，離線核對快取和強制載入票，不啟動伺服器。
+sourceSets.test.compileClasspath += sourceSets.main.compileClasspath
+def parityTest = tasks.register('parityTest', JavaExec) {
+    group = 'verification'
+    classpath = sourceSets.test.output + sourceSets.main.runtimeClasspath
+    mainClass = 'rustcore.loader.forge.ForgeParityTest'
+    javaLauncher = javaToolchains.launcherFor(java.toolchain)
+    workingDir = layout.buildDirectory
+}
