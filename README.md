@@ -1,7 +1,5 @@
 # Ruby
 
-[繁體中文](README.zh-TW.md)
-
 Ruby is an optimization mod that lets a Minecraft server use more than one CPU core. It splits each world into regions and ticks regions that are far apart at the same time.
 
 The mod is installed on the server only. Players do not need it.
