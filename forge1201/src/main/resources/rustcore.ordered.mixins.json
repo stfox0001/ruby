@@ -1,0 +1,10 @@
+{
+  "required": false,
+  "minVersion": "0.8.5",
+  "package": "rustcore.mixin.ordered",
+  "plugin": "rustcore.mixin.ordered.OrderedPlugin",
+  "compatibilityLevel": "JAVA_17",
+  "refmap": "rustcore.refmap.json",
+  "mixins": ["SlabCollisionsMixin", "SlabEntityMixin", "SlabFeetMixin", "SlabLivingMixin", "SlabChunkMapAccess", "forge.SlabFluidMixin", "EntityCollidersMixin", "CollidableCountMixin", "RandomGuardMixin", "PathSpecEvaluatorAccess", "PathSpecFinderAccess", "PathSpecMeleeAccess", "PathSpecMobAccess", "PathSpecNavigationAccess", "OrderedLoopMixin"],
+  "injectors": { "defaultRequire": 0 }
+}

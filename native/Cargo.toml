@@ -1,0 +1,24 @@
+[package]
+name = "rustcore"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# Records real searches for examples/replay.rs. Never in a released jar.
+dump = []
+
+[[example]]
+name = "replay"
+required-features = ["dump"]
+
+[[example]]
+name = "terrain"
+required-features = ["dump"]
+
+[profile.release]
+lto = true
+codegen-units = 1

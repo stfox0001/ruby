@@ -1,0 +1,22 @@
+{
+  "required": false,
+  "minVersion": "0.8.5",
+  "package": "rustcore.mixin.cells",
+  "plugin": "rustcore.mixin.cells.CellsPlugin",
+  "compatibilityLevel": "JAVA_17",
+  "mixins": [
+    "GraphAccess",
+    "PinChunksAccess",
+    "PinTicketsAccess",
+    "PoiRecordMixin",
+    "PoiWriteMixin",
+    "SectionStorageMixin",
+    "TypedSearchMixin",
+    "VisibleMixin",
+    "fabric.CensusAddMixin",
+    "CensusRemoveMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 0
+  }
+}

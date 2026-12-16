@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "id": "ruby",
+  "version": "1.0.0",
+  "name": "Ruby",
+  "icon": "assets/ruby/icon.png",
+  "description": "Multicore server: splits each world into regions that tick in parallel on their own threads, like Folia, and moves heavy calculations to Rust. Server side only; players need nothing installed.",
+  "license": "LGPL-3.0-only",
+  "contact": {
+    "sources": "https://github.com/stfox0001/ruby",
+    "issues": "https://github.com/stfox0001/ruby/issues"
+  },
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      "rustcore.loader.fabric.RustCoreFabric"
+    ]
+  },
+  "mixins": [
+    "rustcore.fabric.mixins.json",
+    "rustcore.cells.fabric.mixins.json",
+    "rustcore.ordered.fabric.mixins.json"
+  ],
+  "accessWidener": "rustcore.accesswidener",
+  "custom": {
+    "vmp:incompatibleConfig": ["use_optimized_entity_tracking"]
+  },
+  "depends": {
+    "fabricloader": ">=0.14.21",
+    "minecraft": "1.20.1",
+    "java": ">=17"
+  }
+}

@@ -1,0 +1,41 @@
+// Fabric 1.20.1, Fabric Loader only (no Fabric API). Compiles core/, mc1201/ and fabric1201/ against vanilla with Mojang names,
+// then Loom writes intermediary names into the jar, the intermediary names into the mixin annotations and the access widener.
+// The root project then moves every class of this jar to rustcore/fabric1201/ (see ../build.gradle).
+plugins {
+    id 'fabric-loom' version '1.17.21'
+}
+version = '1.0.0'
+base.archivesName = 'rustcore-fabric1201'
+layout.buildDirectory = rootProject.layout.buildDirectory.dir('fabric1201')
+java.toolchain.languageVersion = JavaLanguageVersion.of(17)
+sourceSets {
+    main {
+        java.srcDirs = ['../core/src/main/java', '../mc1201/src/main/java', 'src/main/java']
+        resources.srcDirs = ['../mc1201/src/main/resources', 'src/main/resources']
+    }
+    // Offline tests of mc1201 code that needs fastutil (Minecraft's libraries) but no running game: gradle :fabric1201:compatTest.
+    compatTest {
+        java.srcDirs = ['../mc1201/src/test/java']
+        compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
+        runtimeClasspath += sourceSets.main.output + sourceSets.main.runtimeClasspath
+    }
+}
+// No refmap on Fabric: Loom 1.17 remaps the mixin annotations themselves to intermediary names (manifest: Fabric-Loom-Mixin-Remap-Type: static).
+loom { accessWidenerPath = file('src/main/resources/rustcore.accesswidener') }
+dependencies {
+    minecraft 'com.mojang:minecraft:1.20.1'
+    mappings loom.officialMojangMappings()
+    // Latest stable Fabric Loader for 1.20.1 on 2026-12-09 (meta.fabricmc.net). fabric.mod.json asks for >=0.14.21.
+    modImplementation 'net.fabricmc:fabric-loader:0.20.1'
+}
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = 17
+}
+tasks.named('test') { enabled = false }
+tasks.register('compatTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the offline tests of the optimisation-mod adapters (rustcore.free.CompatTest), without a game.'
+    classpath = sourceSets.compatTest.runtimeClasspath
+    mainClass = 'rustcore.free.CompatTest'
+}

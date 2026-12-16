@@ -1,0 +1,16 @@
+pluginManagement {
+    repositories {
+        gradlePluginPortal()
+        maven { url = 'https://maven.neoforged.net/releases' }
+        maven { url = 'https://maven.fabricmc.net/' }
+    }
+}
+plugins { id 'org.gradle.toolchains.foojay-resolver-convention' version '1.0.0' }
+rootProject.name = 'ruby'
+// Source folders:
+//   core/        pure Java, no game and no loader class (rustcore.free model, Mode, NativeLib, ...). Also a project of its own,
+//                so that it is compiled once without Minecraft (proves it stays pure) and runs the offline model tests.
+//   mc1201/      shared code and mixins for Minecraft 1.20.1, Mojang names, no loader class (only rustcore.Platform).
+//   forge1201/   Forge 1.20.1 entry point, Platform, mods.toml, Forge-only mixins.        -> SRG names
+//   fabric1201/  Fabric 1.20.1 entry point, Platform, fabric.mod.json, Fabric-only mixins. -> intermediary names
+include 'core', 'forge1201', 'fabric1201'
