@@ -50,12 +50,12 @@ abstract class PoiLeafMixin<R> {
         Threads.leafUnlock();
     }
 
-    @Inject(method = {"tick", "setDirty", "flush", "readColumn(Lnet/minecraft/world/level/ChunkPos;)V", "readColumn(Lnet/minecraft/world/level/ChunkPos;Lcom/mojang/serialization/DynamicOps;Ljava/lang/Object;)V"}, at = @At("HEAD"))
+    @Inject(method = {"tick", "setDirty", "flush", "readColumn(Lnet/minecraft/world/level/ChunkPos;)V", "readColumn(Lnet/minecraft/world/level/ChunkPos;Lnet/minecraft/resources/RegistryOps;Lnet/minecraft/nbt/CompoundTag;)V"}, at = @At("HEAD"))
     private void rustcore$lock(CallbackInfo ci) {
         Threads.leafLock();
     }
 
-    @Inject(method = {"tick", "setDirty", "flush", "readColumn(Lnet/minecraft/world/level/ChunkPos;)V", "readColumn(Lnet/minecraft/world/level/ChunkPos;Lcom/mojang/serialization/DynamicOps;Ljava/lang/Object;)V"}, at = @At("RETURN"))
+    @Inject(method = {"tick", "setDirty", "flush", "readColumn(Lnet/minecraft/world/level/ChunkPos;)V", "readColumn(Lnet/minecraft/world/level/ChunkPos;Lnet/minecraft/resources/RegistryOps;Lnet/minecraft/nbt/CompoundTag;)V"}, at = @At("RETURN"))
     private void rustcore$unlock(CallbackInfo ci) {
         Threads.leafUnlock();
     }

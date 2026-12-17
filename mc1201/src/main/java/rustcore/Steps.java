@@ -1,6 +1,5 @@
 package rustcore;
 
-import com.mojang.datafixers.util.Either;
 import java.util.Collections;
 import java.util.Map;
 import java.util.WeakHashMap;
@@ -12,13 +11,12 @@ import net.minecraft.CrashReport;
 import net.minecraft.ReportedException;
 import net.minecraft.Util;
 import net.minecraft.core.Holder;
-import net.minecraft.server.level.ChunkHolder;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ChunkGenerator;
-import net.minecraft.world.level.chunk.ChunkStatus;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.levelgen.GenerationStep;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.world.level.levelgen.SurfaceSystem;
@@ -49,7 +47,8 @@ public final class Steps {
         volatile boolean surfaceReady, carversReady;
 
         Plan(ChunkGenerator generator) {
-            boolean original = generator.getClass() == NoiseBasedChunkGenerator.class && !Foreign.unsafe(ChunkStatus.class, true);
+            // 1.20.6: the steps are the static methods of ChunkStatusTasks (in 1.20.1 those of ChunkStatus).
+            boolean original = generator.getClass() == NoiseBasedChunkGenerator.class && !Foreign.unsafe(net.minecraft.world.level.chunk.status.ChunkStatusTasks.class, true);
             surface = original && !Foreign.unsafe(SurfaceSystem.class, false);
             carvers = original && originalCarvers(generator);
         }
@@ -108,9 +107,9 @@ public final class Steps {
     }
 
     /** The step on another worker, or null when all workers are busy with moved steps: then the caller runs it as the original does. */
-    public static CompletableFuture<Either<ChunkAccess, ChunkHolder.ChunkLoadingFailure>> move(ServerLevel level, ChunkPos pos, Supplier<CompletableFuture<Either<ChunkAccess, ChunkHolder.ChunkLoadingFailure>>> step) {
+    public static CompletableFuture<ChunkAccess> move(ServerLevel level, ChunkPos pos, Supplier<CompletableFuture<ChunkAccess>> step) {
         if (!RUNNING.tryAcquire()) return null;
-        CompletableFuture<Either<ChunkAccess, ChunkHolder.ChunkLoadingFailure>> moved;
+        CompletableFuture<ChunkAccess> moved;
         try {
             moved = start(level, pos, step);
         } catch (Throwable e) {
@@ -120,7 +119,7 @@ public final class Steps {
         return moved.whenComplete((result, error) -> RUNNING.release());
     }
 
-    private static CompletableFuture<Either<ChunkAccess, ChunkHolder.ChunkLoadingFailure>> start(ServerLevel level, ChunkPos pos, Supplier<CompletableFuture<Either<ChunkAccess, ChunkHolder.ChunkLoadingFailure>>> step) {
+    private static CompletableFuture<ChunkAccess> start(ServerLevel level, ChunkPos pos, Supplier<CompletableFuture<ChunkAccess>> step) {
         return CompletableFuture.supplyAsync(() -> {
             try {
                 return step.get();

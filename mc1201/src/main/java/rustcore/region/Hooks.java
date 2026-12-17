@@ -320,7 +320,19 @@ public final class Hooks {
             int present = 0;
             for (Object m : methods) if (m instanceof String s && has(target, s)) present++;
             if (namingGroup(methods) && present > 0) return new Want(present, false);
-            return new Want(methods.size(), present == 0);
+            // A mod's renamed method (lithium$getInChunkColumn for getInChunkColumn): the old and the new name are one method, of which a
+            // mod has one form; each such method needs its forms that are present, or one call if none is (still reported).
+            Map<String, Integer> forms = new java.util.LinkedHashMap<>();
+            for (Object m : methods) {
+                if (!(m instanceof String s)) continue;
+                int p = s.indexOf('(');
+                String name = p < 0 ? s : s.substring(0, p);
+                String base = (name.startsWith("lithium$") ? name.substring("lithium$".length()) : name) + (p < 0 ? "" : s.substring(p));
+                forms.merge(base, has(target, s) ? 1 : 0, Integer::sum);
+            }
+            int want = 0;
+            for (int n : forms.values()) want += Math.max(1, n);
+            return new Want(want, present == 0);
         }
         return new Want(0, false);
     }

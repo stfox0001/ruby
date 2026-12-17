@@ -6,7 +6,7 @@ import net.minecraft.world.entity.ExperienceOrb;
 import net.minecraft.world.entity.GlowSquid;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.ambient.Bat;
-import net.minecraft.world.entity.animal.Animal;
+import net.minecraft.world.entity.animal.armadillo.Armadillo;
 import net.minecraft.world.entity.animal.Bee;
 import net.minecraft.world.entity.animal.IronGolem;
 import net.minecraft.world.entity.animal.Panda;
@@ -42,8 +42,7 @@ import net.minecraft.world.entity.projectile.ShulkerBullet;
 import net.minecraft.world.entity.projectile.SmallFireball;
 import net.minecraft.world.entity.projectile.WitherSkull;
 import net.minecraft.world.entity.raid.Raider;
-import net.minecraft.world.entity.vehicle.AbstractMinecart;
-import net.minecraft.world.entity.vehicle.Boat;
+import net.minecraft.world.entity.vehicle.VehicleEntity;
 import net.minecraft.world.entity.vehicle.MinecartTNT;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -54,12 +53,12 @@ import rustcore.region.Why;
 
 /** Every original class with an own version, since many change something before they call the one above. */
 @Mixin({
-    ServerPlayer.class, Entity.class, ExperienceOrb.class, GlowSquid.class, LivingEntity.class, Bat.class, Animal.class, Bee.class, IronGolem.class,
+    ServerPlayer.class, Entity.class, ExperienceOrb.class, GlowSquid.class, LivingEntity.class, Bat.class, Armadillo.class, Bee.class, IronGolem.class,
     Panda.class, Parrot.class, Squid.class, Wolf.class, Allay.class, Axolotl.class, AbstractHorse.class, EnderDragonPart.class, EndCrystal.class,
     EnderDragon.class, WitherBoss.class, ArmorStand.class, HangingEntity.class, ItemFrame.class, ItemEntity.class, EnderMan.class, Ghast.class,
     Guardian.class, Shulker.class, Silverfish.class, Zoglin.class, Zombie.class, Hoglin.class, Piglin.class, PiglinBrute.class, Warden.class, Player.class,
     AbstractHurtingProjectile.class, DragonFireball.class, ShulkerBullet.class, SmallFireball.class, WitherSkull.class, Raider.class,
-    AbstractMinecart.class, Boat.class, MinecartTNT.class
+    VehicleEntity.class, MinecartTNT.class
 })
 abstract class HurtMixin {
     @Inject(method = "hurt(Lnet/minecraft/world/damagesource/DamageSource;F)Z", at = @At("HEAD"))

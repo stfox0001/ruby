@@ -26,8 +26,8 @@
     "vmp:incompatibleConfig": ["use_optimized_entity_tracking"]
   },
   "depends": {
-    "fabricloader": ">=0.14.21",
-    "minecraft": "1.20.4",
-    "java": ">=17"
+    "fabricloader": ">=0.16.0",
+    "minecraft": ["1.20.5", "1.20.6"],
+    "java": ">=21"
   }
 }

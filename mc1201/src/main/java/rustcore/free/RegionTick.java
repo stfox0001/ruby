@@ -2,7 +2,6 @@ package rustcore.free;
 
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
 import java.util.function.Consumer;
@@ -200,8 +199,6 @@ final class RegionTick {
             return;
         }
         ChunkTickCompat.startChunks(level);
-        int randomTicks = level.getGameRules().getInt(GameRules.RULE_RANDOMTICKING);
-        boolean persistent = time % 400L == 0L;
         // As Lithium alloc.chunk_ticking: the list (and here its entries) is kept between ticks; the content and its order are the same.
         ArrayList<Ticking> list = d.tickingList;
         list.clear();
@@ -266,7 +263,7 @@ final class RegionTick {
         d.chunks += list.size();
         NaturalSpawner.SpawnState state = NaturalSpawner.createState(spawnChunks, d.countedAt == fl.stamp ? (d.capCounted != null ? d.capCounted : d.counted) : d.ents.values(), (pos, consumer) -> {
             ChunkHolder h = map.rustcore$visible(pos);
-            if (h != null) h.getFullChunkFuture().getNow(ChunkHolder.UNLOADED_LEVEL_CHUNK).left().ifPresent(consumer);
+            if (h != null) h.getFullChunkFuture().getNow(ChunkHolder.UNLOADED_LEVEL_CHUNK).ifSuccess(consumer);
         }, new LocalMobCapCalculator(cache.chunkMap));
         // The level's lastSpawnState is set in the window from all regions (FreeLevel.spawnStateTotal), not by each region here.
         if (FreeLevel.SPAWN_STATE_TOTAL) d.spawnState = state;
@@ -275,9 +272,10 @@ final class RegionTick {
         boolean enemies = ca.rustcore$spawnEnemies(), friendlies = ca.rustcore$spawnFriendlies();
         // Whether this unit holds the STOP for Carpet's spawn tracking (taken at the first spawnForChunk that sees tracking on).
         boolean trackingStop = false;
-        // A lone region draws from the level's own sequence (RegionRandom.sole); the original shuffle takes nothing from it.
-        if (free && !fl.random.sole) Collections.shuffle(list, new java.util.Random(d.random.nextLong()));
-        else Collections.shuffle(list);
+        // RegionRandom selects the region stream or the shared level sequence for a lone region.
+        ChunkOrder.shuffle(list, level.random::nextInt);
+        int randomTicks = level.getGameRules().getInt(GameRules.RULE_RANDOMTICKING);
+        boolean persistent = time % 400L == 0L;
         // Set once this walk gave its unit back (yieldPoint). The list, the spawn state and the shuffle are this thread's own, but
         // a Server thread step may have run for this region meanwhile: a chunk that is no longer ticking (status down, unloaded) is skipped
         // from then on, as the original would not have listed it, and an unloaded one is not broadcast.
@@ -323,7 +321,7 @@ final class RegionTick {
     }
 
     /**
-     * Carpet's frozen tickChunks (ServerChunkCache_tickMixin.skipChunkTicking): the holders, shuffled, each with a ticking chunk
+     * Frozen tickChunks: holders in their original order, each with a ticking chunk
      * broadcast; nothing else (the inhabited-time stamp was taken before, as the original takes it before its isDebug test).
      */
     private static void frozenChunks(FreeLevel fl, RegionData d, ChunkMapAccess map) {
@@ -337,6 +335,7 @@ final class RegionTick {
                 for (long p : l) {
                     ChunkHolder h = map.rustcore$visible(p);
                     LevelChunk c = h == null ? null : h.getTickingChunk();
+                    if (c == null && h != null && NoTickCompat.BROADCAST) c = NoTickCompat.accessible(h);
                     if (c != null) add(d, list, c, h, false);
                 }
             }
@@ -347,12 +346,11 @@ final class RegionTick {
                 for (int i = 0; i < l.size(); i++) {
                     ChunkHolder h = map.rustcore$visible(l.getLong(i));
                     LevelChunk c = h == null ? null : h.getTickingChunk();
+                    if (c == null && h != null && NoTickCompat.BROADCAST) c = NoTickCompat.accessible(h);
                     if (c != null) add(d, list, c, h, false);
                 }
             }
         }
-        if (Global.THREADS && !fl.random.sole) Collections.shuffle(list, new java.util.Random(d.random.nextLong()));
-        else Collections.shuffle(list);
         for (Ticking t : list) t.holder.broadcastChanges(t.chunk);
         for (Ticking t : list) {
             t.chunk = null;
@@ -631,7 +629,7 @@ final class RegionTick {
                 d.pendingTickers.clear();
             }
             Iterator<TickingBlockEntity> it = d.tickers.iterator();
-            // 1.21: Level.tickBlockEntities tests /tick freeze itself (removed tickers still leave the list while frozen).
+            // 1.20.6: Level.tickBlockEntities tests /tick freeze itself (removed tickers still leave the list while frozen).
             boolean runs = fl.runsNormally();
             while (it.hasNext()) {
                 TickingBlockEntity t = it.next();

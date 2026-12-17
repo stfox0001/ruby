@@ -3,7 +3,7 @@
   "minVersion": "0.8.5",
   "package": "rustcore.mixin.ordered",
   "plugin": "rustcore.mixin.ordered.OrderedPlugin",
-  "compatibilityLevel": "JAVA_17",
+  "compatibilityLevel": "JAVA_21",
   "mixins": [
     "SlabCollisionsMixin",
     "SlabEntityMixin",

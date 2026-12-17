@@ -15,7 +15,7 @@ import rustcore.Crowd;
 /** Lithium and Radium search for pushable entities with their own loop. Applied after theirs; does nothing without them. */
 @Mixin(value = EntitySection.class, priority = 1500)
 abstract class RadiumSectionMixin {
-    @Redirect(method = "collectPushableEntities", remap = false,
+    @Redirect(method = {"collectPushableEntities", "lithium$collectPushableEntities"}, remap = false, require = 0,
         at = @At(value = "INVOKE", target = "Lnet/minecraft/util/ClassInstanceMultiMap;iterator()Ljava/util/Iterator;", remap = false))
     private Iterator<EntityAccess> rustcore$pushable(ClassInstanceMultiMap<EntityAccess> all, Level level, Entity except, AABB box) {
         return Crowd.near((Crowd.Section) this, all, all, null, box);

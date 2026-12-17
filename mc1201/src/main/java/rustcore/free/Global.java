@@ -502,7 +502,7 @@ public final class Global implements Units {
 
     /**
      * Integrated (singleplayer) server: LAN until the world is opened to LAN and has run {@link #LAN_SETTLE_TICKS} ticks since, then null (the
-     * other checks decide, as on a dedicated server). Vanilla 1.20.1 and 1.21.1: Minecraft.runTick sets its pause flag only while
+     * other checks decide, as on a dedicated server). Vanilla 1.20.1 and 1.20.6: Minecraft.runTick sets its pause flag only while
      * {@code !singleplayerServer.isPublished()}, and IntegratedServer.tickServer pauses (tickPaused, autosave on pause) only on that flag; the
      * published port is never reset (there is no "close LAN"), so a published integrated server ticks as a dedicated one until it stops.
      * The settle ticks: from the moment the world is seen published {@link #mayStart} is true, so the hooks that queue work (light steps, the
@@ -1923,13 +1923,7 @@ public final class Global implements Units {
         return new StepExecutor(level, FreeLevel.sectionOfChunk(pos.x, pos.z), pos.toLong(), ex, null);
     }
 
-    /**
-     * protoChunkToFullChunk's body with ModernFix: wrap, and what the body's step hands to the ChunkMap's main thread executor
-     * becomes a step of the same section too (StepCarryMixin). ModernFix's bugfix.chunk_deadlock redirects that thenApplyAsync to its
-     * createSurrogateFuture: it waits with f.thenComposeAsync(identity, executor), which gets this step, and then runs the body with
-     * thenApplyAsync on the main thread executor, submitted from inside the step when the wait completes; so the body runs as the step it is
-     * without ModernFix, and ModernFix's own future and deadlock fix stay. Without ModernFix this is wrap.
-     */
+    /** Carry work submitted back to the main executor only when the surrogate hook is present. */
     public static Executor wrapCarrying(ServerLevel level, ChunkPos pos, Executor ex, Executor main) {
         Executor w = wrap(level, pos, ex);
         return w instanceof StepExecutor s && Surrogate.ON ? s.carrying(main) : w;
@@ -2043,7 +2037,7 @@ public final class Global implements Units {
         g.savesQueued++;
         // The original save of an unsaved full chunk returns true; the scan then counts it and puts the 10 s cooldown, so the chunk is
         // not queued again every tick. A chunk not of type LEVELCHUNK may return false in the original, so it keeps false.
-        return scan && chunk.getStatus().getChunkType() == net.minecraft.world.level.chunk.ChunkStatus.ChunkType.LEVELCHUNK;
+        return scan && chunk.getStatus().getChunkType() == net.minecraft.world.level.chunk.status.ChunkType.LEVELCHUNK;
     }
 
     /** Head of the chunk executor's pollTask: true if queued steps ran. */

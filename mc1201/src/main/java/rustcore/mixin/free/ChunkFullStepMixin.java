@@ -14,13 +14,7 @@ import org.spongepowered.asm.mixin.injection.ModifyArg;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import rustcore.free.Global;
 
-/**
- * Part 1d, the body of protoChunkToFullChunk (LevelChunk made, setLoaded(true), block entities, tick containers, ChunkEvent.Load)
- * becomes a step of its owner region: the executor of its thenApplyAsync is wrapped. A @ModifyArg, not a @Redirect, applied before the
- * default priority: ModernFix (bugfix.chunk_deadlock.ChunkMapLoadMixin) redirects the same call to its createSurrogateFuture, and two
- * redirects on one call fail (COL1). With ModernFix see Global.wrapCarrying. Without ModernFix this is exactly
- * f.thenApplyAsync(body, Global.wrap(level, pos, ex)).
- */
+/** Wrap only the executor of the full-chunk conversion, before other mods redirect it. */
 @Mixin(value = ChunkMap.class, priority = 900)
 abstract class ChunkFullStepMixin {
     @Shadow
@@ -35,11 +29,11 @@ abstract class ChunkFullStepMixin {
     private static final ThreadLocal<ChunkHolder> rustcore$fullHolder = new ThreadLocal<>();
 
     @Inject(method = "protoChunkToFullChunk", at = @At("HEAD"))
-    private void rustcore$fullHead(ChunkHolder holder, CallbackInfoReturnable<?> cir) {
+    private void rustcore$fullHead(ChunkHolder holder, net.minecraft.world.level.chunk.ChunkAccess chunk, CallbackInfoReturnable<?> cir) {
         rustcore$fullHolder.set(holder);
     }
 
-    @ModifyArg(method = "protoChunkToFullChunk", at = @At(value = "INVOKE", target = "Ljava/util/concurrent/CompletableFuture;thenApplyAsync(Ljava/util/function/Function;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;"), index = 1)
+    @ModifyArg(method = "protoChunkToFullChunk", at = @At(value = "INVOKE", target = "Ljava/util/concurrent/CompletableFuture;supplyAsync(Ljava/util/function/Supplier;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;"), index = 1, require = 1)
     private Executor rustcore$fullStep(Executor ex) {
         ChunkHolder holder = rustcore$fullHolder.get();
         rustcore$fullHolder.remove();

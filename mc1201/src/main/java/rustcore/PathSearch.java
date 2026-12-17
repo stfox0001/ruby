@@ -19,11 +19,12 @@ import net.minecraft.world.level.border.BorderStatus;
 import net.minecraft.world.level.border.WorldBorder;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.LevelChunk;
-import net.minecraft.world.level.pathfinder.BlockPathTypes;
+import net.minecraft.world.level.pathfinder.PathType;
 import net.minecraft.world.level.pathfinder.Node;
 import net.minecraft.world.level.pathfinder.NodeEvaluator;
 import net.minecraft.world.level.pathfinder.Path;
 import net.minecraft.world.level.pathfinder.PathFinder;
+import net.minecraft.world.level.pathfinder.PathfindingContext;
 import net.minecraft.world.level.pathfinder.Target;
 import net.minecraft.world.level.pathfinder.WalkNodeEvaluator;
 import net.minecraft.world.phys.AABB;
@@ -48,7 +49,7 @@ public final class PathSearch {
     private static final int MAX_CHUNKS = PathRequest.MAX_CHUNKS, MAX_PATH = 4096, MAX_READS = 4096, NODE = 44, REQUEST = PathRequest.SIZE;
     private static final int MISSING = -2, JAVA = -3;
     private static final Unsafe U = SettledFluids.UNSAFE;
-    private static final BlockPathTypes[] TYPES = BlockPathTypes.values();
+    private static final PathType[] TYPES = PathType.values();
     /** Kind path of ordered parallel: free region threads search too (plan 4.2). False unless -Druby.ordered=on|audit. */
     private static final boolean REGIONS = OrderedFlag.kind(Kind.PATH);
     /** Kind pathspec: predicted answers (plan 5.3), opt-in. */
@@ -174,7 +175,14 @@ public final class PathSearch {
 
     private static boolean prepare() {
         String problem = U == null ? "no Unsafe" : NativeLib.load();
-        if (problem == null && NativeLib.pathRequestSize() != REQUEST) problem = "wrong request size";
+        if (problem == null) {
+            try {
+                // The 1.20.6 layout; an older library has only the 1.20.1 rules and lacks the function.
+                if (NativeLib.pathRequestSize1211() != REQUEST) problem = "wrong request size";
+            } catch (UnsatisfiedLinkError e) {
+                problem = "the library has no 1.20.6 path rules";
+            }
+        }
         if (problem != null) {
             RustCore.LOG.warn("[ruby] no path search in Rust: {}", problem);
             return false;
@@ -184,6 +192,8 @@ public final class PathSearch {
         RustCore.LOG.info("[ruby] path rules: {} unknown", problems.size());
         problems.forEach(p -> RustCore.LOG.warn("[ruby] no path search in Rust: {}", p));
         if (!problems.isEmpty()) return false;
+        // The tables stay ready for the slabs of ordered parallel (LookBatch), which need no path rules.
+        if (!PathGates.RUST_RULES) RustCore.LOG.info("[ruby] path search stays in Java on this version: PathGates.RUST_RULES is off");
         // A client opens several worlds in one run: the server thread's buffers of an earlier world are used again, not made anew.
         if (server == null) server = new Scratch();
         PathTable.clear();
@@ -214,6 +224,8 @@ public final class PathSearch {
     /** Returns the path, or null when the original has to search. */
     public static Path begin(PathFinder finder, NodeEvaluator evaluator, int maxNodes, Node start, Map<Target, BlockPos> targets, float range, int reach, float multiplier) {
         if (mode == Mode.OFF) return null;
+        // With RUST_RULES off the original search always runs.
+        if (!PathGates.RUST_RULES) return null;
         Scratch s = SHARED ? own() : onServerThread() ? server : null;
         if (s == null) return null;
         boolean region = SHARED && s != server;
@@ -330,8 +342,9 @@ public final class PathSearch {
         double room = 2 * Math.max(1, Math.max(box.getXsize(), Math.max(box.getZsize(), mob.getBbWidth()))) + 16;
         if (border.getStatus() != BorderStatus.STATIONARY || border.getDistanceToBorder(mob) < room) return "world border";
 
-        PathNavigationRegion region = access.rustcore$level();
-        if (region.getClass() != PathNavigationRegion.class) return "region " + region.getClass().getName();
+        PathfindingContext context = access.rustcore$context();
+        if (context == null || context.getClass() != PathfindingContext.class) return "context " + (context == null ? null : context.getClass().getName());
+        if (!(context.level() instanceof PathNavigationRegion region) || region.getClass() != PathNavigationRegion.class) return "region " + context.level().getClass().getName();
         ChunkAccess[][] chunks = ((RegionAccess) region).rustcore$chunks();
         int firstX = ((RegionAccess) region).rustcore$x(), firstZ = ((RegionAccess) region).rustcore$z();
         int sections = level.getSectionsCount(), width = chunks.length, depth = chunks[0].length;
@@ -341,7 +354,8 @@ public final class PathSearch {
         if (columnsProblem != null) return columnsProblem;
 
         Target target = targets.keySet().iterator().next();
-        if (!PathRequest.write(s.request, mob, evaluator, level, region, skipNeighbours, range, reach, limit, start, target)) return "endless numbers";
+        String written = PathRequest.write(s.request, mob, evaluator, level, region, skipNeighbours, range, reach, limit, start, target);
+        if (written != null) return written;
         // Kind pathspec: a predicted answer for exactly this request, if its reads still hold (plan 5.3).
         if (SPEC && (s.answer = PathSpec.use(mob, s.request, s.out, s.reads)) > 0) {
             if (current(s, chunks, depth)) {
@@ -358,7 +372,8 @@ public final class PathSearch {
                 if (!refresh(chunks, U.getInt(s.out) - firstX, U.getInt(s.out + 4), U.getInt(s.out + 8) - firstZ)) return "table is full";
             } else if (answer == JAVA) {
                 int why = U.getInt(s.out);
-                return why < 0 ? "code " + why : "block " + PathTable.state(why);
+                // -6: a type in the level's PathTypeCache that its block no longer has (PathTypeMirror).
+                return why == -6 ? "old path type in the cache" : why < 0 ? "code " + why : "block " + PathTable.state(why);
             } else if (answer <= 0) {
                 return "error " + answer;
             } else if (current(s, chunks, depth)) {

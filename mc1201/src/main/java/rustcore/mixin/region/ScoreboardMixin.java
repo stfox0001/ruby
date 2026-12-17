@@ -1,6 +1,6 @@
 package rustcore.mixin.region;
 
-import net.minecraft.world.scores.Score;
+import net.minecraft.world.scores.ScoreAccess;
 import net.minecraft.world.scores.Scoreboard;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -14,11 +14,12 @@ import rustcore.region.Why;
 @Mixin(Scoreboard.class)
 abstract class ScoreboardMixin {
     @Inject(method = "getOrCreatePlayerScore", at = @At("HEAD"))
-    private void rustcore$score(CallbackInfoReturnable<Score> cir) {
+    private void rustcore$score(CallbackInfoReturnable<ScoreAccess> cir) {
         Phase.hold(Why.SCORE);
     }
 
-    @Inject(method = "resetPlayerScore", at = @At("HEAD"))
+    // 1.20.6: resetPlayerScore became resetAllPlayerScores and resetSinglePlayerScore.
+    @Inject(method = {"resetAllPlayerScores", "resetSinglePlayerScore"}, at = @At("HEAD"), require = 2)
     private void rustcore$resetScore(CallbackInfo ci) {
         Phase.hold(Why.SCORE);
     }

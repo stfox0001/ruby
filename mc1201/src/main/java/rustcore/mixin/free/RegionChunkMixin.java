@@ -7,7 +7,7 @@ import net.minecraft.core.SectionPos;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.chunk.ChunkAccess;
-import net.minecraft.world.level.chunk.ChunkStatus;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.chunk.LevelChunk;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
@@ -40,6 +40,13 @@ abstract class RegionChunkMixin {
     @Shadow private long lastInhabitedUpdate;
     @Shadow private void tickChunks() { throw new AssertionError(); }
 
+    @Redirect(method = "tick(Ljava/util/function/BooleanSupplier;Z)V", at = @At(value = "INVOKE",
+        target = "Lnet/minecraft/server/level/DistanceManager;purgeStaleTickets()V"), require = 1)
+    private void rustcore$purge(net.minecraft.server.level.DistanceManager manager) {
+        FreeLevel fl = FreeLevel.of(level);
+        if (fl == null || !fl.skipDeferredPurge()) ((DistanceAccess) manager).rustcore$purgeStaleTickets();
+    }
+
     // Keep purge and distance updates before the pass, unload and clearCache after it.
     // Redirect the caller: ServerCore can replace the list and suppress shuffle inside tickChunks.
     @Redirect(method = "tick(Ljava/util/function/BooleanSupplier;Z)V", at = @At(value = "INVOKE",
@@ -56,7 +63,7 @@ abstract class RegionChunkMixin {
         fl.tickChunks(elapsed);
     }
 
-    @Inject(method = "getChunk(IILnet/minecraft/world/level/chunk/ChunkStatus;Z)Lnet/minecraft/world/level/chunk/ChunkAccess;", at = @At("HEAD"), cancellable = true)
+    @Inject(method = "getChunk(IILnet/minecraft/world/level/chunk/status/ChunkStatus;Z)Lnet/minecraft/world/level/chunk/ChunkAccess;", at = @At("HEAD"), cancellable = true)
     private void rustcore$regionChunk(int x, int z, ChunkStatus status, boolean load, CallbackInfoReturnable<ChunkAccess> cir) {
         if (Thread.currentThread() instanceof RegionThread) cir.setReturnValue(Threads.chunk((ServerChunkCache) (Object) this, x, z, status, load));
     }

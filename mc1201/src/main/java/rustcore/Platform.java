@@ -76,10 +76,10 @@ public interface Platform {
      */
     boolean plainAdjacentPathType(BlockState state) throws ReflectiveOperationException;
 
-    /** The runtime name of a game method, given its Mojang name: SRG on Forge, intermediary on Fabric. Only for the names in Names. */
+    /** The runtime name of a game method, given its Mojang name: unchanged on Forge 50, intermediary on Fabric. Only for the names in Names. */
     String method(String mojang);
 
-    /** Fields of the game have names with this start at runtime: f_ (SRG) or field_ (intermediary). */
+    /** Fields of the game have names with this start at runtime: field_ on Fabric; no prefix (NUL sentinel) on Forge 50. */
     String gameFieldPrefix();
 
     /** The thread group for region workers. Forge treats threads outside SidedThreadGroups.SERVER as client threads. */
@@ -120,7 +120,7 @@ public interface Platform {
     /** Forge: BlockEntity.onLoad. Vanilla has none. */
     void onLoad(net.minecraft.world.level.block.entity.BlockEntity block);
 
-    /** Forge: getStepHeight (with the step height attribute). Vanilla: maxUpStep. */
+    /** Both loaders use the movement attribute through maxUpStep. */
     float stepHeight(net.minecraft.world.entity.Mob mob);
 
     /** Tracked by its level (region.Tracked, kept by mixin.region.TrackingMixin on both loaders), so only right while the region hooks are in. */

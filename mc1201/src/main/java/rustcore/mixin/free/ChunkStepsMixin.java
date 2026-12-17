@@ -41,7 +41,7 @@ abstract class ChunkStepsMixin {
         throw new AssertionError();
     }
 
-    // The body of protoChunkToFullChunk: see ChunkFullStepMixin (no @Redirect there, ModernFix redirects the same call).
+    // ChunkFullStepMixin wraps the executor of the separate full-chunk conversion.
 
     /** prepareTickingChunk: postProcessGeneration and startTickingChunk. */
     @Redirect(method = "prepareTickingChunk", at = @At(value = "INVOKE", target = "Ljava/util/concurrent/CompletableFuture;thenApplyAsync(Ljava/util/function/Function;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;"))

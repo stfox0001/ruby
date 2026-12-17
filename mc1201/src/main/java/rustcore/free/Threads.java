@@ -1,13 +1,13 @@
 package rustcore.free;
 
-import com.mojang.datafixers.util.Either;
+import net.minecraft.server.level.ChunkResult;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import net.minecraft.server.level.ChunkHolder;
 import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.chunk.ChunkAccess;
-import net.minecraft.world.level.chunk.ChunkStatus;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.chunk.LevelChunk;
 import rustcore.mixin.free.ChunkMapAccess;
 
@@ -545,7 +545,7 @@ public final class Threads {
         ChunkMapAccess map = (ChunkMapAccess) cache.chunkMap;
         ChunkHolder h = holder(t, map, ChunkPos.asLong(x, z));
         if (h != null) {
-            Either<ChunkAccess, ChunkHolder.ChunkLoadingFailure> e = h.getFutureIfPresentUnchecked(status).getNow(null);
+            ChunkResult<ChunkAccess> e = h.getFutureIfPresentUnchecked(status).getNow(null);
             if (e != null) {
                 ChunkAccess c = left(e);
                 if (c != null) return c;
@@ -553,12 +553,12 @@ public final class Threads {
         }
         if (!load) return null;
         t.chunkWaits++;
-        if (!t.inCell()) return t.gate.lend(t.ctx, FreeLevel.sectionOfChunk(x, z), FreeLevel.of(cache.level), ChunkPos.asLong(x, z), () -> CompletableFuture.supplyAsync(() -> cache.getChunk(x, z, status, true), map.rustcore$mainExecutor()).join());
+        if (!t.inCell()) return t.gate.lend(t.ctx, FreeLevel.sectionOfChunk(x, z), FreeLevel.of(cache.level), ChunkPos.asLong(x, z), () -> CompletableFuture.<ChunkAccess>supplyAsync(() -> cache.getChunk(x, z, status, true), map.rustcore$mainExecutor()).join());
         // In a cell: the chunk steps that run meanwhile may enter this region, so the other cells stand still first.
         Ctx c = t.gateCtx();
         t.borrow(c, rustcore.region.Why.LOAD);
         try {
-            return t.gate.lend(c, FreeLevel.sectionOfChunk(x, z), FreeLevel.of(cache.level), ChunkPos.asLong(x, z), () -> CompletableFuture.supplyAsync(() -> cache.getChunk(x, z, status, true), map.rustcore$mainExecutor()).join());
+            return t.gate.lend(c, FreeLevel.sectionOfChunk(x, z), FreeLevel.of(cache.level), ChunkPos.asLong(x, z), () -> CompletableFuture.<ChunkAccess>supplyAsync(() -> cache.getChunk(x, z, status, true), map.rustcore$mainExecutor()).join());
         } finally {
             t.giveBack(c);
         }
@@ -568,19 +568,17 @@ public final class Threads {
     public static LevelChunk chunkNow(ServerChunkCache cache, int x, int z) {
         ChunkHolder h = holder((RegionThread) Thread.currentThread(), (ChunkMapAccess) cache.chunkMap, ChunkPos.asLong(x, z));
         if (h == null) return null;
-        Either<ChunkAccess, ChunkHolder.ChunkLoadingFailure> e = h.getFutureIfPresent(ChunkStatus.FULL).getNow(null);
+        ChunkResult<ChunkAccess> e = h.getFutureIfPresent(ChunkStatus.FULL).getNow(null);
         if (e == null) return null;
         return left(e) instanceof LevelChunk c ? c : null;
     }
 
-    /** -Druby.free.noOptional=off: the left side of a chunk future's result through Either.left() (an Optional per call) as before. */
+    /** Keep the legacy allocation switch for comparisons with the Either path. */
     private static final boolean NO_OPTIONAL = !"off".equalsIgnoreCase(System.getProperty(rustcore.RubyProperties.key("ruby.free.noOptional"), "on").trim());
-    private static final java.util.function.Function<ChunkAccess, ChunkAccess> LEFT = c -> c;
-    private static final java.util.function.Function<ChunkHolder.ChunkLoadingFailure, ChunkAccess> NO_CHUNK = f -> null;
 
-    /** The chunk of a loaded result or null for a failure, the value e.left().orElse(null) gives, without allocating. */
-    private static ChunkAccess left(Either<ChunkAccess, ChunkHolder.ChunkLoadingFailure> e) {
-        return NO_OPTIONAL ? e.map(LEFT, NO_CHUNK) : e.left().orElse(null);
+    private static ChunkAccess left(ChunkResult<ChunkAccess> result) {
+        ChunkAccess chunk = result.orElse(null);
+        return NO_OPTIONAL ? chunk : java.util.Optional.ofNullable(chunk).orElse(null);
     }
 
     /** getVisibleChunkIfPresent, through the thread's holder cache (HolderCache). */

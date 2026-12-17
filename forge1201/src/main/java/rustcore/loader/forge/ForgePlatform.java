@@ -19,7 +19,7 @@ import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.material.Fluid;
 import net.minecraft.world.level.material.FluidState;
-import net.minecraft.world.level.pathfinder.BlockPathTypes;
+import net.minecraft.world.level.pathfinder.PathType;
 import net.minecraftforge.common.ForgeConfig;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.common.extensions.IForgeBlock;
@@ -45,14 +45,9 @@ import rustcore.Platform;
 import rustcore.RustCore;
 import rustcore.mixin.region.forge.TimeTrackerAccess;
 
-/** Forge 1.20.4. The bodies are the ones that were in Gates, PathGates, PathTable, Scan, Steps, Phase and RegionCheck. */
+/** Forge 1.20.6. The bodies are the ones that were in Gates, PathGates, PathTable, Scan, Steps, Phase and RegionCheck. */
 public final class ForgePlatform implements Platform {
-    /** SRG names of the methods that PathGates looks for by name. */
-    private static final Map<String, String> METHODS = Map.of(
-        "getCollisionShape", "m_5939_",
-        "canStandOnFluid", "m_203441_",
-        "getMaxFallDistance", "m_6056_",
-        "getPathfindingMalus", "m_21439_");
+    private static final Set<String> METHODS = Set.of("getCollisionShape", "canStandOnFluid", "getMaxFallDistance", "getPathfindingMalus");
 
     private ListenerList events;
     private int busId;
@@ -102,7 +97,7 @@ public final class ForgePlatform implements Platform {
 
     @Override
     public float stepHeight(Mob mob) {
-        return mob.getStepHeight();
+        return mob.maxUpStep();
     }
 
     @Override
@@ -278,25 +273,24 @@ public final class ForgePlatform implements Platform {
     /** Was in PathTable.adjacent. */
     @Override
     public boolean plainAdjacentPathType(BlockState state) throws ReflectiveOperationException {
-        var own = state.getBlock().getClass().getMethod("getAdjacentBlockPathType", BlockState.class, BlockGetter.class, BlockPos.class, Mob.class, BlockPathTypes.class);
+        var own = state.getBlock().getClass().getMethod("getAdjacentBlockPathType", BlockState.class, BlockGetter.class, BlockPos.class, Mob.class, PathType.class);
         if (own.getDeclaringClass() != IForgeBlock.class) return false;
         // Then the fluid answers with FluidType.adjacentPathType, a field.
         Fluid fluid = state.getFluidState().getType();
-        var ofFluid = fluid.getClass().getMethod("getAdjacentBlockPathType", FluidState.class, BlockGetter.class, BlockPos.class, Mob.class, BlockPathTypes.class);
-        var ofType = fluid.getFluidType().getClass().getMethod("getAdjacentBlockPathType", FluidState.class, BlockGetter.class, BlockPos.class, Mob.class, BlockPathTypes.class);
+        var ofFluid = fluid.getClass().getMethod("getAdjacentBlockPathType", FluidState.class, BlockGetter.class, BlockPos.class, Mob.class, PathType.class);
+        var ofType = fluid.getFluidType().getClass().getMethod("getAdjacentBlockPathType", FluidState.class, BlockGetter.class, BlockPos.class, Mob.class, PathType.class);
         return ofFluid.getDeclaringClass() == IForgeFluid.class && ofType.getDeclaringClass() == FluidType.class;
     }
 
     @Override
     public String method(String mojang) {
-        String name = METHODS.get(mojang);
-        if (name == null) throw new IllegalArgumentException("ruby: no SRG name for " + mojang);
-        return name;
+        if (!METHODS.contains(mojang)) throw new IllegalArgumentException("ruby: no runtime name for " + mojang);
+        return mojang;
     }
 
     @Override
     public String gameFieldPrefix() {
-        return "f_";
+        return "\0";
     }
 
     @Override
@@ -350,7 +344,7 @@ public final class ForgePlatform implements Platform {
         return below;
     }
 
-    /** SRG keeps the Mojang class names, so the names tell. Was in Scan.body. */
+    /** Forge uses the Mojang class names, so the names tell. Was in Scan.body. */
     @Override
     public boolean worldClass(String owner) {
         return owner.endsWith("Level") || owner.endsWith("LevelAccessor") || owner.endsWith("LevelReader") || owner.endsWith("BlockGetter") || owner.endsWith("LevelWriter")

@@ -52,7 +52,7 @@ public final class OrderedPlugin implements IMixinConfigPlugin {
         "me/jellysquid/mods/lithium/mixin/entity/collisions/movement/EntityMixin.class",
         // Canary 0.3 (Forge).
         "com/abdelaziz/canary/mixin/entity/collisions/movement/EntityMixin.class"};
-    /** INVOKE_ASSIGN on Level.getBlockState in getFeetBlockState (onBlockCached). */
+    /** INVOKE_ASSIGN on Level.getBlockState in getInBlockState (onBlockCached). */
     private static final String[] FEET_CLASH = {
         "me/jellysquid/mods/lithium/mixin/entity/collisions/unpushable_cramming/EntityMixin.class",
         "com/abdelaziz/canary/mixin/entity/collisions/unpushable_cramming/EntityMixin.class"};

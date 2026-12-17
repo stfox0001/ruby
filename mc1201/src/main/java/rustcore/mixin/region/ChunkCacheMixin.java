@@ -1,11 +1,10 @@
 package rustcore.mixin.region;
 
-import com.mojang.datafixers.util.Either;
+import net.minecraft.server.level.ChunkResult;
 import java.util.concurrent.CompletableFuture;
-import net.minecraft.server.level.ChunkHolder;
 import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.world.level.chunk.ChunkAccess;
-import net.minecraft.world.level.chunk.ChunkStatus;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.chunk.LevelChunk;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -22,7 +21,7 @@ import rustcore.region.Why;
  */
 @Mixin(value = ServerChunkCache.class, priority = 500)
 abstract class ChunkCacheMixin {
-    @Inject(method = "getChunk(IILnet/minecraft/world/level/chunk/ChunkStatus;Z)Lnet/minecraft/world/level/chunk/ChunkAccess;", at = @At("HEAD"), cancellable = true)
+    @Inject(method = "getChunk(IILnet/minecraft/world/level/chunk/status/ChunkStatus;Z)Lnet/minecraft/world/level/chunk/ChunkAccess;", at = @At("HEAD"), cancellable = true)
     private void rustcore$chunk(int x, int z, ChunkStatus status, boolean load, CallbackInfoReturnable<ChunkAccess> cir) {
         Region r = Phase.region();
         // Free regions with cells: the free hook (RegionChunkMixin) reads chunks for pool threads; a load stops the other cells there.
@@ -41,7 +40,7 @@ abstract class ChunkCacheMixin {
     }
 
     @Inject(method = "getChunkFuture", at = @At("HEAD"))
-    private void rustcore$chunkFuture(CallbackInfoReturnable<CompletableFuture<Either<ChunkAccess, ChunkHolder.ChunkLoadingFailure>>> cir) {
+    private void rustcore$chunkFuture(CallbackInfoReturnable<CompletableFuture<ChunkResult<ChunkAccess>>> cir) {
         Phase.holdAll(Why.LOAD);
     }
 

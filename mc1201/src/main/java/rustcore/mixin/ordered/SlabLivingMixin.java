@@ -13,7 +13,7 @@ import rustcore.ordered.Slab;
 /**
  * Slab reads in LivingEntity: the friction block in travel and the ladder below a trapdoor in onClimbable (vanilla
  * trapdoorUsableAsLadder; Forge reads it in ForgeHooks.isLivingOnLadder, which is left alone). The feet block of onClimbable is
- * Entity.getFeetBlockState (SlabEntityMixin). Only with kind SLAB. Owner: part A.
+ * Entity.getInBlockState (SlabFeetMixin). Only with kind SLAB. Owner: part A.
  */
 @Mixin(LivingEntity.class)
 public abstract class SlabLivingMixin {

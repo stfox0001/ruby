@@ -22,7 +22,8 @@ import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.border.WorldBorder;
 import net.minecraft.world.level.material.FluidState;
-import net.minecraft.world.level.pathfinder.BlockPathTypes;
+import net.minecraft.world.level.pathfinder.PathType;
+import net.minecraft.world.level.pathfinder.PathfindingContext;
 import net.minecraft.world.level.pathfinder.WalkNodeEvaluator;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.shapes.ArrayVoxelShape;
@@ -31,6 +32,7 @@ import net.minecraft.world.phys.shapes.DiscreteVoxelShape;
 import net.minecraft.world.phys.shapes.EntityCollisionContext;
 import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
+import rustcore.mixin.BlockShapeAccess;
 import rustcore.mixin.VoxelShapeAccess;
 import rustcore.mixin.WalkNodeEvaluatorAccess;
 import rustcore.ordered.BlockEpoch;
@@ -203,7 +205,7 @@ final class PathTable {
     private static byte raw(BlockState state) {
         byte first = UNKNOWN;
         for (BlockPos pos : new BlockPos[] {new BlockPos(0, 0, 0), new BlockPos(1237, 71, -4519), new BlockPos(-806, -33, 95)}) {
-            BlockPathTypes type = ask(() -> WalkNodeEvaluatorAccess.rustcore$raw(new OneBlock(state, pos.getX(), pos.getY(), pos.getZ(), false), pos));
+            PathType type = ask(() -> WalkNodeEvaluatorAccess.rustcore$fromState(new OneBlock(state, pos.getX(), pos.getY(), pos.getZ(), false), pos));
             byte number = number(type);
             if (number == UNKNOWN || first != UNKNOWN && first != number) return UNKNOWN;
             first = number;
@@ -214,25 +216,66 @@ final class PathTable {
     /** Vanilla stops at the first neighbour with any answer, OPEN included, so "no answer" is stored as NONE. */
     private static byte adjacent(BlockState state) {
         if (state.isAir()) return NONE;
-        BlockPathTypes[] both = ask(() -> {
+        PathType[] both = ask(() -> {
             // Forge: getAdjacentBlockPathType must be the one of IForgeBlock, and the fluid's a field. Fabric has no such method.
             if (!Platform.get().plainAdjacentPathType(state)) return null;
             // WALKABLE is what vanilla passes.
-            return new BlockPathTypes[] {neighbours(state, BlockPathTypes.WALKABLE), neighbours(state, BlockPathTypes.BLOCKED)};
+            return new PathType[] {neighbours(state, PathType.WALKABLE), neighbours(state, PathType.BLOCKED)};
         });
         if (both == null) return UNKNOWN;
         // The hooks do not read the type passed in, so only the end of checkNeighbourBlocks gives it back.
-        if (both[0] == BlockPathTypes.WALKABLE && both[1] == BlockPathTypes.BLOCKED) return NONE;
+        if (both[0] == PathType.WALKABLE && both[1] == PathType.BLOCKED) return NONE;
         return both[0] == both[1] ? number(both[0]) : UNKNOWN;
     }
 
-    /** The first of the 24 neighbours is this state, the others are air. */
-    private static BlockPathTypes neighbours(BlockState state, BlockPathTypes original) {
-        return WalkNodeEvaluator.checkNeighbourBlocks(new OneBlock(state, -1, 63, -1, true), new BlockPos.MutableBlockPos(0, 64, 0), original);
+    /** The first of the 24 neighbours is this state, the others are air. 1.20.6: the neighbours are read through a PathfindingContext. */
+    private static PathType neighbours(BlockState state, PathType original) throws InstantiationException {
+        return WalkNodeEvaluator.checkNeighbourBlocks(OneBlockContext.of(new OneBlock(state, -1, 63, -1, true)), 0, 64, 0, original);
+    }
+
+    /**
+     * A PathfindingContext without a mob: its constructor needs one (for the level's PathTypeCache and the mob's position), so it is made
+     * without running a constructor. It reads the type of each block uncached, which is what the cache would hold
+     * (PathfindingContext.getPathTypeFromState without a cache), and refuses the mob's position.
+     */
+    private static final class OneBlockContext extends PathfindingContext {
+        private OneBlock level;
+
+        private OneBlockContext() {
+            super(null, null);
+            throw new AssertionError();
+        }
+
+        static OneBlockContext of(OneBlock level) throws InstantiationException {
+            OneBlockContext context = (OneBlockContext) U.allocateInstance(OneBlockContext.class);
+            context.level = level;
+            return context;
+        }
+
+        @Override
+        public PathType getPathTypeFromState(int x, int y, int z) {
+            BlockPos pos = new BlockPos(x, y, z);
+            return WalkNodeEvaluatorAccess.rustcore$fromState(level, pos);
+        }
+
+        @Override
+        public BlockState getBlockState(BlockPos pos) {
+            return level.getBlockState(pos);
+        }
+
+        @Override
+        public CollisionGetter level() {
+            return level;
+        }
+
+        @Override
+        public BlockPos mobPosition() {
+            return level.<BlockPos>refuse();
+        }
     }
 
     /** Mods can add types. Only Java knows what those mean. */
-    private static byte number(BlockPathTypes type) {
+    private static byte number(PathType type) {
         return type == null || type.ordinal() >= PathGates.KNOWN_TYPES ? UNKNOWN : (byte) type.ordinal();
     }
 
@@ -270,9 +313,9 @@ final class PathTable {
     }
 
     /** The block itself is asked, not the state: what mods add to the state's method is checked in PathGates. */
-    @SuppressWarnings("deprecation")
     private static VoxelShape collisionShape(Block block, BlockState state, Nobody nobody) {
-        return block.getCollisionShape(state, new Nowhere(nobody), new NoPlace(nobody), nobody);
+        // 1.20.6: protected in BlockBehaviour, so through an invoker.
+        return ((BlockShapeAccess) block).rustcore$collisionShape(state, new Nowhere(nobody), new NoPlace(nobody), nobody);
     }
 
     /** The outer corners, the borders of the cells on each axis, then for each x and y which cells along z are full. */

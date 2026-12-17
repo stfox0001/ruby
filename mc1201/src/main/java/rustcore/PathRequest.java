@@ -6,41 +6,47 @@ import net.minecraft.world.entity.Mob;
 import net.minecraft.world.level.PathNavigationRegion;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.LevelChunk;
-import net.minecraft.world.level.pathfinder.BlockPathTypes;
+import net.minecraft.world.level.pathfinder.PathType;
 import net.minecraft.world.level.pathfinder.Node;
 import net.minecraft.world.level.pathfinder.NodeEvaluator;
 import net.minecraft.world.level.pathfinder.Target;
 import net.minecraft.world.phys.AABB;
 import rustcore.mixin.NodeEvaluatorAccess;
 import rustcore.mixin.RegionAccess;
-import rustcore.mixin.WalkNodeEvaluatorAccess;
 import sun.misc.Unsafe;
 
 /**
- * The 400-byte request of a Rust path search (Request in path.rs), written in one place so that the use site in PathSearch and the
+ * The 424-byte request of a Rust path search (Request1211 in path.rs: the 1.20.6 rules, 26 path types, the copy of the level's PathTypeCache), written in one place so that the use site in PathSearch and the
  * prediction of ordered parallel (rustcore.ordered.PathSpec) write the same bytes for the same search. Also what rustcore.ordered
  * needs of the native copies, which belong to this package: column addresses and the state table.
  */
 public final class PathRequest {
-    public static final int SIZE = 400;
+    public static final int SIZE = 424;
+    /**
+     * HEADER_1211 in path.rs: the first eight bytes, which select the 1.20.6 rules. A 1.20.1 request has the mob's x there, always
+     * finite; this is a NaN.
+     */
+    private static final long HEADER_1211 = 0x7FF4_5255_4259_1211L;
     /** Most chunks of one search, as the column buffers are sized. */
     public static final int MAX_CHUNKS = 4096;
     private static final Unsafe U = SettledFluids.UNSAFE;
-    private static final BlockPathTypes[] TYPES = BlockPathTypes.values();
+    private static final PathType[] TYPES = PathType.values();
 
     private PathRequest() {}
 
     /**
      * Writes the request at {@code at}. {@code evaluator} is prepared for {@code mob} on {@code region}, as PathFinder.findPath leaves
-     * it before its inner search. Returns false when a number is not finite (the search then is Java's).
+     * it before its inner search. Returns null, or why the search is Java's (a number not finite, no copy of the cache, a cached type that
+     * its block no longer has in the lookups of the rail rule).
      */
-    static boolean write(long at, Mob mob, NodeEvaluator evaluator, ServerLevel level, PathNavigationRegion region, boolean skipNeighbours, float range, int reach, int limit, Node start,
+    static String write(long at, Mob mob, NodeEvaluator evaluator, ServerLevel level, PathNavigationRegion region, boolean skipNeighbours, float range, int reach, int limit, Node start,
         Target target) {
         NodeEvaluatorAccess access = (NodeEvaluatorAccess) evaluator;
         AABB box = mob.getBoundingBox();
         ChunkAccess[][] chunks = ((RegionAccess) region).rustcore$chunks();
         int firstX = ((RegionAccess) region).rustcore$x(), firstZ = ((RegionAccess) region).rustcore$z();
-        Writer w = new Writer(at);
+        U.putLong(at, HEADER_1211);
+        Writer w = new Writer(at + 8);
         w.put(mob.getX());
         w.put(mob.getY());
         w.put(mob.getZ());
@@ -68,7 +74,9 @@ public final class PathRequest {
         w.put(evaluator.canFloat() ? 1 : 0);
         w.put(evaluator.canWalkOverFences() ? 1 : 0);
         w.put(skipNeighbours ? 1 : 0);
-        w.put(((WalkNodeEvaluatorAccess) evaluator).rustcore$evaluate(region, mob.blockPosition(), BlockPathTypes.RAIL).ordinal());
+        PathType rail = rail(evaluator, region, mob);
+        if (rail == null) return "old path type in the cache";
+        w.put(rail.ordinal());
         w.put(level.getMinBuildHeight());
         w.put(level.getSectionsCount());
         w.put(firstX);
@@ -83,7 +91,30 @@ public final class PathRequest {
         w.put(target.y);
         w.put(target.z);
         w.put(PathTable.generation);
-        return w.finite;
+        // The padding, so that equal searches give equal bytes (PathSpec compares all of them).
+        w.put(0);
+        long cache = PathTypeMirror.address(level);
+        if (cache == 0) return "no copy of the path type cache";
+        w.put(cache);
+        return w.finite ? null : "endless numbers";
+    }
+
+    /**
+     * What a RAIL inside the mob's box becomes, as 1.20.6 WalkNodeEvaluator.getPathTypeWithinMobBB decides it: UNPASSABLE_RAIL unless the
+     * path type at the mob's block or the one below it is RAIL (1.20.1 asked instanceof BaseRailBlock of those two blocks instead). Uses
+     * the evaluator's own getPathType on the search's region. The original asks only when it meets a rail, so the lookups here go through
+     * a context that stores nothing in the level's PathTypeCache but answers from it as the original would (PathTypeMirror.Peek). Null when
+     * an answer came from a cached type that the block no longer has: then the original may see another one by the time it asks.
+     */
+    private static PathType rail(NodeEvaluator evaluator, PathNavigationRegion region, Mob mob) {
+        PathTypeMirror.Peek context = new PathTypeMirror.Peek(region, mob);
+        BlockPos pos = mob.blockPosition();
+        PathType rail = PathType.RAIL;
+        if (evaluator.getPathType(context, pos.getX(), pos.getY(), pos.getZ()) != PathType.RAIL
+            && evaluator.getPathType(context, pos.getX(), pos.getY() - 1, pos.getZ()) != PathType.RAIL) {
+            rail = PathType.UNPASSABLE_RAIL;
+        }
+        return context.stale ? null : rail;
     }
 
     /**
@@ -161,7 +192,7 @@ public final class PathRequest {
     /** Apart, so its accessors (applied only with kind pathspec on) are loaded only when a prediction runs. */
     private static final class Prediction {
         static int gather(Mob mob, net.minecraft.world.entity.LivingEntity entity, long request, long columns, int capacity, Object[] keep) {
-            if (!PathSearch.ready() || !(mob.level() instanceof ServerLevel level) || level.isDebug()) return 0;
+            if (!PathGates.RUST_RULES || !PathSearch.ready() || !(mob.level() instanceof ServerLevel level) || level.isDebug()) return 0;
             if (!(mob.getNavigation() instanceof net.minecraft.world.entity.ai.navigation.GroundPathNavigation navigation)
                 || navigation.getClass() != net.minecraft.world.entity.ai.navigation.GroundPathNavigation.class) {
                 return 0;
@@ -201,14 +232,17 @@ public final class PathRequest {
             } catch (IllegalAccessException e) {
                 return 0;
             }
-            prepare.rustcore$setLevel(region);
+            // 1.20.6: what NodeEvaluator.prepare makes (currentContext), without WalkNodeEvaluator.prepare's onPathfindingStart.
+            // A context that stores nothing in the level's PathTypeCache: the original search has not run yet (PathTypeMirror.Peek).
+            PathTypeMirror.Peek peek = new PathTypeMirror.Peek(region, mob);
+            prepare.rustcore$setContext(peek);
             prepare.rustcore$setMob(mob);
             prepare.rustcore$setWidth(net.minecraft.util.Mth.floor(mob.getBbWidth() + 1.0F));
             prepare.rustcore$setHeight(net.minecraft.util.Mth.floor(mob.getBbHeight() + 1.0F));
             prepare.rustcore$setDepth(net.minecraft.util.Mth.floor(mob.getBbWidth() + 1.0F));
             Node start = evaluator.getStart();
             if (start == null) return 0;
-            Target goal = evaluator.getGoal(at.getX(), at.getY(), at.getZ());
+            Target goal = evaluator.getTarget(at.getX(), at.getY(), at.getZ()); // 1.20.6: getGoal became getTarget (same node lookup)
             boolean skip;
             try {
                 skip = PathGates.skipsNeighbours(mob);
@@ -216,7 +250,7 @@ public final class PathRequest {
                 return 0;
             }
             int limit = (int) ((float) limits.rustcore$maxVisitedNodes() * nav.rustcore$multiplier());
-            if (!write(request, mob, evaluator, level, region, skip, range, 1, limit, start, goal)) return 0;
+            if (peek.stale || write(request, mob, evaluator, level, region, skip, range, 1, limit, start, goal) != null) return 0;
             return chunks.length * chunks[0].length;
         }
     }
@@ -239,6 +273,11 @@ public final class PathRequest {
             finite &= Float.isFinite(value);
             U.putFloat(at, value);
             at += 4;
+        }
+
+        void put(long value) {
+            U.putLong(at, value);
+            at += 8;
         }
 
         void put(int value) {

@@ -96,7 +96,7 @@ thread_local! {
 /// `reads` gets the number of sections that were read (8 bytes), then one `path::Read` for each.
 ///
 /// # Safety
-/// The addresses must point to a Request, `states_len` states, `columns_len` column pointers and room
+/// The addresses must point to a Request (1.20.1) or a Request1211 (starting with `path::HEADER_1211`), `states_len` states, `columns_len` column pointers and room
 /// for `path::MAX_PATH` nodes and for 1 + `path::MAX_READS` reads. Only the contents of sections may change during the call.
 #[no_mangle]
 pub unsafe extern "system" fn Java_rustcore_NativeLib_path(
@@ -116,7 +116,7 @@ pub unsafe extern "system" fn Java_rustcore_NativeLib_path(
     // SAFETY: the caller owns all five blocks; checked non-null and aligned above.
     let (request, world, out, count, reads) = unsafe {
         (
-            &*(request as *const path::Request),
+            path::Wire::at(request as *const u8),
             path::World {
                 states: std::slice::from_raw_parts(states as *const path::State, states_len as usize),
                 columns: std::slice::from_raw_parts(columns as *const *const *const path::Section, columns_len as usize),
@@ -127,7 +127,7 @@ pub unsafe extern "system" fn Java_rustcore_NativeLib_path(
         )
     };
     let answer = catch_unwind(AssertUnwindSafe(|| {
-        SCRATCH.with(|s| path::find(request, &world, &mut s.borrow_mut(), out, reads))
+        SCRATCH.with(|s| path::find_wire(request, &world, &mut s.borrow_mut(), out, reads))
     }));
     match answer {
         Ok(Ok(found)) => {
@@ -136,7 +136,7 @@ pub unsafe extern "system" fn Java_rustcore_NativeLib_path(
             {
                 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
                 static SEEN: AtomicU32 = AtomicU32::new(0);
-                if SEEN.fetch_add(1, Relaxed) % 20 == 0 {
+                if let (path::Wire::V1201(request), 0) = (request, SEEN.fetch_add(1, Relaxed) % 20) {
                     if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open("rustcore-searches.bin") {
                         // SAFETY: the same pointers that the search just used.
                         let _ = unsafe { dump::write(&mut f, request, &world, &reads[..found.reads], &out[..found.nodes], found.reached) };
@@ -157,10 +157,16 @@ pub unsafe extern "system" fn Java_rustcore_NativeLib_path(
     }
 }
 
-/// The size of a request, so that Java can check its own layout.
+/// The size of a request, so that Java can check its own layout: the one of 1.20.1.
 #[no_mangle]
 pub extern "system" fn Java_rustcore_NativeLib_pathRequestSize(_env: *mut c_void, _class: *mut c_void) -> i32 {
     std::mem::size_of::<path::Request>() as i32
+}
+
+/// The size of a request of 1.21.1 (`path::Request1211`, with the 1.21.1 path rules). A library without it has only the 1.20.1 rules.
+#[no_mangle]
+pub extern "system" fn Java_rustcore_NativeLib_pathRequestSize1211(_env: *mut c_void, _class: *mut c_void) -> i32 {
+    std::mem::size_of::<path::Request1211>() as i32
 }
 
 /// Reads the terrain formulas of a dimension. Returns a handle that stays valid until `terrainFree`, or 0.
@@ -315,8 +321,8 @@ pub unsafe extern "system" fn Java_rustcore_NativeLib_look(_env: *mut c_void, _c
     }
     // SAFETY: the caller owns the table; checked non-null and aligned above.
     let states = unsafe { std::slice::from_raw_parts(states as *const path::State, states_len as usize) };
-    let mut find = |q: &path::Request, w: &path::World, out: &mut [[i32; path::OUT_INTS]], reads: &mut [path::Read]| {
-        catch_unwind(AssertUnwindSafe(|| SCRATCH.with(|s| path::find(q, w, &mut s.borrow_mut(), out, reads)))).unwrap_or(Err(path::Stop::Java(-4)))
+    let mut find = |q: path::Wire, w: &path::World, out: &mut [[i32; path::OUT_INTS]], reads: &mut [path::Read]| {
+        catch_unwind(AssertUnwindSafe(|| SCRATCH.with(|s| path::find_wire(q, w, &mut s.borrow_mut(), out, reads)))).unwrap_or(Err(path::Stop::Java(-4)))
     };
     // SAFETY: the caller's promise.
     catch_unwind(AssertUnwindSafe(|| unsafe { look::run(batch as *mut look::Header, states, &mut find) })).unwrap_or(-5)

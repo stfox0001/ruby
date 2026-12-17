@@ -26,13 +26,13 @@ import rustcore.free.Threads;
  */
 @Mixin(value = SectionStorage.class, priority = 1500)
 abstract class PoiColumnsMixin {
-    @Inject(method = {"getWithinChunkColumn", "getInChunkColumn"}, at = @At("HEAD"), require = 0, remap = false)
+    @Inject(method = {"getWithinChunkColumn", "getInChunkColumn", "lithium$getWithinChunkColumn", "lithium$getInChunkColumn"}, at = @At("HEAD"), require = 0, remap = false)
     private void rustcore$lockColumn(int x, int z, CallbackInfoReturnable<Object> cir) {
         Threads.leafRead();
         if (Global.THREADS && !Threads.columnLoaded(this, x, z)) Threads.leafReadToWrite();
     }
 
-    @Inject(method = "getWithinChunkColumn", at = @At("RETURN"), cancellable = true, require = 0, remap = false)
+    @Inject(method = {"getWithinChunkColumn", "lithium$getWithinChunkColumn"}, at = @At("RETURN"), cancellable = true, require = 0, remap = false)
     private void rustcore$unlockWithin(int x, int z, CallbackInfoReturnable<Stream<Object>> cir) {
         try {
             Stream<Object> lazy = cir.getReturnValue();
@@ -46,7 +46,7 @@ abstract class PoiColumnsMixin {
         }
     }
 
-    @Inject(method = "getInChunkColumn", at = @At("RETURN"), cancellable = true, require = 0, remap = false)
+    @Inject(method = {"getInChunkColumn", "lithium$getInChunkColumn"}, at = @At("RETURN"), cancellable = true, require = 0, remap = false)
     private void rustcore$unlockIn(int x, int z, CallbackInfoReturnable<Iterable<Object>> cir) {
         try {
             Iterable<Object> lazy = cir.getReturnValue();

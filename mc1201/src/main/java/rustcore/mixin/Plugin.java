@@ -23,6 +23,10 @@ public final class Plugin implements IMixinConfigPlugin {
         // Hooks of the free regions exist in free mode (the default), and then the barrier hooks do not (Hooks.INSTALLED is false).
         // The adapters for optimisation mods (free.optimod, @Pseudo) target classes of other mods: they are expected like the other free
         // hooks, and an absent target is skipped only while the mod that owns it is not loaded (Hooks.PSEUDO_OWNERS).
+        if (Hooks.INSTALLED && mixin.endsWith(".mixin.free.PathTypeCacheMixin")) {
+            Hooks.expect(mixin, target);
+            return true;
+        }
         if (mixin.contains(".mixin.free.")) {
             if (!rustcore.free.Free.ON) return false;
             Hooks.expect(mixin, target);

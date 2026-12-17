@@ -3,7 +3,7 @@
 // Offline model tests: gradle :core:modelTest (plain programs, no JUnit, nothing to download).
 plugins { id 'java' }
 layout.buildDirectory = rootProject.layout.buildDirectory.dir('core')
-java.toolchain.languageVersion = JavaLanguageVersion.of(17)
+java.toolchain.languageVersion = JavaLanguageVersion.of(21)
 tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
 tasks.named('test') { enabled = false }
 tasks.register('modelTest', JavaExec) {

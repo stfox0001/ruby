@@ -1,6 +1,6 @@
 package rustcore.region;
 
-import com.mojang.datafixers.util.Either;
+import net.minecraft.server.level.ChunkResult;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.util.ArrayList;
@@ -17,7 +17,7 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.chunk.ChunkAccess;
-import net.minecraft.world.level.chunk.ChunkStatus;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.levelgen.SingleThreadedRandomSource;
 import net.minecraft.world.phys.AABB;
@@ -353,8 +353,8 @@ public final class Region {
                 if (holder == null || holder.getTicketLevel() > ChunkLevel.byStatus(status)) {
                     if (!load) return null;
                 } else {
-                    Either<ChunkAccess, ChunkHolder.ChunkLoadingFailure> either = holder.getFutureIfPresentUnchecked(status).getNow(null);
-                    ChunkAccess chunk = either == null ? null : either.left().orElse(null);
+                    ChunkResult<ChunkAccess> either = holder.getFutureIfPresentUnchecked(status).getNow(null);
+                    ChunkAccess chunk = either == null ? null : either.orElse(null);
                     if (chunk != null) {
                         store(pos, slot, status, chunk);
                         if (load) ticket(pos, slot, status);
@@ -390,8 +390,8 @@ public final class Region {
         } else if (here && (open || owns(chunkX, chunkZ))) {
             ChunkHolder holder = ((ChunkCacheAccess) source).rustcore$holder(pos);
             if (holder == null) return null;
-            Either<ChunkAccess, ChunkHolder.ChunkLoadingFailure> either = holder.getFutureIfPresent(ChunkStatus.FULL).getNow(null);
-            chunk = store(pos, slot, ChunkStatus.FULL, either == null ? null : either.left().orElse(null));
+            ChunkResult<ChunkAccess> either = holder.getFutureIfPresent(ChunkStatus.FULL).getNow(null);
+            chunk = store(pos, slot, ChunkStatus.FULL, either == null ? null : either.orElse(null));
         } else {
             enter(Why.CHUNK, here ? all.owner(chunkX, chunkZ) : Gate.ANY);
             try {

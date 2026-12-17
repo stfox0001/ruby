@@ -26,7 +26,7 @@ import rustcore.free.Optimod;
  * the same method on each listener outside it, so no lock is held while listeners run (no lock-order risk). The original walks, then
  * clears; the result is the same set of calls and an empty map, also for the callbacks that do nothing for the listeners. Free mode
  * only, once the region threads started (Global.threadsOn): until then, and where they never start, the mod's own code runs unchanged. Targets are named in all three namings (Mojang for development,
- * SRG for Forge, intermediary for Fabric); without one of the mods this mixin has no target.
+ * legacy SRG aliases, intermediary for Fabric); without one of the mods this mixin has no target.
  */
 @Pseudo
 @Mixin(targets = {"me.jellysquid.mods.lithium.common.world.listeners.WorldBorderListenerOnceMulti",

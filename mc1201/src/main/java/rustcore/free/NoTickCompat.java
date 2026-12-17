@@ -72,7 +72,7 @@ final class NoTickCompat {
 
     /** C1: the FULL chunk of a holder that has no ticking chunk, as C2ME's includeAccessibleChunks gives it, or null. */
     static LevelChunk accessible(ChunkHolder h) {
-        return h.getFullChunkFuture().getNow(ChunkHolder.UNLOADED_LEVEL_CHUNK).left().orElse(null);
+        return h.getFullChunkFuture().getNow(ChunkHolder.UNLOADED_LEVEL_CHUNK).orElse(null);
     }
 
     /** C2: the no-tick-only chunks of the level now, or null when nothing is left out (C2ME answers null, or not active). Server thread. */

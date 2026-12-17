@@ -23,10 +23,12 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.minecraft.world.level.pathfinder.BinaryHeap;
-import net.minecraft.world.level.pathfinder.BlockPathTypes;
+import net.minecraft.world.level.pathfinder.PathType;
 import net.minecraft.world.level.pathfinder.Node;
 import net.minecraft.world.level.pathfinder.NodeEvaluator;
 import net.minecraft.world.level.pathfinder.PathFinder;
+import net.minecraft.world.level.pathfinder.PathTypeCache;
+import net.minecraft.world.level.pathfinder.PathfindingContext;
 import net.minecraft.world.level.pathfinder.Target;
 import net.minecraft.world.level.pathfinder.WalkNodeEvaluator;
 import net.minecraft.world.phys.shapes.EntityCollisionContext;
@@ -37,7 +39,7 @@ import org.spongepowered.asm.mixin.transformer.meta.MixinMerged;
 
 /** Decides whether the path rules are still the ones that path.rs was written from. */
 final class PathGates {
-    // Runtime names: SRG on Forge (m_5939_, m_203441_, m_6056_, m_21439_), intermediary on Fabric. See Platform.method.
+    // Runtime names: Mojang on Forge 50, intermediary on Fabric.
     static final String COLLISION_SHAPE = Platform.get().method("getCollisionShape");
     private static final String STAND_ON_FLUID = Platform.get().method("canStandOnFluid");
     private static final String MAX_FALL = Platform.get().method("getMaxFallDistance");
@@ -45,12 +47,21 @@ final class PathGates {
 
     /** Their numbers are used in path.rs. */
     private static final String TYPES = "BLOCKED OPEN WALKABLE WALKABLE_DOOR TRAPDOOR POWDER_SNOW DANGER_POWDER_SNOW FENCE LAVA WATER WATER_BORDER RAIL UNPASSABLE_RAIL "
-        + "DANGER_FIRE DAMAGE_FIRE DANGER_OTHER DAMAGE_OTHER DOOR_OPEN DOOR_WOOD_CLOSED DOOR_IRON_CLOSED BREACH LEAVES STICKY_HONEY COCOA DAMAGE_CAUTIOUS";
+        + "DANGER_FIRE DAMAGE_FIRE DANGER_OTHER DAMAGE_OTHER DOOR_OPEN DOOR_WOOD_CLOSED DOOR_IRON_CLOSED BREACH LEAVES STICKY_HONEY COCOA DAMAGE_CAUTIOUS DANGER_TRAPDOOR";
 
-    static final int KNOWN_TYPES = 25;
+    static final int KNOWN_TYPES = 26;
+
+    /**
+     * Whether path.rs has the rules of this game version. True: path.rs has the 1.20.6 rules as a second rule set,
+     * selected by the header that PathRequest writes; 1.20.1 requests keep the old ones. Shadow mode still compares every Rust answer with
+     * the original search before Rust may answer alone. False would keep every search, predicted ones included, in Java.
+     */
+    static final boolean RUST_RULES = true;
 
     private static final Class<?>[] CLASSES = {
         PathFinder.class, NodeEvaluator.class, WalkNodeEvaluator.class, PathNavigationRegion.class, Node.class, Target.class, BinaryHeap.class,
+        // 1.20.6: every block type of a search is read through these two.
+        PathfindingContext.class, PathTypeCache.class,
         BlockCollisions.class, CollisionGetter.class, EntityCollisionContext.class, Shapes.class, LiquidBlock.class, BlockBehaviour.class, BlockBehaviour.BlockStateBase.class,
     };
     /** Mixins read and found harmless, or ported. */
@@ -135,7 +146,7 @@ final class PathGates {
         List<String> problems = new ArrayList<>();
         if (!Platform.get().dedicatedServer() && !lanOpen) problems.add("not a dedicated server");
         StringBuilder types = new StringBuilder();
-        for (BlockPathTypes type : BlockPathTypes.values()) types.append(types.isEmpty() ? "" : " ").append(type.name());
+        for (PathType type : PathType.values()) types.append(types.isEmpty() ? "" : " ").append(type.name());
         if (!(types + " ").startsWith(TYPES + " ")) problems.add("other path types: " + types);
         // A mod may have added a member whose signature names a class the server lacks; reading the members then throws.
         try {
@@ -173,7 +184,9 @@ final class PathGates {
                 MixinMerged merged = method.getAnnotation(MixinMerged.class);
                 if (merged == null) continue;
                 if (merged.mixin().startsWith("me.jellysquid.mods.lithium.mixin.shapes.optimized_matching.")) radiumShapes = true;
-                if (merged.mixin().startsWith("me.jellysquid.mods.lithium.mixin.ai.pathing.")) radiumCounts = true;
+                // Lithium for 1.21 lives in net.caffeinemc.mods.lithium. Only this careful flag reads the new name: its shape comparison
+                // (radiumShapes) was not ported for that version, so its mixins stay unread and must prove themselves.
+                if (merged.mixin().startsWith("me.jellysquid.mods.lithium.mixin.ai.pathing.") || merged.mixin().startsWith("net.caffeinemc.mods.lithium.mixin.ai.pathing.")) radiumCounts = true;
                 if (!REVIEWED.contains(merged.mixin()) && !merged.mixin().startsWith("rustcore.")) {
                     // A Rust answer cancels findPath at HEAD, so handlers of other mods in PathFinder would stop running; comparing cannot see that.
                     boolean handler = type == PathFinder.class && !method.isAnnotationPresent(Accessor.class) && !method.isAnnotationPresent(Invoker.class);

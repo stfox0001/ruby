@@ -664,11 +664,11 @@ public final class FreeLevel implements Land.Moves {
     private boolean running;
 
     public void beginLevel() {
-        running = global.round.running(() -> Carpet.runsNormally(server));
+        running = global.round.running(() -> Carpet.runsNormally(level));
     }
 
     public boolean runsNormally() {
-        return synchronizedTicks() ? running : Carpet.runsNormally(server);
+        return synchronizedTicks() ? running : Carpet.runsNormally(level);
     }
 
     public void tickLevel() {
@@ -1049,11 +1049,35 @@ public final class FreeLevel implements Land.Moves {
         }
     }
 
+    // Our false pass replaces a gameplay tick, not a maintenance tick. Frozen gameplay must not expire tickets.
+    private static final ThreadLocal<FreeLevel> FROZEN_CACHE = new ThreadLocal<>();
+
+    public void deferredCacheTick(java.util.function.BooleanSupplier haveTime) {
+        if (level.tickRateManager().runsNormally()) {
+            level.getChunkSource().tick(haveTime, false);
+            return;
+        }
+        FreeLevel previous = FROZEN_CACHE.get();
+        FROZEN_CACHE.set(this);
+        try {
+            level.getChunkSource().tick(haveTime, false);
+        } finally {
+            if (previous == null) FROZEN_CACHE.remove();
+            else FROZEN_CACHE.set(previous);
+        }
+    }
+
+    public boolean skipDeferredPurge() {
+        if (FROZEN_CACHE.get() != this) return false;
+        FROZEN_CACHE.remove();
+        return true;
+    }
+
     /** After the window, without the regions: the chunk system (tickChunks is skipped by false). Entity management ran in the window. */
     void chunkPartFree(java.util.function.BooleanSupplier haveTime) {
         ProfilerFiller p = level.getProfiler();
         p.push("chunkSource");
-        level.getChunkSource().tick(haveTime, false);
+        deferredCacheTick(haveTime);
         p.pop();
     }
 
@@ -1086,7 +1110,7 @@ public final class FreeLevel implements Land.Moves {
     void chunkPart(java.util.function.BooleanSupplier haveTime) {
         ProfilerFiller p = level.getProfiler();
         p.push("chunkSource");
-        level.getChunkSource().tick(haveTime, false);
+        deferredCacheTick(haveTime);
         p.popPush("entityManagement");
         ((rustcore.mixin.free.FreeServerLevelAccess) level).rustcore$entityManager().tick();
         p.pop();
@@ -1103,7 +1127,7 @@ public final class FreeLevel implements Land.Moves {
         drain();
         pins();
         // Carpet's frozen tickChunks runs no custom spawners.
-        if (spawners && level.getGameRules().getBoolean(GameRules.RULE_DOMOBSPAWNING) && Carpet.runsNormally(server)) {
+        if (spawners && level.getGameRules().getBoolean(GameRules.RULE_DOMOBSPAWNING) && Carpet.runsNormally(level)) {
             ChunkCacheAccess ca = (ChunkCacheAccess) level.getChunkSource();
             level.tickCustomSpawners(ca.rustcore$spawnEnemies(), ca.rustcore$spawnFriendlies());
         }

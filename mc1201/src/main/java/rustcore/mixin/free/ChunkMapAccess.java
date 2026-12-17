@@ -34,9 +34,6 @@ public interface ChunkMapAccess {
     @Invoker("getChunks")
     Iterable<ChunkHolder> rustcore$chunks();
 
-    @Invoker("tick")
-    void rustcore$tickTracker();
-
     /** The late install of free regions (rustcore.free.LateStart) finds every loaded chunk in these and in the visible map. */
     @Accessor("updatingChunkMap")
     it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap<ChunkHolder> rustcore$updating();

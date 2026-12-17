@@ -64,12 +64,12 @@ public final class Carpet {
         }
     }
 
-    /** K1: false while /tick freeze holds the game. 1.21: the tick rate manager is vanilla (Carpet uses it too), so no Carpet needed. */
-    public static boolean runsNormally(MinecraftServer server) {
-        if (!FreeSwitches.OFF.equals(FreeSwitches.mode("ruby.free.carpetFreeze", false))) return server.tickRateManager().runsNormally();
+    /** K1: false while /tick freeze holds the game. 1.20.6: the tick rate manager is vanilla (Carpet uses it too), so no Carpet needed. */
+    public static boolean runsNormally(net.minecraft.server.level.ServerLevel level) {
+        if (!FreeSwitches.OFF.equals(FreeSwitches.mode("ruby.free.carpetFreeze", false))) return level.tickRateManager().runsNormally();
         if (RUNS_NORMALLY == null) return true;
         try {
-            return (boolean) RUNS_NORMALLY.invokeExact((Object) server);
+            return (boolean) RUNS_NORMALLY.invokeExact((Object) level.getServer());
         } catch (RuntimeException | Error e) {
             throw e;
         } catch (Throwable t) {

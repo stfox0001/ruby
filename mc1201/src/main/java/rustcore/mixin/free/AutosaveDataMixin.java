@@ -18,6 +18,7 @@ import rustcore.free.AutosaveSpread;
 /** The saved data files of the timed autosave, one per tick (AutosaveSpread). */
 @Mixin(DimensionDataStorage.class)
 abstract class AutosaveDataMixin implements AutosaveSpread.Data {
+    @Shadow @Final private net.minecraft.core.HolderLookup.Provider registries;
     @Shadow @Final private Map<String, SavedData> cache;
     @Unique private final LinkedHashSet<String> rustcore$files = new LinkedHashSet<>();
 
@@ -43,7 +44,7 @@ abstract class AutosaveDataMixin implements AutosaveSpread.Data {
             it.remove();
             SavedData data = cache.get(name);
             if (data == null || !data.isDirty()) continue;
-            data.save(getDataFile(name));
+            data.save(getDataFile(name), registries);
             return;
         }
     }

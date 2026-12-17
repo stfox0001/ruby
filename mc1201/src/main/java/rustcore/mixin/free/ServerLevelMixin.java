@@ -140,6 +140,7 @@ abstract class ServerLevelMixin extends Level implements FreeHolder {
         if (Threads.onRegionThread()) Threads.cellHold(rustcore.region.Why.BLOCK);
         ServerLevel self = (ServerLevel) (Object) this;
         self.getChunkSource().blockChanged(pos);
+        self.getPathTypeCache().invalidate(pos); // 1.21, as the original (thread safe through PathTypeCacheMixin)
         net.minecraft.world.phys.shapes.VoxelShape a = before.getCollisionShape(self, pos), b = after.getCollisionShape(self, pos);
         if (net.minecraft.world.phys.shapes.Shapes.joinIsNotEmpty(a, b, net.minecraft.world.phys.shapes.BooleanOp.NOT_SAME)) {
             // The own region's navigating mobs (rustcore.free.Navigating: the smaller of the region's entity list and navigatingMobs is walked).
@@ -203,7 +204,8 @@ abstract class ServerLevelMixin extends Level implements FreeHolder {
             }
             return;
         }
-        cache.tick(haveTime, tickChunks && rustcore$free == null);
+        if (rustcore$free != null && tickChunks) rustcore$free.deferredCacheTick(haveTime);
+        else cache.tick(haveTime, tickChunks);
     }
 
     // Leave tick's call site to mods that conditionally skip it. Only RegionTick drains events after activation.

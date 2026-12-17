@@ -5,7 +5,7 @@ import net.minecraft.core.SectionPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.chunk.ChunkAccess;
-import net.minecraft.world.level.chunk.ChunkStatus;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -20,7 +20,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
  */
 @Mixin(value = Level.class, priority = 1100)
 abstract class LithiumBlockEntityMixin {
-    @Inject(method = "getLoadedExistingBlockEntity", at = @At("HEAD"), cancellable = true, require = 0, remap = false)
+    @Inject(method = {"getLoadedExistingBlockEntity", "lithium$getLoadedExistingBlockEntity"}, at = @At("HEAD"), cancellable = true, require = 0, remap = false)
     private void rustcore$loadedExisting(BlockPos pos, CallbackInfoReturnable<BlockEntity> cir) {
         if (!rustcore.free.Threads.onRegionThread()) return;
         Level self = (Level) (Object) this;

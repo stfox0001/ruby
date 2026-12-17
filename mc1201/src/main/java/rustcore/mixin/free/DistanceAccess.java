@@ -7,6 +7,9 @@ import org.spongepowered.asm.mixin.gen.Accessor;
 
 @Mixin(DistanceManager.class)
 public interface DistanceAccess {
+    @org.spongepowered.asm.mixin.gen.Invoker("purgeStaleTickets")
+    void rustcore$purgeStaleTickets();
+
     @Accessor("tickingTicketsTracker")
     TickingTracker rustcore$tickingTracker();
 

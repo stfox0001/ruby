@@ -4,7 +4,6 @@
   "package": "rustcore.mixin.cells",
   "plugin": "rustcore.mixin.cells.CellsPlugin",
   "compatibilityLevel": "JAVA_17",
-  "refmap": "rustcore.refmap.json",
   "mixins": ["GraphAccess", "PinChunksAccess", "PinTicketsAccess", "PoiRecordMixin", "PoiWriteMixin", "SectionStorageMixin", "TypedSearchMixin", "VisibleMixin", "forge.CensusAddMixin", "CensusRemoveMixin"],
   "injectors": { "defaultRequire": 0 }
 }

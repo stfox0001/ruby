@@ -137,9 +137,9 @@ public final class LookBatch {
     static LevelChunk chunkNow(ServerLevel level, int x, int z) {
         net.minecraft.server.level.ChunkHolder h = ((rustcore.mixin.ordered.SlabChunkMapAccess) level.getChunkSource().chunkMap).rustcore$slabVisible(net.minecraft.world.level.ChunkPos.asLong(x, z));
         if (h == null) return null;
-        com.mojang.datafixers.util.Either<net.minecraft.world.level.chunk.ChunkAccess, net.minecraft.server.level.ChunkHolder.ChunkLoadingFailure> e = h.getFutureIfPresent(net.minecraft.world.level.chunk.ChunkStatus.FULL).getNow(null);
+        net.minecraft.server.level.ChunkResult<net.minecraft.world.level.chunk.ChunkAccess> e = h.getFutureIfPresent(net.minecraft.world.level.chunk.status.ChunkStatus.FULL).getNow(null);
         if (e == null) return null;
-        return e.left().orElse(null) instanceof LevelChunk c ? c : null;
+        return e.orElse(null) instanceof LevelChunk c ? c : null;
     }
 
     private boolean refuse() {

@@ -34,12 +34,14 @@ abstract class ServerLevelMixin {
         }
     }
 
-    @Inject(method = "explode(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/damagesource/DamageSource;Lnet/minecraft/world/level/ExplosionDamageCalculator;DDDFZLnet/minecraft/world/level/Level$ExplosionInteraction;)Lnet/minecraft/world/level/Explosion;", at = @At("HEAD"), cancellable = true)
-    private void rustcore$explode(Entity source, DamageSource damage, ExplosionDamageCalculator calculator, double x, double y, double z, float power, boolean fire, Level.ExplosionInteraction interaction, CallbackInfoReturnable<Explosion> cir) {
+    // 1.20.6: ServerLevel overrides only the 12-argument explode (particles and sound); every other overload of Level delegates to it.
+    @Inject(method = "explode(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/damagesource/DamageSource;Lnet/minecraft/world/level/ExplosionDamageCalculator;DDDFZLnet/minecraft/world/level/Level$ExplosionInteraction;Lnet/minecraft/core/particles/ParticleOptions;Lnet/minecraft/core/particles/ParticleOptions;Lnet/minecraft/core/Holder;)Lnet/minecraft/world/level/Explosion;", at = @At("HEAD"), cancellable = true)
+    private void rustcore$explode(Entity source, DamageSource damage, ExplosionDamageCalculator calculator, double x, double y, double z, float power, boolean fire, Level.ExplosionInteraction interaction,
+            net.minecraft.core.particles.ParticleOptions small, net.minecraft.core.particles.ParticleOptions large, net.minecraft.core.Holder<net.minecraft.sounds.SoundEvent> sound, CallbackInfoReturnable<Explosion> cir) {
         Region r = Phase.stop(Why.EXPLOSION);
         if (r == null) return;
         try {
-            cir.setReturnValue(((ServerLevel) (Object) this).explode(source, damage, calculator, x, y, z, power, fire, interaction));
+            cir.setReturnValue(((ServerLevel) (Object) this).explode(source, damage, calculator, x, y, z, power, fire, interaction, small, large, sound));
         } finally {
             r.leave();
         }

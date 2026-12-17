@@ -1,7 +1,6 @@
 package rustcore.free;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import net.minecraft.server.level.ChunkHolder;
 import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.world.entity.Entity;
@@ -22,25 +21,25 @@ final class LevelChunks {
         var level = fl.level;
         ServerChunkCache cache = level.getChunkSource();
         var map = (ChunkMapAccess) cache.chunkMap;
-        if (!fl.runsNormally()) {
-            // Carpet freezes gameplay but broadcasts in shuffled holder order without level draws.
-            var holders = new ArrayList<ChunkHolder>();
-            map.rustcore$chunks().forEach(holders::add);
-            Collections.shuffle(holders);
-            for (ChunkHolder holder : holders) {
-                LevelChunk chunk = holder.getTickingChunk();
-                if (chunk != null) holder.broadcastChanges(chunk);
-            }
-            map.rustcore$tickTracker();
+        boolean running = fl.runsNormally();
+        if (running) ChunkTickCompat.startChunks(level);
+        var broadcastOnly = NoTickCompat.BROADCAST ? new ArrayList<Entry>() : null;
+        var list = ChunkOrder.collect(map.rustcore$chunks(), 16, holder -> {
+            LevelChunk chunk = holder.getTickingChunk();
+            if (chunk != null) return new Entry(holder, chunk);
+            if (broadcastOnly != null && (chunk = NoTickCompat.accessible(holder)) != null)
+                broadcastOnly.add(new Entry(holder, chunk));
+            return null;
+        });
+        if (!running) {
+            // No shuffle or random draws on a frozen tick.
+            for (Entry entry : list) entry.holder.broadcastChanges(entry.chunk);
+            if (broadcastOnly != null) for (Entry entry : broadcastOnly) entry.holder.broadcastChanges(entry.chunk);
             Carpet.spawnWindow(fl, false);
             return;
         }
-
-        ChunkTickCompat.startChunks(level);
         var access = (ChunkCacheAccess) cache;
         var distance = access.rustcore$distanceManager();
-        int speed = level.getGameRules().getInt(GameRules.RULE_RANDOMTICKING);
-        boolean persistent = level.getLevelData().getGameTime() % 400L == 0;
         int count = distance.getNaturalSpawnChunkCount();
         if (Carpet.SPAWN_TRACKING) Carpet.beginCycle(fl, count);
         Iterable<Entity> entities = level.getAllEntities();
@@ -52,20 +51,14 @@ final class LevelChunks {
         }
         var state = NaturalSpawner.createState(count, entities, (pos, consumer) -> {
             ChunkHolder h = map.rustcore$visible(pos);
-            if (h != null) h.getFullChunkFuture().getNow(ChunkHolder.UNLOADED_LEVEL_CHUNK).left().ifPresent(consumer);
+            if (h != null) h.getFullChunkFuture().getNow(ChunkHolder.UNLOADED_LEVEL_CHUNK).ifSuccess(consumer);
         }, new LocalMobCapCalculator(cache.chunkMap));
         access.rustcore$lastSpawnState(state);
-        var broadcastOnly = NoTickCompat.BROADCAST ? new ArrayList<Entry>() : null;
-        var list = ChunkOrder.collect(map.rustcore$chunks(), count, holder -> {
-            LevelChunk chunk = holder.getTickingChunk();
-            if (chunk != null) return new Entry(holder, chunk);
-            if (broadcastOnly != null && (chunk = NoTickCompat.accessible(holder)) != null)
-                broadcastOnly.add(new Entry(holder, chunk));
-            return null;
-        });
         boolean spawning = level.getGameRules().getBoolean(GameRules.RULE_DOMOBSPAWNING);
         for (RegionData d : fl.all()) d.lastChunks = 0;
         ChunkOrder.shuffle(list, level.random::nextInt);
+        int speed = level.getGameRules().getInt(GameRules.RULE_RANDOMTICKING);
+        boolean persistent = level.getLevelData().getGameTime() % 400L == 0;
         for (Entry entry : list) {
             LevelChunk chunk = entry.chunk;
             var pos = chunk.getPos();
@@ -87,7 +80,7 @@ final class LevelChunks {
         if (spawning) level.tickCustomSpawners(access.rustcore$spawnEnemies(), access.rustcore$spawnFriendlies());
         for (Entry entry : list) entry.holder.broadcastChanges(entry.chunk);
         if (broadcastOnly != null) for (Entry entry : broadcastOnly) entry.holder.broadcastChanges(entry.chunk);
-        map.rustcore$tickTracker();
+        // ServerChunkCache.tick calls ChunkMap.tick() once after this pass.
         if (Carpet.SPAWN_TRACKING) Carpet.endCycle(fl);
     }
 }
