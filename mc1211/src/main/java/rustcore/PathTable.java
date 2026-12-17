@@ -431,7 +431,7 @@ final class PathTable {
         }
 
         @Override
-        public int getMinBuildHeight() {
+        public int getMinY() {
             return this.<Integer>refuse();
         }
     }
@@ -505,12 +505,17 @@ final class PathTable {
         boolean asked;
 
         Nobody() {
-            super(false, -Double.MAX_VALUE, ItemStack.EMPTY, f -> false, null);
+            super(false, false, -Double.MAX_VALUE, ItemStack.EMPTY, f -> false, null);
         }
 
         private boolean refuse() {
             asked = true;
             throw new NoAnswer();
+        }
+
+        @Override
+        public boolean isPlacement() {
+            return refuse();
         }
 
         @Override

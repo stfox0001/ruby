@@ -1,5 +1,7 @@
 package rustcore.free;
 
+import net.minecraft.util.profiling.Profiler;
+
 import com.mojang.logging.LogUtils;
 import java.util.List;
 import java.util.concurrent.Executor;
@@ -410,12 +412,14 @@ public final class Global implements Units {
         long t1 = System.nanoTime();
         try {
             queue.run(server, 5_000_000L, false);
+            int beforeTick = server.getTickCount();
             server.tickServer(haveTime);
+            if (server.getTickCount() == beforeTick) return;
         } finally {
             gate.releaseServer();
         }
         long t2 = System.nanoTime();
-        ProfilerFiller p = server.getProfiler();
+        ProfilerFiller p = Profiler.get();
         p.push("rustcore-regions");
         for (ServerLevel level : server.getAllLevels()) {
             FreeLevel fl = FreeLevel.of(level);
@@ -582,7 +586,15 @@ public final class Global implements Units {
                 round.begin();
                 lastLive = new java.util.ArrayList<>();
             }
+            int beforeTick = server.getTickCount();
             server.tickServer(haveTime);
+            if (server.getTickCount() == beforeTick) {
+                // Empty-server pause ticks only connections. Rebase deadlines when play resumes.
+                for (RegionData d : lastLive) d.known = false;
+                lastLive = List.of();
+                scheduler.publish(lastLive);
+                return;
+            }
             if (!Lockstep.on() && gate.holdsAll()) AutosaveSpread.data(server);
             if (Lockstep.on()) {
                 // Includes server-side commands after a level has already ticked.
@@ -607,7 +619,7 @@ public final class Global implements Units {
             scheduler.wake();
         }
         long t2 = System.nanoTime();
-        ProfilerFiller p = server.getProfiler();
+        ProfilerFiller p = Profiler.get();
         p.push("rustcore-chunks");
         for (ServerLevel level : server.getAllLevels()) {
             FreeLevel fl = FreeLevel.of(level);
@@ -1461,9 +1473,8 @@ public final class Global implements Units {
      * of the save run as a step, or false if it had to be queued.
      */
     public static Boolean saveStep(ServerLevel level, ChunkAccess chunk, BooleanSupplier again, boolean scan) {
-        // A clean chunk only flushes its POI column (LEAF data, not the region's) and returns false. processUnloads asks this of
-        // every loaded chunk every tick, so it does not become a step (the cheap field first).
-        if (!chunk.isUnsaved()) return null;
+        // A clean check here would race tryMarkSaved after a new dirty edge on another thread.
+        // The eager scanner already excludes clean chunks before calling save.
         FreeLevel fl = windowLevel(level);
         if (fl == null) return null;
         ChunkPos pos = chunk.getPos();

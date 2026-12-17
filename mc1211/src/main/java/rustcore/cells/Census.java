@@ -68,9 +68,11 @@ public final class Census {
                 }
                 if (e instanceof Player player) {
                     players++;
-                    for (ItemStack stack : player.getInventory().items) if (!stack.isEmpty()) inventories.merge(BuiltInRegistries.ITEM.getKey(stack.getItem()).toString(), (long) stack.getCount(), Long::sum);
-                    for (ItemStack stack : player.getInventory().armor) if (!stack.isEmpty()) inventories.merge(BuiltInRegistries.ITEM.getKey(stack.getItem()).toString(), (long) stack.getCount(), Long::sum);
-                    for (ItemStack stack : player.getInventory().offhand) if (!stack.isEmpty()) inventories.merge(BuiltInRegistries.ITEM.getKey(stack.getItem()).toString(), (long) stack.getCount(), Long::sum);
+                    var inventory = player.getInventory();
+                    for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
+                        ItemStack stack = inventory.getItem(slot);
+                        if (!stack.isEmpty()) inventories.merge(BuiltInRegistries.ITEM.getKey(stack.getItem()).toString(), (long) stack.getCount(), Long::sum);
+                    }
                     continue;
                 }
                 others++;
@@ -84,7 +86,8 @@ public final class Census {
                     groundItems += item.getItem().getCount();
                     ground.merge(BuiltInRegistries.ITEM.getKey(item.getItem().getItem()).toString(), (long) item.getItem().getCount(), Long::sum);
                 } else if (e instanceof LivingEntity living) {
-                    for (ItemStack stack : living.getAllSlots()) {
+                    for (var slot : net.minecraft.world.entity.EquipmentSlot.values()) {
+                        ItemStack stack = living.getItemBySlot(slot);
                         if (stack.isEmpty()) continue;
                         heldItems += stack.getCount();
                         held.merge(BuiltInRegistries.ITEM.getKey(stack.getItem()).toString(), (long) stack.getCount(), Long::sum);
@@ -158,7 +161,7 @@ public final class Census {
     private static boolean forced(MinecraftServer server, String dim, int chunkX, int chunkZ) {
         for (ServerLevel level : server.getAllLevels()) {
             if (!level.dimension().location().toString().equals(dim)) continue;
-            LongSet forced = level.getForcedChunks();
+            LongSet forced = level.getForceLoadedChunks();
             return forced.contains(net.minecraft.world.level.ChunkPos.asLong(chunkX, chunkZ));
         }
         return false;

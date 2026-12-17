@@ -108,9 +108,9 @@ public final class Lockstep {
         check(out, "fluids", BuiltInRegistries.FLUID);
         check(out, "mob effects", BuiltInRegistries.MOB_EFFECT);
         try {
-            check(out, "enchantments", server.registryAccess().registryOrThrow(Registries.ENCHANTMENT)); // 1.21: data driven
-            check(out, "biomes", server.registryAccess().registryOrThrow(Registries.BIOME));
-            check(out, "dimensions", server.registryAccess().registryOrThrow(Registries.LEVEL_STEM));
+            check(out, "enchantments", server.registryAccess().lookupOrThrow(Registries.ENCHANTMENT)); // 1.21: data driven
+            check(out, "biomes", server.registryAccess().lookupOrThrow(Registries.BIOME));
+            check(out, "dimensions", server.registryAccess().lookupOrThrow(Registries.LEVEL_STEM));
         } catch (RuntimeException e) {
             out.add("biomes/dimensions unreadable (" + e + ")");
         }

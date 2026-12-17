@@ -31,6 +31,15 @@ public interface ChunkMapAccess {
     @Accessor("visibleChunkMap")
     it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap<ChunkHolder> rustcore$visibleMap();
 
+    @Invoker("collectSpawningChunks")
+    void rustcore$collect(java.util.List<net.minecraft.world.level.chunk.LevelChunk> chunks);
+
+    @Invoker("forEachBlockTickingChunk")
+    void rustcore$forEachBlock(java.util.function.Consumer<net.minecraft.world.level.chunk.LevelChunk> consumer);
+
+    @Invoker("anyPlayerCloseEnoughForSpawningInternal")
+    boolean rustcore$closeInternal(ChunkPos pos);
+
     @Invoker("anyPlayerCloseEnoughForSpawning")
     boolean rustcore$playerCloseForSpawning(ChunkPos pos);
 

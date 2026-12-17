@@ -1,8 +1,10 @@
 package rustcore.free;
 
+import net.minecraft.util.profiling.Profiler;
+
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 import java.util.ArrayList;
-import java.util.Collections;
+import net.minecraft.world.entity.MobCategory;
 import java.util.Iterator;
 import java.util.List;
 import java.util.function.Consumer;
@@ -32,7 +34,7 @@ import rustcore.mixin.free.FreeServerLevelAccess;
  * <ol>
  * <li>clock;
  * <li>block ticks, then fluid ticks, limit 65,536 each, on the region's tick clock;
- * <li>own ticking chunks, shuffled: inhabited time, spawning, tickChunk; the mob cap from own chunks and entities;
+ * <li>shuffled spawning chunks, then simulation-ordered block ticks; the mob cap from own chunks and entities;
  * <li>broadcastChanges, then the tracker of own entities;
  * <li>block events;
  * <li>entities with the original consumer; one that stands in another region moves there and is skipped here;
@@ -74,7 +76,7 @@ final class RegionTick {
         long begin = System.nanoTime();
         long cpuBegin = RegionReport.CPU ? RegionReport.cpuNow() : 0;
         ServerLevel level = fl.level;
-        ProfilerFiller p = level.getProfiler();
+        ProfilerFiller p = Profiler.get();
         Clock.Own own = d.region.clock();
         // C2: from here on, any entity that becomes visible (spawned by block ticks, block events, the players-first tick...) turns the
         // cells presence of this region tick off. The entities counted at the window are older than this.
@@ -88,7 +90,7 @@ final class RegionTick {
             RegionTicks.drainMail(d);
             if (!fl.synchronizedTicks()) fl.advanceClock(d, frozen);
             d.handlingTick = true;
-            if (!frozen && fl.blockTicks.runner != null) d.blockTicks.tick(own.tickTime(), 65536, watched(d, (pos, block) -> {
+            if (!frozen && !level.isDebug() && fl.blockTicks.runner != null) d.blockTicks.tick(own.tickTime(), 65536, watched(d, (pos, block) -> {
                 if (ModLanes.needsServer(block)) {
                     var runner = fl.blockTicks.runner;
                     ModLanes.enqueue(() -> {
@@ -108,7 +110,7 @@ final class RegionTick {
         p.popPush("fluidTicks");
         unit(g, d, "fluidTicks", () -> {
             RegionTicks.drainMail(d);
-            if (!frozen && fl.fluidTicks.runner != null) d.fluidTicks.tick(own.tickTime(), 65536, watched(d, (pos, fluid) -> {
+            if (!frozen && !level.isDebug() && fl.fluidTicks.runner != null) d.fluidTicks.tick(own.tickTime(), 65536, watched(d, (pos, fluid) -> {
                 if (ModLanes.needsServer(fluid)) {
                     var runner = fl.fluidTicks.runner;
                     ModLanes.enqueue(() -> {
@@ -146,7 +148,7 @@ final class RegionTick {
                 if (rustcore.ordered.WorldHash.ON && fl.random.sole) rustcore.ordered.WorldHash.tick(level);
             });
             p.popPush("blockEntities");
-            if (!frozen || !fl.synchronizedTicks()) unit(g, d, "blockEntities", () -> blockEntities(fl, d));
+            unit(g, d, "blockEntities", () -> blockEntities(fl, d));
         }
         p.pop();
         d.ticks++;
@@ -171,13 +173,12 @@ final class RegionTick {
         long time = own.shown();
         long passed = time - d.lastInhabited;
         d.lastInhabited = time;
+        if (level.isDebug()) return;
         if (frozen) {
             frozenChunks(fl, d, map);
             return;
         }
         ChunkTickCompat.startChunks(level);
-        int randomTicks = level.getGameRules().getInt(GameRules.RULE_RANDOMTICKING);
-        boolean persistent = time % 400L == 0L;
         // As Lithium alloc.chunk_ticking: the list (and here its entries) is kept between ticks; the content and its order are the same.
         ArrayList<Ticking> list = d.tickingList;
         list.clear();
@@ -233,13 +234,20 @@ final class RegionTick {
                         continue;
                     }
                     ChunkPos pos = c.getPos();
-                    boolean near = level.isNaturalSpawningAllowed(pos) && map.rustcore$playerCloseForSpawning(pos);
-                    add(d, list, c, h, near || rustcore.Platform.get().shouldForceTicks(dm, pos.toLong()));
+                    boolean candidate = fl.spawnRank(pos.toLong()) != Integer.MAX_VALUE;
+                    add(d, list, c, h, candidate && (map.rustcore$closeInternal(pos)
+                        || rustcore.Platform.get().shouldForceTicks(dm, pos.toLong())));
                 }
             }
         }
         d.lastChunks = list.size();
         d.chunks += list.size();
+        // Broadcast-only entries consume no draws.
+        var candidates = d.candidates;
+        candidates.clear();
+        for (Ticking t : list) if (t.eligible) candidates.add(t);
+        // Preserve the distance-manager encounter order within each independently shuffled region.
+        candidates.sort(java.util.Comparator.comparingInt(t -> fl.spawnRank(t.chunk.getPos().toLong())));
         NaturalSpawner.SpawnState state = NaturalSpawner.createState(spawnChunks, d.countedAt == fl.stamp ? (d.capCounted != null ? d.capCounted : d.counted) : d.ents.values(), (pos, consumer) -> {
             ChunkHolder h = map.rustcore$visible(pos);
             if (h != null) { LevelChunk c = h.getFullChunkFuture().getNow(ChunkHolder.UNLOADED_LEVEL_CHUNK).orElse(null); if (c != null) consumer.accept(c); }
@@ -248,19 +256,21 @@ final class RegionTick {
         if (FreeLevel.SPAWN_STATE_TOTAL) d.spawnState = state;
         else ca.rustcore$lastSpawnState(state);
         boolean spawning = level.getGameRules().getBoolean(GameRules.RULE_DOMOBSPAWNING);
+        int randomTicks = level.getGameRules().getInt(GameRules.RULE_RANDOMTICKING);
         boolean enemies = ca.rustcore$spawnEnemies(), friendlies = ca.rustcore$spawnFriendlies();
+        List<MobCategory> categories = spawning && (enemies || friendlies)
+            ? NaturalSpawner.getFilteredSpawningCategories(state, friendlies, enemies, time % 400L == 0L)
+            : List.of();
+        net.minecraft.Util.shuffle(candidates, level.random);
         // K2: whether this unit holds the STOP for Carpet's spawn tracking (taken at the first spawnForChunk that sees tracking on).
         boolean trackingStop = false;
-        // A lone region draws from the level's own sequence (RegionRandom.sole); the original shuffle takes nothing from it.
-        if (free && !fl.random.sole) Collections.shuffle(list, new java.util.Random(d.random.nextLong()));
-        else Collections.shuffle(list);
-        for (Ticking t : list) {
-            if (!t.eligible) continue;
+        for (Ticking t : candidates) {
             LevelChunk c = t.chunk;
             ChunkPos pos = c.getPos();
             if (RegionWatchdog.ON) RegionWatchdog.at(d, pos);
             c.incrementInhabitedTime(passed);
-            if (spawning && (enemies || friendlies) && level.getWorldBorder().isWithinBounds(pos)) {
+            if (dm.inEntityTickingRange(pos.toLong())) level.tickThunder(c);
+            if (!categories.isEmpty() && level.canSpawnEntitiesInChunk(pos)) {
                 // K2: tested per call (a command of this unit may start tracking). Carpet's spawn tracking writes shared statics in
                 // spawnForChunk: this region takes the STOP (all other regions of all levels parked, in the Gate's graph, held until this
                 // unit ends) and puts this level's cycle into the statics. Diagnostics only, so the cost of the STOP is accepted.
@@ -270,14 +280,25 @@ final class RegionTick {
                         trackingStop = true;
                     }
                     Carpet.enterSpawn(fl, d);
-                    NaturalSpawner.spawnForChunk(level, c, state, friendlies, enemies, persistent);
+                    NaturalSpawner.spawnForChunk(level, c, state, categories);
                 } else {
-                    NaturalSpawner.spawnForChunk(level, c, state, friendlies, enemies, persistent);
+                    NaturalSpawner.spawnForChunk(level, c, state, categories);
                 }
             }
-            if (level.shouldTickBlocksAt(pos.toLong())) level.tickChunk(c, randomTicks);
         }
-        for (Ticking t : list) t.holder.broadcastChanges(t.chunk);
+        candidates.clear();
+        for (Ticking t : list) {
+            if (fl.blockRank(t.chunk.getPos().toLong()) != Integer.MAX_VALUE && t.holder.getTickingChunk() == t.chunk)
+                candidates.add(t);
+        }
+        candidates.sort(java.util.Comparator.comparingInt(t -> fl.blockRank(t.chunk.getPos().toLong())));
+        for (Ticking t : candidates) {
+            if (RegionWatchdog.ON) RegionWatchdog.at(d, t.chunk.getPos());
+            level.tickChunk(t.chunk, randomTicks);
+        }
+        var changed = ((ChunkCacheAccess) fl.level.getChunkSource()).rustcore$changed();
+        for (Ticking t : list) if (changed.remove(t.holder)) t.holder.broadcastChanges(t.chunk);
+        candidates.clear();
         // Nothing of this tick stays reachable from the kept list and entries (chunks unloaded meanwhile can go).
         for (Ticking t : list) {
             t.chunk = null;
@@ -287,8 +308,7 @@ final class RegionTick {
     }
 
     /**
-     * K1: Carpet's frozen tickChunks (ServerChunkCache_tickMixin.skipChunkTicking): the holders, shuffled, each with a ticking chunk
-     * broadcast; nothing else (the inhabited-time stamp was taken before, as the original takes it before its isDebug test).
+     * A frozen region drains pending broadcasts without advancing the shuffle stream.
      */
     private static void frozenChunks(FreeLevel fl, RegionData d, ChunkMapAccess map) {
         ArrayList<Ticking> list = d.tickingList;
@@ -315,9 +335,8 @@ final class RegionTick {
                 }
             }
         }
-        if (Global.THREADS && !fl.random.sole) Collections.shuffle(list, new java.util.Random(d.random.nextLong()));
-        else Collections.shuffle(list);
-        for (Ticking t : list) t.holder.broadcastChanges(t.chunk);
+        var changed = ((ChunkCacheAccess) fl.level.getChunkSource()).rustcore$changed();
+        for (Ticking t : list) if (changed.remove(t.holder)) t.holder.broadcastChanges(t.chunk);
         for (Ticking t : list) {
             t.chunk = null;
             t.holder = null;

@@ -25,7 +25,7 @@ abstract class LevelChunkMixin {
     }
 
     @Inject(method = "setBlockState", at = @At("HEAD"))
-    private void rustcore$foreignState(net.minecraft.core.BlockPos pos, net.minecraft.world.level.block.state.BlockState state, boolean moved, org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable<net.minecraft.world.level.block.state.BlockState> cir) {
+    private void rustcore$foreignState(net.minecraft.core.BlockPos pos, net.minecraft.world.level.block.state.BlockState state, int flags, org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable<net.minecraft.world.level.block.state.BlockState> cir) {
         rustcore$touch();
     }
 

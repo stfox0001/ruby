@@ -260,8 +260,21 @@ final class Regions {
         if (entity instanceof MinecartCommandBlock || rustcore.Platform.get().isMultipartEntity(entity) || entity instanceof Raider raider && raider.getCurrentRaid() != null) return Serial.SPECIAL;
         if (entity instanceof Mob mob && (elsewhere(mob.getTarget(), region) || elsewhere(mob.getLeashHolder(), region))) return Serial.LINKED;
         if (entity instanceof TraceableEntity made && elsewhere(madeBy(made), region)) return Serial.LINKED;
-        if (entity instanceof OwnableEntity pet && pet.getOwnerUUID() != null && elsewhere(pet.getOwner(), region)) return Serial.LINKED;
+        if (entity instanceof OwnableEntity pet && elsewhere(petOwner(pet), region)) return Serial.LINKED;
         return null;
+    }
+
+    // Probing a pet must not resolve or invalidate its cached owner ahead of its own tick.
+    private static Entity petOwner(OwnableEntity pet) {
+        var ref = pet.getOwnerReference();
+        if (ref == null) return null;
+        var cache = (rustcore.mixin.region.EntityReferenceAccess) (Object) ref;
+        var before = cache.rustcore$entity();
+        try {
+            return pet.getOwner();
+        } finally {
+            cache.rustcore$entity(before);
+        }
     }
 
     /** getOwner of these fills a cache that vanilla fills only in their own tick, where the owner may have left or died meanwhile: put it back. */

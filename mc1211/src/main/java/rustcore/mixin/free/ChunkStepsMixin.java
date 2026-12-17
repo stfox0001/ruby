@@ -40,14 +40,27 @@ abstract class ChunkStepsMixin {
         throw new AssertionError();
     }
 
+    // The eager-save set and its iterator belong to the server. A new dirty edge must not
+    // race the scan's remove(), even while that scan is waiting for a region step.
+    @Shadow @Final private it.unimi.dsi.fastutil.longs.LongSet chunksToEagerlySave;
+    @org.spongepowered.asm.mixin.Unique
+    private final java.util.concurrent.ConcurrentLinkedQueue<Long> rustcore$dirty = new java.util.concurrent.ConcurrentLinkedQueue<>();
+
+    @Inject(method = "setChunkUnsaved", at = @At("HEAD"), cancellable = true)
+    private void rustcore$enqueueDirty(ChunkPos pos, CallbackInfo ci) {
+        if (Thread.currentThread() == level.getServer().getRunningThread()) return;
+        rustcore$dirty.add(pos.toLong());
+        ci.cancel();
+    }
+
+    @Inject(method = "saveChunksEagerly", at = @At("HEAD"))
+    private void rustcore$drainDirty(CallbackInfo ci) {
+        for (Long pos; (pos = rustcore$dirty.poll()) != null; ) chunksToEagerlySave.add(pos.longValue());
+    }
+
     // The body of the FULL step (1.20.1 protoChunkToFullChunk, 1.21.1 the static ChunkStatusTasks.full): see ChunkFullStepMixin.
 
-    /**
-     * prepareTickingChunk: both thenApplyAsync calls, as in 1.20.1 (the list-to-chunk map on the main thread mailbox, then
-     * postProcessGeneration and startTickingChunk on the main thread executor). In 1.21.1 the second body also marks the chunk pending
-     * to send for the players that see it (onChunkReadyToSend), or hands that to the main thread executor once the holder's send sync
-     * future completes.
-     */
+    /** Post-processing and startTickingChunk now share one continuation. */
     @Redirect(method = "prepareTickingChunk", at = @At(value = "INVOKE", target = "Ljava/util/concurrent/CompletableFuture;thenApplyAsync(Ljava/util/function/Function;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;"))
     private CompletableFuture<Object> rustcore$tickingStep(CompletableFuture<Object> f, Function<Object, Object> body, Executor ex, ChunkHolder holder) {
         return f.thenApplyAsync(body, Global.wrap(level, holder.getPos(), ex));
@@ -77,12 +90,12 @@ abstract class ChunkStepsMixin {
     private boolean rustcore$scan;
 
     @Inject(method = "saveChunkIfNeeded", at = @At("HEAD"))
-    private void rustcore$scanBegin(ChunkHolder holder, CallbackInfoReturnable<Boolean> cir) {
+    private void rustcore$scanBegin(ChunkHolder holder, long now, CallbackInfoReturnable<Boolean> cir) {
         rustcore$scan = true;
     }
 
     @Inject(method = "saveChunkIfNeeded", at = @At("RETURN"))
-    private void rustcore$scanEnd(ChunkHolder holder, CallbackInfoReturnable<Boolean> cir) {
+    private void rustcore$scanEnd(ChunkHolder holder, long now, CallbackInfoReturnable<Boolean> cir) {
         rustcore$scan = false;
     }
 

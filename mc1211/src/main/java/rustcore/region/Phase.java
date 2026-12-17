@@ -1,5 +1,7 @@
 package rustcore.region;
 
+import net.minecraft.util.profiling.Profiler;
+
 import it.unimi.dsi.fastutil.longs.Long2IntMap;
 import java.io.IOException;
 import java.io.PrintWriter;
@@ -19,7 +21,7 @@ import java.util.function.Consumer;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
-import net.minecraft.server.level.DistanceManager;
+import net.minecraft.server.level.Ticket;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.level.TicketType;
@@ -192,7 +194,7 @@ public final class Phase {
 
     /** The profiler and Forge's timings follow one entity at a time. */
     private static boolean watched(ServerLevel level) {
-        return level.getProfiler() != InactiveProfiler.INSTANCE || rustcore.Platform.get().entityTimingsOn();
+        return Profiler.get() != InactiveProfiler.INSTANCE || rustcore.Platform.get().entityTimingsOn();
     }
 
     private static void divided(ServerLevel level, EntityTickList list, Consumer<Entity> tick, Regions regions, long begin) {
@@ -247,7 +249,7 @@ public final class Phase {
         it.unimi.dsi.fastutil.longs.LongOpenHashSet pinned = null;
         if (rustcore.Pinned.cellsOff()) {
             net.minecraft.server.level.DistanceManager dm = ((rustcore.mixin.cells.PinChunksAccess) level.getChunkSource()).rustcore$pinDistanceManager();
-            pinned = rustcore.Pinned.sections(level, ((rustcore.mixin.cells.PinTicketsAccess) dm).rustcore$pinTickets());
+            pinned = rustcore.Pinned.sections(level, ((rustcore.mixin.TicketAccess) ((rustcore.mixin.cells.PinTicketsAccess) dm).rustcore$pinStorage()).rustcore$pinTickets());
             if (pinned.isEmpty()) pinned = null;
         }
         int pinnedCount = 0;
@@ -488,11 +490,11 @@ public final class Phase {
         for (RegionThread thread : THREADS) Crowd.add(thread.crowd);
         Throwable error = gate.error();
         if (error != null) failed(error);
-        DistanceManager tickets = level.getChunkSource().chunkMap.getDistanceManager();
+        var tickets = level.getChunkSource();
         for (Region r : regions.regions) {
             for (Long2IntMap.Entry e : r.tickets.long2IntEntrySet()) {
                 ChunkPos pos = new ChunkPos(e.getLongKey());
-                tickets.addTicket(TicketType.UNKNOWN, pos, e.getIntValue(), pos);
+                tickets.addTicket(new Ticket(TicketType.UNKNOWN, e.getIntValue()), pos);
             }
             stats.tickets += r.tickets.size();
         }

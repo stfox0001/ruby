@@ -106,14 +106,15 @@ public interface Platform {
     boolean worldClass(String owner);
 
     /** Methods that Forge adds to game classes. Fabric gives the vanilla answer. */
-    /** Forge: DistanceManager.shouldForceTicks (forced chunks). Vanilla has no forced ticks. */
+    /** NeoForge may force natural spawning in a candidate chunk. */
     boolean shouldForceTicks(net.minecraft.server.level.DistanceManager manager, long chunk);
 
     /** Pinning: whether a ticket of this type force-loads its chunk. Vanilla: /forceload. Forge: also ForgeChunkManager. */
-    boolean forcingTicket(net.minecraft.server.level.TicketType<?> type);
+    boolean forcingTicket(net.minecraft.server.level.TicketType type);
 
-    /** Only entries whose read does not mutate the cache may be locked per file on region threads. Vanilla keeps null. */
-    default boolean savedDataReadOnly(Map<String, net.minecraft.world.level.saveddata.SavedData> cache, String name) {
+    /** Only entries whose read does not mutate the cache may be locked per file on region threads. Vanilla caches a missing file as Optional.empty(). */
+    default boolean savedDataReadOnly(Map<net.minecraft.world.level.saveddata.SavedDataType<?>, java.util.Optional<net.minecraft.world.level.saveddata.SavedData>> cache,
+            net.minecraft.world.level.saveddata.SavedDataType<?> name) {
         return cache.containsKey(name);
     }
 

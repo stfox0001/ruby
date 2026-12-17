@@ -73,8 +73,10 @@ public final class Plugin implements IMixinConfigPlugin {
             int n = rustcore.free.IceAndSnowRewrite.rewrite(node);
             if (n > 0) org.slf4j.LoggerFactory.getLogger("ruby").info("[free] S2: ServerCore's ice-and-snow counter made per region ({} accesses in {})", n, target);
         }
-        if (mixin.endsWith(".mixin.free.IngredientMixin")) for (var m : node.methods)
-            if (m.desc.equals("()Lit/unimi/dsi/fastutil/ints/IntList;")) m.access |= org.objectweb.asm.Opcodes.ACC_SYNCHRONIZED;
+        // HolderSet.Direct caches only an immutable set. Match the erased type on both loaders.
+        if (mixin.endsWith(".IngredientMixin")) for (var field : node.fields)
+            if (field.desc.equals("Ljava/util/Set;") && (field.access & (org.objectweb.asm.Opcodes.ACC_STATIC
+                    | org.objectweb.asm.Opcodes.ACC_FINAL)) == 0) field.access |= org.objectweb.asm.Opcodes.ACC_VOLATILE;
         // A3: the finished classes of the spawn checks, for the pre-filter of FreeLevel.eligible.
         if (mixin.contains(".mixin.free.")) rustcore.free.SpawnAudit.applied(mixin, node);
     }

@@ -150,7 +150,7 @@ public final class RegionData {
     volatile ChunkSnap chunkSnap;
     ChunkSnap snapSpare;
     /** RegionTick.chunks: the list of this tick's ticking chunks and its entries, kept between ticks (as Lithium's alloc.chunk_ticking). */
-    final ArrayList<RegionTick.Ticking> tickingList = new ArrayList<>();
+    final ArrayList<RegionTick.Ticking> tickingList = new ArrayList<>(), candidates = new ArrayList<>();
     RegionTick.Ticking[] tickingPool = new RegionTick.Ticking[0];
     /**
      * fix: writes into this region's tick maps from threads that may not touch it now, applied by whoever holds it (RegionTicks: at
@@ -161,8 +161,8 @@ public final class RegionData {
     RegionData(FreeLevel fl, Region region) {
         this.fl = fl;
         this.region = region;
-        blockTicks = new LevelTicks<>(fl.tickCheck, fl.level.getProfilerSupplier());
-        fluidTicks = new LevelTicks<>(fl.tickCheck, fl.level.getProfilerSupplier());
+        blockTicks = new LevelTicks<>(fl.tickCheck);
+        fluidTicks = new LevelTicks<>(fl.tickCheck);
         neighbors = new CollectingNeighborUpdater(fl.level, fl.level.getServer().getMaxChainedNeighborUpdates());
         lastInhabited = region.clock().shown();
     }

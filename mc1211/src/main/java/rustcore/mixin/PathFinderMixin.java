@@ -20,17 +20,17 @@ import rustcore.PathSearch;
 @Mixin(PathFinder.class)
 abstract class PathFinderMixin {
     @Shadow
-    @Final
     private int maxVisitedNodes;
     @Shadow
     @Final
     private NodeEvaluator nodeEvaluator;
 
-    @Inject(method = "findPath(Lnet/minecraft/util/profiling/ProfilerFiller;Lnet/minecraft/world/level/pathfinder/Node;Ljava/util/Map;FIF)Lnet/minecraft/world/level/pathfinder/Path;", at = @At("HEAD"), cancellable = true)
-    private void rustcore$search(ProfilerFiller profiler, Node start, Map<Target, BlockPos> targets, float range, int reach, float multiplier, CallbackInfoReturnable<Path> cir) {
+    @Inject(method = "findPath(Lnet/minecraft/world/level/pathfinder/Node;Ljava/util/Map;FIF)Lnet/minecraft/world/level/pathfinder/Path;", at = @At("HEAD"), cancellable = true)
+    private void rustcore$search(Node start, Map<Target, BlockPos> targets, float range, int reach, float multiplier, CallbackInfoReturnable<Path> cir) {
         Path path = PathSearch.begin((PathFinder) (Object) this, nodeEvaluator, maxVisitedNodes, start, targets, range, reach, multiplier);
         if (path != null) {
             // The profiler section of the original findPath, which this answer replaces. Only then: when the original runs, it opens its own.
+            ProfilerFiller profiler = net.minecraft.util.profiling.Profiler.get();
             profiler.push("find_path");
             profiler.markForCharting(MetricCategory.PATH_FINDING);
             profiler.pop();
@@ -38,8 +38,8 @@ abstract class PathFinderMixin {
         }
     }
 
-    @Inject(method = "findPath(Lnet/minecraft/util/profiling/ProfilerFiller;Lnet/minecraft/world/level/pathfinder/Node;Ljava/util/Map;FIF)Lnet/minecraft/world/level/pathfinder/Path;", at = @At("TAIL"))
-    private void rustcore$compare(ProfilerFiller profiler, Node start, Map<Target, BlockPos> targets, float range, int reach, float multiplier, CallbackInfoReturnable<Path> cir) {
+    @Inject(method = "findPath(Lnet/minecraft/world/level/pathfinder/Node;Ljava/util/Map;FIF)Lnet/minecraft/world/level/pathfinder/Path;", at = @At("TAIL"))
+    private void rustcore$compare(Node start, Map<Target, BlockPos> targets, float range, int reach, float multiplier, CallbackInfoReturnable<Path> cir) {
         PathSearch.end(nodeEvaluator, cir.getReturnValue());
     }
 }

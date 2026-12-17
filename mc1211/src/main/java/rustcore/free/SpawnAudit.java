@@ -4,17 +4,15 @@ import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.AnnotationNode;
 import org.objectweb.asm.tree.ClassNode;
+import org.objectweb.asm.tree.FieldInsnNode;
+import org.objectweb.asm.tree.JumpInsnNode;
 import org.objectweb.asm.tree.InvokeDynamicInsnNode;
 import org.objectweb.asm.tree.MethodInsnNode;
 import org.objectweb.asm.tree.MethodNode;
 import org.objectweb.asm.tree.VarInsnNode;
 
 /**
- * A3 hook audit for the pre-filter of FreeLevel.eligible: it skips isNaturalSpawningAllowed(ChunkPos) and
- * ChunkMap.anyPlayerCloseEnoughForSpawning for a chunk when DistanceManager.hasPlayersNearby says no. That is the same result only while
- * all three are the original methods: anyPlayerCloseEnoughForSpawning must begin with "if (!distanceManager.hasPlayersNearby(pos.toLong()))
- * return false", and none of them may carry code of another mod (an overwrite, or a call into a mixin handler, whose names hold a '$').
- *
+ * Verify the proximity shortcut before treating a non-default TriState as definitive.
  * <p>The mixin plugin (rustcore.mixin.Plugin.postApply) hands over the finished class (all mixins of all mods in) of each target that one of
  * our invokers is on; the invoker's body names the target method as the running game names it (intermediary, SRG or official). Must not
  * touch game classes: it runs while classes are being made.
@@ -44,6 +42,12 @@ public final class SpawnAudit {
                     if (m == null) problem("anyPlayerCloseEnoughForSpawning not found as " + t.name + t.desc);
                     else if (original(m, "anyPlayerCloseEnoughForSpawning")) firstCallName = startsWithNearbyTest(m, t.desc);
                 }
+                for (String invoker : new String[] {"rustcore$closeInternal", "rustcore$collect"}) {
+                    MethodInsnNode call = invoked(node, invoker);
+                    MethodNode target = call == null ? null : method(node, call.name, call.desc);
+                    if (target == null) problem("missing " + invoker);
+                    else original(target, invoker);
+                }
                 chunkMapName = node.name;
                 chunkMapSeen = true;
             } else if (mixin.endsWith(".mixin.free.DistanceAccess")) {
@@ -61,8 +65,8 @@ public final class SpawnAudit {
                 if (t == null) problem("no invoker rustcore$naturalSpawningAllowed");
                 else {
                     MethodNode m = method(node, t.name, t.desc);
-                    if (m == null) problem("isNaturalSpawningAllowed not found as " + t.name + t.desc);
-                    else original(m, "isNaturalSpawningAllowed");
+                    if (m == null) problem("canSpawnEntitiesInChunk not found as " + t.name + t.desc);
+                    else original(m, "canSpawnEntitiesInChunk");
                 }
                 levelSeen = true;
             }
@@ -117,6 +121,8 @@ public final class SpawnAudit {
                 return false;
             }
             if (i instanceof MethodInsnNode c && c.name.indexOf('$') >= 0) {
+                // Our own cancellable snapshot hook never overrides the server-side lookup.
+                if (what.equals("hasPlayersNearby") && c.name.endsWith("$rustcore$nearbySnap")) continue;
                 problem(what + " calls " + c.owner + "." + c.name);
                 return false;
             }
@@ -125,8 +131,9 @@ public final class SpawnAudit {
     }
 
     /**
-     * The name of the (J)Z method anyPlayerCloseEnoughForSpawning calls first, when the body begins as the original: only ChunkPos.toLong()
-     * before it, then "IFNE; ICONST_0; IRETURN". Null otherwise.
+     * The name of the (J)Lnet/minecraft/util/TriState; method anyPlayerCloseEnoughForSpawning calls first, when the body begins
+     * as vanilla 1.21.5: only ChunkPos.toLong() before it, then comparing the result against TriState.DEFAULT and returning
+     * triState.toBoolean(true) when non-DEFAULT. Null otherwise.
      */
     private static String startsWithNearbyTest(MethodNode m, String desc) {
         String chunkPos = desc.substring(2, desc.indexOf(';'));
@@ -135,7 +142,7 @@ public final class SpawnAudit {
         for (; i != null; i = i.getNext()) {
             if (!(i instanceof MethodInsnNode c)) continue;
             if (c.owner.equals(chunkPos) && c.desc.equals("()J")) continue;
-            if (!c.desc.equals("(J)Z")) {
+            if (!c.desc.startsWith("(J)L") || !c.desc.endsWith(";")) {
                 problem("anyPlayerCloseEnoughForSpawning calls " + c.owner + "." + c.name + c.desc + " first");
                 return null;
             }
@@ -143,17 +150,38 @@ public final class SpawnAudit {
             break;
         }
         if (test == null) return null;
-        // Its argument is the pos.toLong() result: the toLong call just before the test, or a load of the local that toLong was stored in
-        // ("long l = pos.toLong();", as the original has it).
+        // Its argument is the pos.toLong() result: the toLong() call just before the test, or a load of the local that toLong() was stored in.
         AbstractInsnNode arg = test.getPrevious();
         while (arg != null && arg.getOpcode() < 0) arg = arg.getPrevious();
         if (!(isToLong(arg, chunkPos) || arg instanceof VarInsnNode v && v.getOpcode() == Opcodes.LLOAD && storedFromToLong(m, test, v.var, chunkPos))) {
             problem("anyPlayerCloseEnoughForSpawning's first test is not given pos.toLong()");
             return null;
         }
-        AbstractInsnNode a = real(test.getNext()), b = real(a == null ? null : a.getNext()), c = real(b == null ? null : b.getNext());
-        if (a == null || a.getOpcode() != Opcodes.IFNE || b == null || b.getOpcode() != Opcodes.ICONST_0 || c == null || c.getOpcode() != Opcodes.IRETURN) {
-            problem("anyPlayerCloseEnoughForSpawning does not return false at once without players nearby");
+        // Use the actual return type: both enum fields and methods are remapped on Fabric.
+        String triDesc = test.desc.substring(3);
+        String triOwner = triDesc.substring(1, triDesc.length() - 1);
+        AbstractInsnNode a = real(test.getNext());
+        AbstractInsnNode b = real(a == null ? null : a.getNext());
+        AbstractInsnNode c = real(b == null ? null : b.getNext());
+        AbstractInsnNode d = real(c == null ? null : c.getNext());
+        if (!(a instanceof VarInsnNode store) || store.getOpcode() != Opcodes.ASTORE
+                || !(b instanceof VarInsnNode load) || load.getOpcode() != Opcodes.ALOAD || load.var != store.var
+                || !(c instanceof FieldInsnNode def) || def.getOpcode() != Opcodes.GETSTATIC
+                || !def.owner.equals(triOwner) || !def.desc.equals(triDesc)
+                || !(d instanceof JumpInsnNode jump) || jump.getOpcode() != Opcodes.IF_ACMPNE) {
+            problem("anyPlayerCloseEnoughForSpawning does not dispatch on TriState.DEFAULT after hasPlayersNearby");
+            return null;
+        }
+        AbstractInsnNode e = real(jump.label);
+        AbstractInsnNode f = real(e == null ? null : e.getNext());
+        AbstractInsnNode g = real(f == null ? null : f.getNext());
+        AbstractInsnNode h = real(g == null ? null : g.getNext());
+        if (h instanceof JumpInsnNode retJump && retJump.getOpcode() == Opcodes.GOTO) h = real(retJump.label);
+        if (!(e instanceof VarInsnNode loadElse) || loadElse.getOpcode() != Opcodes.ALOAD || loadElse.var != store.var
+                || f == null || f.getOpcode() != Opcodes.ICONST_1
+                || !(g instanceof MethodInsnNode toBool) || !toBool.owner.equals(triOwner) || !toBool.desc.equals("(Z)Z")
+                || h == null || h.getOpcode() != Opcodes.IRETURN) {
+            problem("anyPlayerCloseEnoughForSpawning does not return triState.toBoolean(true) for non-DEFAULT");
             return null;
         }
         firstCallOwner = test.owner;
