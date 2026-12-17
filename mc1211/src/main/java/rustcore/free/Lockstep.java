@@ -14,7 +14,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Item 19: whether the server runs in lockstep (對表), decided once per run when the first level is made (the registries are frozen and the
+ * Whether the server runs in lockstep, decided once per run when the first level is made (the registries are frozen and the
  * datapack registries loaded by then), and printed as {@code [ruby] lockstep: on/off (reason: ...)}.
  *
  * <ul>

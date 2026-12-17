@@ -24,6 +24,6 @@ final class ScanPolicyTest {
         check(ScanPolicy.entry(3, "kotlinx/coroutines/DispatchedTaskKt.dispatch()V") == PASS, "dispatch");
         check(ScanPolicy.entry(3, "appeng/util/Platform.assertServerThread()V") == LOCAL, "thread assertion");
         check(ScanPolicy.entry(5, "example.Cache.write()V") == LANE, "shared state");
-        System.out.println("掃描判定測試完成");
+        System.out.println("Scan policy test complete");
     }
 }

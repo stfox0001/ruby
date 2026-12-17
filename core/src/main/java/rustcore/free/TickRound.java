@@ -32,7 +32,7 @@ public final class TickRound {
     public void awaitLevel(Gate gate, BooleanSupplier done, Runnable serve) {
         while (!done.getAsBoolean()) serve.run();
         gate.windowPark(true);
-        if (!gate.tryTakeAll()) throw new IllegalStateException("[free] 維度內仍有分區工作未完成，等待狀態為 " + gate.waits());
+        if (!gate.tryTakeAll()) throw new IllegalStateException("[free] Region work still unfinished in level; waits: " + gate.waits());
     }
 
     public void handOff(Runnable action) {

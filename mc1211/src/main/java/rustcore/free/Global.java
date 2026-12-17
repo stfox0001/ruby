@@ -261,8 +261,8 @@ public final class Global implements Units {
     private static synchronized Verdict refuse(String why) {
         if (never == null) {
             never = why;
-            LOG.warn("[free] 本次無法啟用分區，維持 {} 單執行緒模式。原因為 {}",
-                rustcore.Platform.get().name().equals("fabric") ? "Fabric" : "Forge", why);
+            LOG.warn("[free] Free regions could not be enabled; staying in {} single-threaded mode. Reason: {}",
+                rustcore.Platform.get().name().equals("fabric") ? "Fabric" : "NeoForge", why);
         }
         return Verdict.NO;
     }
@@ -572,12 +572,18 @@ public final class Global implements Units {
             // window task (WindowQueue.run).
             slipped += WindowQueue.drainServer(server);
             if (!Lockstep.on()) {
-                queue.run(server, QUEUE_BUDGET_NS, true);
+                LandWait.queue(true);
+                try {
+                    queue.run(server, QUEUE_BUDGET_NS, true);
+                } finally {
+                    LandWait.queue(false);
+                }
             } else {
                 round.begin();
                 lastLive = new java.util.ArrayList<>();
             }
             server.tickServer(haveTime);
+            if (!Lockstep.on() && gate.holdsAll()) AutosaveSpread.data(server);
             if (Lockstep.on()) {
                 // Includes server-side commands after a level has already ticked.
                 finishTransfers();
@@ -625,6 +631,68 @@ public final class Global implements Units {
         chunkNanos += t3 - t2;
         longestTick = Math.max(longestTick, t3 - t0);
         if (Free.REPORT > 0 && server.getTickCount() % Free.REPORT == 0) report();
+    }
+
+    /**
+     * In a full window, for a task that only waits (LandWait): closes the window, so the regions tick on, until the task is ready, then
+     * takes every region again. Chunk work goes on here as it does between two windows.
+     */
+    void pause(BooleanSupplier ready, long limitNanos) {
+        List<RegionData> live = new java.util.ArrayList<>();
+        for (ServerLevel level : server.getAllLevels()) {
+            FreeLevel fl = FreeLevel.of(level);
+            if (fl == null) continue;
+            fl.windowEnd();
+            fl.random.takeOver();
+            List<Region> rs = fl.land.regions();
+            fl.random.sole = rs.size() == 1;
+            for (Region r : rs) {
+                RegionData d = (RegionData) r.game;
+                // The seed of this tick is taken (collect, at the last window's end or at the end of this one).
+                d.random.setSeed(RandomState.regionSeed(fl.random.levelSeed() ^ ++LandWait.count * 0x9E3779B97F4A7C15L, server.getTickCount(), r.id));
+                live.add(d);
+            }
+        }
+        lastLive = live;
+        scheduler.publish(live);
+        long t0 = System.nanoTime();
+        windowOpen = false;
+        gate.releaseWindow();
+        scheduler.windowEnded(t0);
+        scheduler.wake();
+        gate.serverWaits = true;
+        try {
+            while (!ready.getAsBoolean() && System.nanoTime() - t0 < limitNanos) {
+                stepsPolled += steps.poll(gate, null);
+                boolean any = false;
+                for (ServerLevel level : server.getAllLevels()) if (level.getChunkSource().pollTask()) {
+                    serveRuns++;
+                    any = true;
+                }
+                throwIfFailed();
+                if (!any) LockSupport.parkNanos(this, 100_000L);
+            }
+        } finally {
+            // Whatever happened, the caller goes on inside the window.
+            long p0 = System.nanoTime();
+            gate.windowPark(true);
+            while (!gate.tryTakeAll()) {
+                if (serveInPark(true)) break;
+                if (System.nanoTime() - p0 > STOP_LIMIT_NS) {
+                    logRegionThreads();
+                    throw new IllegalStateException("[free] regions did not park in 60 s after a wait for land: " + gate.waits());
+                }
+                LockSupport.parkNanos(this, WAIT_PARK_NS);
+            }
+            gate.serverWaits = false;
+            windowOpen = true;
+            ((ServerTimes) server).rustcore$keepAlive(KEEP_BEHIND_MS);
+        }
+        throwIfFailed();
+        for (ServerLevel level : server.getAllLevels()) {
+            FreeLevel fl = FreeLevel.of(level);
+            if (fl != null) fl.windowBegin();
+        }
     }
 
     final TickRound round = new TickRound();
@@ -676,7 +744,7 @@ public final class Global implements Units {
                 throwIfFailed();
                 if (System.nanoTime() - start > STOP_LIMIT_NS) {
                     logRegionThreads();
-                    throw new IllegalStateException("[free] 維度更新逾時，維度為 " + fl.level.dimension().location());
+                    throw new IllegalStateException("[free] Level tick timed out for " + fl.level.dimension().location());
                 }
                 LockSupport.parkNanos(this, 50_000L);
             });
@@ -1119,13 +1187,19 @@ public final class Global implements Units {
                 leaks += t.leafLeaks;
                 t.chunkWaits = t.enters = t.stops = 0;
             }
-            LOG.info(String.format(java.util.Locale.ROOT, "[free] part 1e: %s; window park %.2f ms/tick (longest %.1f ms), served %d chunk tasks; region chunk waits %d, enters %d, stops %d (%s), LEAF leaks %d+%d; queue %d waiting, %d late to the server queue; long waits for the park %d (longest %.1f s); failed %s",
-                scheduler.report(), parkNanos / 1e6 / n, longestPark / 1e6, serveRuns, chunkWaits, enters, stops, b.toString().trim(), leaks, leafServer, queue.size(), slipped + queue.slipped, longParks, longestLongPark / 1e9, failure != null));
+            LOG.info(String.format(java.util.Locale.ROOT, "[free] part 1e: %s; window park %.2f ms/tick (longest %.1f ms), served %d chunk tasks; region chunk waits %d, enters %d, stops %d (%s), local commands %d, command blocks in the window %d (%d kept), LEAF leaks %d+%d; queue %d waiting, %d late to the server queue; long waits for the park %d (longest %.1f s); failed %s",
+                scheduler.report(), parkNanos / 1e6 / n, longestPark / 1e6, serveRuns, chunkWaits, enters, stops, b.toString().trim(), LocalCommands.local.getAndSet(0), LocalCommands.windowed.getAndSet(0), LocalCommands.kept.getAndSet(0), leaks, leafServer, queue.size(), slipped + queue.slipped, longParks, longestLongPark / 1e9, failure != null));
             longParks = longestLongPark = 0;
             LOG.info(String.format(java.util.Locale.ROOT, "[free] part 1e park split, per global tick: regions still ticking %.2f ms, all parked and waiting for the Server thread %.2f ms; serve in the park %.2f ms (longest call %.1f ms, %d chunk tasks, mode %s); window %.2f ms, chunk part %.2f ms",
                 parkRegionsNanos / 1e6 / n, parkLagNanos / 1e6 / n, parkServeNanos / 1e6 / n, longestServe / 1e6, parkTasks, PARK_SERVE_ONE ? "one" : "batch", windowNanos / 1e6 / n, chunkNanos / 1e6 / n));
             parkRegionsNanos = parkLagNanos = parkServeNanos = longestServe = parkTasks = 0;
             waitReport();
+            if (rustcore.mods.RailIndex.queries.get() + rustcore.mods.WireIndex.nets.get() > 0)
+                LOG.info("[free] mod indexes: rail queries {}, nodes given {} of {}, missed {}; wire networks ticked {} of {}, missed {}", rustcore.mods.RailIndex.queries.getAndSet(0),
+                    rustcore.mods.RailIndex.given.getAndSet(0), rustcore.mods.RailIndex.walked.getAndSet(0), rustcore.mods.RailIndex.missed,
+                    rustcore.mods.WireIndex.ticked.getAndSet(0), rustcore.mods.WireIndex.nets.getAndSet(0), rustcore.mods.WireIndex.missed);
+            if (LandWait.waits > 0) LOG.info("[free] teleports that waited for land while the regions went on: {}, longest {} ms", LandWait.waits, LandWait.longest / 1_000_000L);
+            if (rustcore.mods.LeafWait.waited.get() > 0) LOG.info("[free] leaves waiting for their land: {} aside, {} back", rustcore.mods.LeafWait.waited, rustcore.mods.LeafWait.back);
             long wrong = HolderCache.wrong();
             LOG.info(String.format(java.util.Locale.ROOT, "[free] part 1e calls, per global tick, all regions summed: chunk lookups %.1f (holder cache hits %.1f, wrong %d new, %d total), LEAF outer %.1f nested %.1f (A5 cache %s, A6 depth %s, region-ticks.csv %d columns)",
                 Math.max(0, calls - repCalls) / (double) n, Math.max(0, hits - repHits) / (double) n, wrong - repWrong, wrong, Math.max(0, outer - repOuter) / (double) n,

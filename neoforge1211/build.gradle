@@ -35,7 +35,7 @@ processResources {
 }
 tasks.named('test') { enabled = false }
 
-// 使用建置時的 NeoForge 類別，離線核對快取和強制載入票，不啟動伺服器。
+// Check the NeoForge cache and forced tickets offline.
 sourceSets.test.compileClasspath += sourceSets.main.compileClasspath
 def parityTest = tasks.register('parityTest', JavaExec) {
     group = 'verification'
@@ -44,3 +44,13 @@ def parityTest = tasks.register('parityTest', JavaExec) {
     javaLauncher = javaToolchains.launcherFor(java.toolchain)
     workingDir = layout.buildDirectory
 }
+
+def indexTargetsTest = tasks.register('indexTargetsTest', JavaExec) {
+    group = 'verification'
+    classpath = sourceSets.test.output + sourceSets.main.runtimeClasspath
+    mainClass = 'rustcore.mods.IndexTargetsTest'
+    javaLauncher = javaToolchains.launcherFor(java.toolchain)
+    workingDir = layout.buildDirectory
+}
+tasks.named('check') { dependsOn(indexTargetsTest) }
+

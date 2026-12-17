@@ -643,7 +643,7 @@ public final class FreeLevel implements Land.Moves {
 
     public void tickChunks(long elapsed) {
         if (!gate.holdsAll() || !global.windowOpen || Thread.currentThread() != global.thread)
-            throw new IllegalStateException("[free] 區塊更新前尚未取得全部分區");
+            throw new IllegalStateException("[free] Not all regions held before chunk ticking");
         LevelChunks.tick(this, elapsed);
     }
 

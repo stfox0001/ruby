@@ -10,8 +10,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import rustcore.free.Threads;
 
 /**
- * EntityJoinLevelEvent 的監聽器可能在 ServerLevel.addEntity 檢查完區域後移動實體。
- * NeoForge 1.21.1 在事件通過後和略過事件時（addNewEntityWithoutEvent）都從這裡寫入區段（私有方法），寫入前依最後位置取得區域。
+ * EntityJoinLevelEvent listeners may move the entity after ServerLevel.addEntity checks the region.
+ * Check the final position here for both normal and event-free joins.
  */
 @Mixin(PersistentEntitySectionManager.class)
 abstract class EntityJoinMixin {

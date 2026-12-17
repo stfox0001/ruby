@@ -217,8 +217,8 @@ public final class Threads {
      * the thread holds when another region waits for one and the slice (-Druby.free.savedDataSliceUs, default 1000) is used up. What a mod keeps in a local of that one tick ends with it; a reference kept in a field was never covered
      * (the lane is taken by DimensionDataStorage.get), as before.
      */
-    /** the region tick calls itemEnd when either kind of short lane is on (saved data, item 23; mod lanes, item 18). */
-    public static final boolean ITEM_END = SAVED_DATA_SHORT || ModLanes.SHORT;
+    private static final boolean CREATE_RAILWAY_SHORT = !"false".equals(System.getProperty(rustcore.RubyProperties.key("ruby.free.createRailwayShort")));
+    public static final boolean ITEM_END = SAVED_DATA_SHORT || ModLanes.SHORT || CREATE_RAILWAY_SHORT;
 
     public static void itemEnd() {
         if (!(Thread.currentThread() instanceof RegionThread t)) return;
@@ -329,7 +329,7 @@ public final class Threads {
      */
     public static final boolean CREATE_RAILWAY_LANE = !"false".equals(System.getProperty(rustcore.RubyProperties.key("ruby.free.createRailwayLane")));
     /** Item 21: single global Gate.Lane for Create's cross-dimension railway state (Create.RAILWAYS, TrackGraph, TrackGraphSync, signals, stations, trains). */
-    private static final Gate.Lane CREATE_RAILWAY = new Gate.Lane("create-railway");
+    private static final Gate.Lane CREATE_RAILWAY = new Gate.Lane("create-railway", CREATE_RAILWAY_SHORT);
     /** Item 21: region-thread units that took the Create railway lane, total region-thread calls, and Server thread accesses outside a step while a region held it. */
     public static final java.util.concurrent.atomic.AtomicLong createRailwayLanes = new java.util.concurrent.atomic.AtomicLong(), createRailwayCalls = new java.util.concurrent.atomic.AtomicLong(), createRailwayServerOverlaps = new java.util.concurrent.atomic.AtomicLong();
 

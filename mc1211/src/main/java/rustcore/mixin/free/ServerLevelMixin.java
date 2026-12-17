@@ -17,6 +17,7 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.dimension.DimensionType;
 import net.minecraft.world.level.entity.EntityTickList;
+import net.minecraft.world.level.storage.DimensionDataStorage;
 import net.minecraft.world.level.storage.WritableLevelData;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -26,6 +27,7 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+import rustcore.free.AutosaveSpread;
 import rustcore.free.Free;
 import rustcore.free.FreeHolder;
 import rustcore.free.FreeLevel;
@@ -254,5 +256,11 @@ abstract class ServerLevelMixin extends Level implements FreeHolder {
     @Inject(method = "unload", at = @At("TAIL"))
     private void rustcore$unloaded(LevelChunk chunk, CallbackInfo ci) {
         if (rustcore$free != null) rustcore$free.chunkUnloaded(chunk);
+    }
+
+    @Redirect(method = "saveLevelData", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/storage/DimensionDataStorage;save()V"))
+    private void rustcore$saveFiles(DimensionDataStorage storage) {
+        if (AutosaveSpread.direct(false)) ((AutosaveSpread.Data) storage).rustcore$queueFiles();
+        else storage.save();
     }
 }

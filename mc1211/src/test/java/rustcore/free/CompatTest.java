@@ -71,12 +71,12 @@ public final class CompatTest {
         Inject hook = mixin.getDeclaredMethod("rustcore$blockEvents", CallbackInfo.class).getAnnotation(Inject.class);
         check(hook != null && hook.cancellable() && List.of(hook.method()).equals(List.of("runBlockEvents"))
                 && hook.at().length == 1 && hook.at()[0].value().equals("HEAD"),
-                "方塊事件必須能在 runBlockEvents 入口取消");
+                "block events must be cancellable at runBlockEvents entry");
         for (var method : mixin.getDeclaredMethods()) {
             Redirect redirect = method.getAnnotation(Redirect.class);
             if (redirect == null) continue;
             for (var at : redirect.at()) {
-                check(!at.target().endsWith(";runBlockEvents()V"), "不可獨占 runBlockEvents 呼叫點 " + method.getName());
+                check(!at.target().endsWith(";runBlockEvents()V"), "must not exclusively redirect runBlockEvents call site " + method.getName());
             }
         }
     }

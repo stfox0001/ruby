@@ -242,7 +242,7 @@ public final class RuntimeDetect {
         currentServer = server;
         int n = ReportStore.countExistingReports(reportsDir());
         if (n > 0) {
-            LOG.info("[ruby] 有 {} 份 Ruby 相容性報告在 ruby-reports/，可以傳給開發者（可用 /ruby report 打包成 zip）", n);
+            LOG.info("[ruby] {} Ruby compatibility report(s) found in ruby-reports/; you can send them to the developer (use /ruby report to zip them)", n);
         }
     }
 
@@ -252,22 +252,22 @@ public final class RuntimeDetect {
         Path dir = reportsDir();
         int count = ReportStore.countExistingReports(dir);
         if (count == 0) {
-            source.sendSuccess(() -> Component.literal("[ruby] ruby-reports/ 目前沒有任何相容性報告。"), false);
+            source.sendSuccess(() -> Component.literal("[ruby] No compatibility reports in ruby-reports/."), false);
             return 0;
         }
         try {
             Path zip = ReportStore.zipReports(dir);
             if (zip == null) {
-                source.sendSuccess(() -> Component.literal("[ruby] ruby-reports/ 目前沒有任何相容性報告。"), false);
+                source.sendSuccess(() -> Component.literal("[ruby] No compatibility reports in ruby-reports/."), false);
                 return 0;
             }
             String name = zip.getFileName().toString();
             LOG.info("[ruby] packaged {} compatibility reports into ruby-reports/{}", count, name);
-            source.sendSuccess(() -> Component.literal("[ruby] 已將 " + count + " 份報告打包至 ruby-reports/" + name), true);
+            source.sendSuccess(() -> Component.literal("[ruby] Packaged " + count + " report(s) to ruby-reports/" + name), true);
             return 1;
         } catch (IOException e) {
             LOG.error("[ruby] failed to package reports in ruby-reports/", e);
-            source.sendFailure(Component.literal("[ruby] 打包報告失敗：" + e.getMessage()));
+            source.sendFailure(Component.literal("[ruby] Failed to package reports: " + e.getMessage()));
             return 0;
         }
     }

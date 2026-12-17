@@ -45,12 +45,12 @@ abstract class SavedDataMixin {
     @Inject(method = "get", at = @At("HEAD"))
     private void rustcore$read(net.minecraft.world.level.saveddata.SavedData.Factory<?> factory, String name, // 1.21: get(Factory, String)
             CallbackInfoReturnable<SavedData> cir) {
-        // 伺服器的區塊步驟仍須取得同一條 lane，包括 Forge 即將改寫的 null 項目（第 17 項）。
-        // lane 用第 23 項的短持有模型。
+        // Server chunk steps must still take the same lane, including cached null entries.
+        // The lane uses the short-hold model.
         if (Threads.SAVED_DATA_LANE && (Threads.onRegionThread()
                 ? Platform.get().savedDataReadOnly(cache, name) : cache.containsKey(name))) {
-            // 第 21 項：已改成執行緒安全表的模組存檔（cable_facades、puffish_skills）命中快取時不取 lane；
-            // -Druby.free.safeSavedData=false 關掉這部分，只靠第 23 項。
+            // Mod saved data backed by thread-safe maps (cable_facades, puffish_skills) skip the lane on cache hits;
+            // -Druby.free.safeSavedData=false disables this bypass and relies on short-hold lanes only.
             if (Threads.savedDataFree(name)) return;
             Threads.savedDataHit(rustcore$lanes.computeIfAbsent(name, n -> new Gate.Lane(n, Threads.SAVED_DATA_SHORT)));
         } else Threads.stopAll("saved data");

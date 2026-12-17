@@ -8,7 +8,7 @@ final class TickRoundTest {
         transfers();
         freezeStep();
         ChunkOrderTest.run();
-        System.out.println("TickRound 已檢查跨維度交接、區塊票、凍結與步進");
+        System.out.println("TickRound verified cross-level handoff, chunk tickets, freeze, and step");
     }
 
     /** The server must pump chunk work before parking, even under a portal's STOP. */
@@ -25,7 +25,7 @@ final class TickRoundTest {
         var ticket = new java.util.concurrent.CompletableFuture<Boolean>();
         var requested = new java.util.concurrent.atomic.AtomicBoolean();
         boolean[] delivered = {false};
-        check(!gate.hasChunkWaiter(), "空閒時不應提前處理區塊");
+        check(!gate.hasChunkWaiter(), "should not process chunks early when idle");
         Thread worker = new Thread(() -> {
             Ctx ctx = new Ctx("portal", false);
             if (!gate.beginTick(ctx, source)) return;
@@ -46,14 +46,14 @@ final class TickRoundTest {
         worker.start();
         long deadline = System.nanoTime() + 10_000_000_000L;
         round.awaitLevel(gate, () -> !worker.isAlive(), () -> {
-            if (System.nanoTime() > deadline) throw new AssertionError("等待維度交接逾時");
+            if (System.nanoTime() > deadline) throw new AssertionError("timed out waiting for level handoff");
             if (requested.get() && gate.hasChunkWaiter()) ticket.complete(true);
             java.util.concurrent.locks.LockSupport.parkNanos(50_000);
         });
         worker.join();
-        check(!gate.hasChunkWaiter(), "交接完成後不應繼續輪詢區塊");
+        check(!gate.hasChunkWaiter(), "should not keep polling chunks after handoff");
         round.finishLevel();
-        check(delivered[0], "傳送門區塊票與交接應在離開維度前完成");
+        check(delivered[0], "portal chunk ticket and handoff should finish before leaving level");
         gate.releaseWindow();
     }
 
@@ -66,7 +66,7 @@ final class TickRoundTest {
         boolean[] ticket = {false};
         for (int level = 0; level < 3; level++) {
             int walk = round.nextLevel();
-            if (level == 1) check(ticket[0], "地獄開始更新前應收到區塊票");
+            if (level == 1) check(ticket[0], "should receive chunk ticket before Nether starts ticking");
             // A player keeps its identity. Two region lists see it, but only one may tick it.
             for (int region = 0; region < 2; region++) {
                 if (owner[0] != level || lastWalk[0] == walk) continue;
@@ -79,8 +79,8 @@ final class TickRoundTest {
             }
             round.finishLevel();
         }
-        check(visits[0] == 1 && visits[1] == 1 && visits[2] == 0, "往後續維度應在同 tick 更新，回到先前維度不得重跑");
-        check(owner[0] == 0, "返回原維度的交接應在同 tick 完成");
+        check(visits[0] == 1 && visits[1] == 1 && visits[2] == 0, "transfer to later level should tick in same tick; return to earlier level must not re-run");
+        check(owner[0] == 0, "handoff back to original level should finish in same tick");
     }
 
     private static void freezeStep() {
@@ -100,9 +100,9 @@ final class TickRoundTest {
                 boolean value = i == 0 ? step : !step;
                 if (round.running(() -> { reads[0]++; return value; })) clock.tick(regions[i], 0);
                 else clock.hold(regions[i]);
-                check(regions[i].tickTime() == expected, "凍結與步進的 tick " + tick + "，分區 " + i);
+                check(regions[i].tickTime() == expected, "freeze/step mismatch at tick " + tick + ", region " + i);
             }
-            check(reads[0] == tick + 1, "每個 tick 只讀一次 Carpet 狀態");
+            check(reads[0] == tick + 1, "should read Carpet state only once per tick");
         }
     }
 }

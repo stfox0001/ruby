@@ -179,9 +179,9 @@ public final class Optimod {
             }
             Thread server = level.getServer().getRunningThread();
             if (main != null && main != server) {
-                throw new IllegalStateException("ruby 分區偵測到 " + level.dimension().location() + " 的 ServerChunkCache.mainThread 為 " + main.getName()
-                        + "，與伺服器執行緒不同，會跨執行緒共用 Lithium 的 chunk_access 快取。"
-                        + "請用 -Druby.regions=off 啟動，或移除變更 mainThread 的模組。");
+                throw new IllegalStateException("ruby regions detected ServerChunkCache.mainThread of " + level.dimension().location() + " is " + main.getName()
+                        + ", which differs from the server thread and would share Lithium's chunk_access cache across threads. "
+                        + "Start with -Druby.regions=off or remove the mod that changes mainThread.");
             }
         }
         if (familyLogged) return;

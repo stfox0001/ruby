@@ -112,7 +112,7 @@ public interface Platform {
     /** Pinning: whether a ticket of this type force-loads its chunk. Vanilla: /forceload. Forge: also ForgeChunkManager. */
     boolean forcingTicket(net.minecraft.server.level.TicketType<?> type);
 
-    /** 只有讀取時不會改寫快取的項目，區域執行緒才能只鎖單一檔案。原版會保留 null。 */
+    /** Only entries whose read does not mutate the cache may be locked per file on region threads. Vanilla keeps null. */
     default boolean savedDataReadOnly(Map<String, net.minecraft.world.level.saveddata.SavedData> cache, String name) {
         return cache.containsKey(name);
     }

@@ -77,6 +77,9 @@ public final class Hooks {
         Map.entry("com.ishland.c2me.rewrites.chunksystem.common.statuses.ServerAccessibleChunkSending", List.of("c2me-rewrites-chunk-system", "c2me_rewrites_chunk_system")),
         Map.entry("com.ishland.c2me.rewrites.chunksystem.common.statuses.ServerBlockTicking", List.of("c2me-rewrites-chunk-system", "c2me_rewrites_chunk_system")),
         // Item 21: Create's global railway network (rustcore.mixin.free.optimod.Create*Mixin).
+        Map.entry("blusunrize.immersiveengineering.api.wires.GlobalWireNetwork", List.of("immersiveengineering")),
+        Map.entry("blusunrize.immersiveengineering.api.wires.LocalWireNetwork", List.of("immersiveengineering")),
+        Map.entry("com.natamus.treeharvester_common_forge.events.LeafEvents", List.of("treeharvester")),
         Map.entry("com.simibubi.create.content.trains.track.TrackPropagator", List.of("create")),
         Map.entry("com.simibubi.create.content.trains.graph.TrackGraph", List.of("create")),
         Map.entry("com.simibubi.create.content.trains.GlobalRailwayManager", List.of("create")),
