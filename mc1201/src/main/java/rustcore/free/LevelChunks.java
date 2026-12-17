@@ -31,7 +31,6 @@ final class LevelChunks {
                 LevelChunk chunk = holder.getTickingChunk();
                 if (chunk != null) holder.broadcastChanges(chunk);
             }
-            map.rustcore$tickTracker();
             Carpet.spawnWindow(fl, false);
             return;
         }
@@ -87,7 +86,7 @@ final class LevelChunks {
         if (spawning) level.tickCustomSpawners(access.rustcore$spawnEnemies(), access.rustcore$spawnFriendlies());
         for (Entry entry : list) entry.holder.broadcastChanges(entry.chunk);
         if (broadcastOnly != null) for (Entry entry : broadcastOnly) entry.holder.broadcastChanges(entry.chunk);
-        map.rustcore$tickTracker();
+        // ServerChunkCache.tick calls ChunkMap.tick() itself after this pass (in 1.20.2 and older tickChunks did).
         if (Carpet.SPAWN_TRACKING) Carpet.endCycle(fl);
     }
 }

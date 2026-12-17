@@ -21,6 +21,9 @@ public final class NativeLib {
 
     public static native int pathRequestSize();
 
+    /** The size of a request with the 1.20.6 path rules (Request1211 in path.rs). Missing in libraries from before them. */
+    public static native int pathRequestSize1211();
+
     public static native long terrainLoad(long words, int length);
 
     /** Frees a program of terrainLoad; nobody may use it any more. 0 is ignored. */
