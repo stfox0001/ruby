@@ -631,6 +631,8 @@ final class RegionTick {
                 d.pendingTickers.clear();
             }
             Iterator<TickingBlockEntity> it = d.tickers.iterator();
+            // 1.21: Level.tickBlockEntities tests /tick freeze itself (removed tickers still leave the list while frozen).
+            boolean runs = fl.runsNormally();
             while (it.hasNext()) {
                 TickingBlockEntity t = it.next();
                 if (t.isRemoved()) it.remove();
@@ -638,7 +640,7 @@ final class RegionTick {
                     // Canary / Radium / Lithium (block_entity_ticking.sleeping, shouldTickBlockPosFilterNull): a sleeping ticker has no
                     // position and is skipped. Without those mods getPos() is never null, so this is the original test.
                     BlockPos p = t.getPos();
-                    if (p != null && level.shouldTickBlocksAt(p)) {
+                    if (runs && p != null && level.shouldTickBlocksAt(p)) {
                         if (RegionWatchdog.ON) RegionWatchdog.at(d, t);
                         long item0 = RegionReport.ON ? System.nanoTime() : 0;
                         try {

@@ -83,6 +83,7 @@ public final class LocalCommands {
         CommandSourceStack source = context.getSource();
         if (arg == null || !(arg.getResult() instanceof Coordinates where)) return "no position";
         if (!((rustcore.mixin.free.CommandSourceAccess) source).rustcore$silent()) return "not silent";
+        if (source.callback() != net.minecraft.commands.CommandResultCallback.EMPTY) return "result callback";
         FreeLevel fl = FreeLevel.of(source.getLevel());
         if (fl == null || fl != t.data.fl) return "other level";
         RegionData zone = fl.zoneAt(where.getBlockPos(source));

@@ -11,7 +11,7 @@ import net.minecraftforge.fml.common.Mod;
 import rustcore.Mode;
 import rustcore.RustCore;
 
-/** Entry point on Forge 1.20.1. Only passes Forge's events on to rustcore.RustCore, as the old @Mod class did. */
+/** Entry point on Forge 1.20.4. Only passes Forge's events on to rustcore.RustCore, as the old @Mod class did. */
 @Mod("ruby")
 public final class RustCoreForge {
     public RustCoreForge() {

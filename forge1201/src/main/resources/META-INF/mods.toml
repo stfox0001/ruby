@@ -1,5 +1,5 @@
 modLoader="javafml"
-loaderVersion="[47,)"
+loaderVersion="[49,50)"
 license="LGPL-3.0-only"
 issueTrackerURL="https://github.com/stfox0001/ruby/issues"
 [[mods]]
@@ -12,12 +12,12 @@ displayTest="IGNORE_ALL_VERSION"
 [[dependencies.ruby]]
 modId="forge"
 mandatory=true
-versionRange="[47,48)"
+versionRange="[49,50)"
 ordering="NONE"
 side="BOTH"
 [[dependencies.ruby]]
 modId="minecraft"
 mandatory=true
-versionRange="[1.20.1,1.20.2)"
+versionRange="[1.20.4,1.20.5)"
 ordering="NONE"
 side="BOTH"

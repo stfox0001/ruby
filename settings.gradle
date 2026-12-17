@@ -10,7 +10,7 @@ rootProject.name = 'ruby'
 // Source folders:
 //   core/        pure Java, no game and no loader class (rustcore.free model, Mode, NativeLib, ...). Also a project of its own,
 //                so that it is compiled once without Minecraft (proves it stays pure) and runs the offline model tests.
-//   mc1201/      shared code and mixins for Minecraft 1.20.1, Mojang names, no loader class (only rustcore.Platform).
-//   forge1201/   Forge 1.20.1 entry point, Platform, mods.toml, Forge-only mixins.        -> SRG names
-//   fabric1201/  Fabric 1.20.1 entry point, Platform, fabric.mod.json, Fabric-only mixins. -> intermediary names
-include 'core', 'forge1201', 'fabric1201'
+//   mc1201/      shared code and mixins for Minecraft 1.20.4, Mojang names, no loader class (only rustcore.Platform).
+//   forge1201/   Standalone ForgeGradle build. Uses its own Gradle wrapper.                       -> SRG names
+//   fabric1201/  Fabric 1.20.4 entry point, Platform, fabric.mod.json, Fabric-only mixins. -> intermediary names
+include 'core', 'fabric1201'

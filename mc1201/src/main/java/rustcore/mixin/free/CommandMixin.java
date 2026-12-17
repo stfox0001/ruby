@@ -14,14 +14,14 @@ import rustcore.free.Threads;
 @Mixin(Commands.class)
 abstract class CommandMixin {
     @Inject(method = "performCommand", at = @At("HEAD"))
-    private void rustcore$stopForCommand(ParseResults<CommandSourceStack> parse, String command, CallbackInfoReturnable<Integer> cir) {
+    private void rustcore$stopForCommand(ParseResults<CommandSourceStack> parse, String command, org.spongepowered.asm.mixin.injection.callback.CallbackInfo ci) {
         rustcore.free.LandWait.command(true);
         String why = rustcore.free.LocalCommands.whyStop(parse);
         if (why != null) Threads.stopAll(why);
     }
 
     @Inject(method = "performCommand", at = @At("RETURN"))
-    private void rustcore$commandEnds(ParseResults<CommandSourceStack> parse, String command, CallbackInfoReturnable<Integer> ci) {
+    private void rustcore$commandEnds(ParseResults<CommandSourceStack> parse, String command, org.spongepowered.asm.mixin.injection.callback.CallbackInfo ci) {
         rustcore.free.LandWait.command(false);
     }
 }

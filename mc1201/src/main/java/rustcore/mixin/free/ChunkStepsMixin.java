@@ -49,11 +49,9 @@ abstract class ChunkStepsMixin {
         return f.thenApplyAsync(body, Global.wrap(level, holder.getPos(), ex));
     }
 
-    /** prepareTickingChunk, its sending part. */
-    @Redirect(method = "prepareTickingChunk", at = @At(value = "INVOKE", target = "Ljava/util/concurrent/CompletableFuture;thenAcceptAsync(Ljava/util/function/Consumer;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;"))
-    private CompletableFuture<Void> rustcore$sendStep(CompletableFuture<Object> f, Consumer<Object> body, Executor ex, ChunkHolder holder) {
-        return f.thenAcceptAsync(body, Global.wrap(level, holder.getPos(), ex));
-    }
+    // 1.20.2 no longer builds chunk packets here: onChunkReadyToSend and applyChunkTrackingView only mark the chunk pending in each
+    // player's PlayerChunkSender, and the packet is built in sendNextChunks at the end of MinecraftServer.tickChildren, inside the window
+    // with all regions held. The pending set is made safe by PlayerChunkSenderMixin.
 
     /** The whole body of scheduleUnload, so remove, save and unload stay one piece. */
     @Redirect(method = "scheduleUnload", at = @At(value = "INVOKE", target = "Ljava/util/concurrent/CompletableFuture;thenAcceptAsync(Ljava/util/function/Consumer;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;"))
@@ -65,33 +63,6 @@ abstract class ChunkStepsMixin {
     @Inject(method = "onFullChunkStatusChange", at = @At("HEAD"), cancellable = true)
     private void rustcore$statusStep(ChunkPos pos, FullChunkStatus status, CallbackInfo ci) {
         if (Global.asStep(level, pos.x, pos.z, () -> onFullChunkStatusChange(pos, status))) ci.cancel();
-    }
-
-    @Shadow
-    private void playerLoadedChunk(net.minecraft.server.level.ServerPlayer player,
-            org.apache.commons.lang3.mutable.MutableObject<net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket> packet,
-            net.minecraft.world.level.chunk.LevelChunk chunk) {
-        throw new AssertionError();
-    }
-
-    /**
-     * Item 24: sending a chunk to a player builds its packet from the chunk's block entity map (a HashMap, walked in
-     * ClientboundLevelChunkPacketData.<init>) and then updates the tracked entities of the chunk. Only the region that owns the chunk
-     * changes those, so the send runs as that region's: on a region thread it enters the owner region (a player's move near a border
-     * sends chunks of the next region), and on the Server thread outside the window and outside a step for that region (C2ME's
-     * no-tick view distance sends chunks from its own callbacks, which ran in Global.serve while the owner ticked) it runs as a step of
-     * the chunk's section. DeceasedCraft: ConcurrentModificationException in ClientboundLevelChunkPacketData.<init> under ChunkMap.
-     */
-    @Inject(method = "playerLoadedChunk", at = @At("HEAD"), cancellable = true)
-    private void rustcore$sendAsOwner(net.minecraft.server.level.ServerPlayer player,
-            org.apache.commons.lang3.mutable.MutableObject<net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket> packet,
-            net.minecraft.world.level.chunk.LevelChunk chunk, CallbackInfo ci) {
-        ChunkPos pos = chunk.getPos();
-        if (rustcore.free.Threads.onRegionThread()) {
-            rustcore.free.Threads.touch(level, pos.getMinBlockX(), pos.getMinBlockZ());
-            return;
-        }
-        if (Global.asStep(level, pos.x, pos.z, () -> playerLoadedChunk(player, packet, chunk))) ci.cancel();
     }
 
     /** True while saveChunkIfNeeded (the save scan of processUnloads) runs; Server thread only. */

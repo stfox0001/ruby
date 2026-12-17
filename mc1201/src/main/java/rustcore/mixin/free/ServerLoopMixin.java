@@ -15,13 +15,17 @@ import rustcore.free.ServerTimes;
 abstract class ServerLoopMixin implements ServerTimes {
     @Shadow
     private int tickCount;
+    // 1.21: tick times in nanoseconds (tickTimesNanos plus the running sum aggregatedTickTimesNanos), the smoothed average is
+    // smoothedTickTimeMillis, and the next tick is planned in nanoseconds (nextTickTimeNanos).
     @Shadow
     @Final
-    public long[] tickTimes;
+    private long[] tickTimesNanos;
     @Shadow
-    private float averageTickTime;
+    private long aggregatedTickTimesNanos;
     @Shadow
-    private long nextTickTime;
+    private float smoothedTickTimeMillis;
+    @Shadow
+    private long nextTickTimeNanos;
 
     /** Server thread only: inside Global.tick, whose own tickServer call (the window) must run the original. */
     @org.spongepowered.asm.mixin.Unique
@@ -148,14 +152,15 @@ abstract class ServerLoopMixin implements ServerTimes {
 
     @Override
     public void rustcore$addTickTime(long nanos) {
-        tickTimes[tickCount % 100] += nanos;
-        averageTickTime += (float) nanos / 1000000.0F * 0.19999999F;
+        tickTimesNanos[tickCount % 100] += nanos;
+        aggregatedTickTimesNanos += nanos;
+        smoothedTickTimeMillis += (float) nanos / 1000000.0F * 0.19999999F;
     }
 
     @Override
     public void rustcore$keepAlive(long behindMs) {
-        long floor = net.minecraft.Util.getMillis() - behindMs;
-        if (nextTickTime < floor) nextTickTime = floor;
+        long floor = net.minecraft.Util.getNanos() - behindMs * 1_000_000L;
+        if (nextTickTimeNanos < floor) nextTickTimeNanos = floor;
     }
 
     @Override

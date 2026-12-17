@@ -64,8 +64,9 @@ public final class Carpet {
         }
     }
 
-    /** K1: false while Carpet's /tick freeze holds the game; true without Carpet. */
+    /** K1: false while /tick freeze holds the game. 1.21: the tick rate manager is vanilla (Carpet uses it too), so no Carpet needed. */
     public static boolean runsNormally(MinecraftServer server) {
+        if (!FreeSwitches.OFF.equals(FreeSwitches.mode("ruby.free.carpetFreeze", false))) return server.tickRateManager().runsNormally();
         if (RUNS_NORMALLY == null) return true;
         try {
             return (boolean) RUNS_NORMALLY.invokeExact((Object) server);

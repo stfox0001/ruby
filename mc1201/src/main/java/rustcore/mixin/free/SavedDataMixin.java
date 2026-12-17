@@ -43,7 +43,8 @@ abstract class SavedDataMixin {
     }
 
     @Inject(method = "get", at = @At("HEAD"))
-    private void rustcore$read(java.util.function.Function<?, ?> load, String name, CallbackInfoReturnable<SavedData> cir) {
+    private void rustcore$read(net.minecraft.world.level.saveddata.SavedData.Factory<?> factory, String name, // 1.20.2: get(Factory, String)
+            CallbackInfoReturnable<SavedData> cir) {
         // Server chunk steps must still take the same lane, including null entries Forge is about to overwrite.
         // The lane uses the short-hold model.
         if (Threads.SAVED_DATA_LANE && (Threads.onRegionThread()

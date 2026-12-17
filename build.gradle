@@ -1,10 +1,10 @@
-// One jar for Forge 1.20.1 and Fabric 1.20.1.
+// One jar for Forge 1.20.4 and Fabric 1.20.4.
 //
-// Forge 1.20.1 runs on SRG names and Fabric on intermediary names. Not only the mixins differ: every call from rustcore into the
+// Forge 1.20.4 runs on SRG names and Fabric on intermediary names. Not only the mixins differ: every call from rustcore into the
 // game is compiled to one naming, so one compiled class cannot serve both. The jar therefore holds two full copies:
-//   rustcore/**              the Forge 1.20.1 copy (SRG), with META-INF/mods.toml, META-INF/accesstransformer.cfg,
+//   rustcore/**              the Forge 1.20.4 copy (SRG), with META-INF/mods.toml, META-INF/accesstransformer.cfg,
 //                            rustcore.mixins.json and rustcore.refmap.json (named in the MixinConfigs line of the manifest)
-//   rustcore/fabric1201/**   the Fabric 1.20.1 copy (intermediary), with fabric.mod.json, rustcore.fabric.mixins.json
+//   rustcore/fabric1201/**   the Fabric 1.20.4 copy (intermediary), with fabric.mod.json, rustcore.fabric.mixins.json
 //                            and rustcore.accesswidener (no refmap: Loom writes intermediary names into the mixin annotations)
 //   rustcore/NativeLib.class shared by both: its JNI function names (Java_rustcore_NativeLib_*) name it, and it uses no game class
 //   rustcore/rustcore.dll    shared by both
@@ -12,7 +12,7 @@
 // Forge reads only mods.toml and the MixinConfigs line; Fabric reads only fabric.mod.json. Neither ever loads a class of the
 // other copy.
 //
-// Build: gradlew build -> build/libs/ruby-1.0.0-mc1.20.1.jar
+// Build: gradlew build -> build/libs/ruby-1.0.0-mc1.20.4.jar
 // Model tests: gradlew :core:modelTest
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
@@ -48,7 +48,7 @@ def cargoBuild = tasks.register('cargoBuild', Exec) {
     outputs.file layout.buildDirectory.file(WINDOWS ? 'cargo/release/rustcore.dll' : 'cargo/release/librustcore.so')
 }
 
-/** Moves the Fabric 1.20.1 copy from rustcore/ to rustcore/fabric1201/, except NativeLib. Strings that name mixins or loader classes move too. */
+/** Moves the Fabric 1.20.4 copy from rustcore/ to rustcore/fabric1201/, except NativeLib. Strings that name mixins or loader classes move too. */
 class Relocate extends Remapper {
     static final String TO = 'rustcore/fabric1201/'
     static final List<String> MOVED_STRINGS = ['mixin', 'loader']
@@ -112,15 +112,28 @@ static void checkMixins(File jar, List<String> configNames, Collection<String> n
 /** Shared mixins that only exist for Forge mods: Radium's section search and the Forge test mod hordelab. */
 def NOT_ON_FABRIC = ['RadiumSectionMixin', 'region.PathLabMixin']
 
+// Run the Forge build with its own wrapper, not the Loom build's Gradle.
+tasks.register('forgeReobfJar', Exec) {
+    group = 'build'
+    description = 'Builds the SRG Forge jar with the standalone Forge wrapper.'
+    workingDir 'forge1201'
+    def args = ['reobfJar', '--no-daemon']
+    ['windowsLib', 'linuxLib'].each { name ->
+        def value = providers.gradleProperty(name).orNull
+        if (value) args.add(('-P' + name + '=' + file(value).absolutePath).toString())
+    }
+    if (WINDOWS) commandLine(['cmd', '/d', '/c', file('forge1201/gradlew.bat').absolutePath] + args)
+    else commandLine(['sh', './gradlew'] + args)
+}
+
+
 tasks.register('oneJar') {
     group = 'build'
     description = 'Merges the Forge jar and the relocated Fabric jar into one jar.'
-    def forgeJar = project(':forge1201').tasks.named('reobfJar')
-    def fabricJar = project(':fabric1201').tasks.named('remapJar')
-    dependsOn forgeJar, fabricJar
-    def forgeFile = project(':forge1201').layout.buildDirectory.file('libs/rustcore-forge1201-1.0.0.jar')
+    dependsOn 'forgeReobfJar', ':fabric1201:remapJar'
+    def forgeFile = layout.buildDirectory.file('forge1201/libs/rustcore-forge1201-1.0.0.jar')
     def fabricFile = project(':fabric1201').layout.buildDirectory.file('libs/rustcore-fabric1201-1.0.0.jar')
-    def out = layout.buildDirectory.file('libs/ruby-1.0.0-mc1.20.1.jar')
+    def out = layout.buildDirectory.file('libs/ruby-1.0.0-mc1.20.4.jar')
     inputs.files(forgeFile, fabricFile)
     outputs.file(out)
     doLast {
