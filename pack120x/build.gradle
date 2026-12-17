@@ -120,12 +120,14 @@ class RubyPack {
     static final String REFMAP = 'rustcore.refmap.json'
     static final String ENTRY = 'ruby/pack120x/ForgeEntry.class'
     static final String GATE = 'ruby.pack120x.ForgeMixinGate'
-    static final List<String> VERSIONS = ['1.20.1', '1.20.2', '1.20.4']
-    static final List<String> ALL_MC = ['1.20.1', '1.20.2', '1.20.3', '1.20.4']
+    static final List<String> VERSIONS = ['1.20.1', '1.20.2', '1.20.4', '1.20.6']
+    static final List<String> ALL_MC = ['1.20', '1.20.1', '1.20.2', '1.20.3', '1.20.4', '1.20.5', '1.20.6']
     static final List<String> FORGE_CONFIGS = ['rustcore.mixins.json', 'rustcore.cells.mixins.json', 'rustcore.ordered.mixins.json']
     static final List<String> FABRIC_CONFIGS = ['rustcore.fabric.mixins.json', 'rustcore.cells.fabric.mixins.json', 'rustcore.ordered.fabric.mixins.json']
     static final Set<String> BRIDGE = [ENTRY, 'ruby/pack120x/ForgeVersion.class', 'ruby/pack120x/ForgeVersion$Selected.class',
             'ruby/pack120x/ForgeMixinGate.class', 'rustcore/ordered/OrderedFlag.class'] as Set
+    static final List<String> AT_1206 = ['public net.minecraft.world.level.chunk.PalettedContainer data',
+            'public net.minecraft.world.level.chunk.status.ChunkStatus$GenerationTask', 'public net.minecraft.server.level.ServerChunkCache level']
     static final Set<String> COMMON = ['pack.mcmeta', 'assets/ruby/icon.png', 'META-INF/ruby/LICENSE', 'META-INF/ruby/LICENSE.GPL'] as Set
 
     static void need(boolean pass, String message) {
@@ -309,10 +311,11 @@ class RubyPack {
 
     static void forgeConfigs(Map jar, Map input, String tag, RubyNames names, List<String> manifest) {
         String refmap = 'rustcore.' + tag + '.refmap.json'
-        put(jar, refmap, jsonBytes(refmapNames(json((byte[]) input[REFMAP]), names)))
+        // Forge 50 (1.20.6) runs on Mojang names: its copy needs no reference map.
+        put(jar, refmap, input[REFMAP] == null ? encode('{"mappings": {}, "data": {}}\n') : jsonBytes(refmapNames(json((byte[]) input[REFMAP]), names)))
         FORGE_CONFIGS.each { key ->
             Map cfg = json((byte[]) input[key])
-            need(cfg.refmap == REFMAP && cfg.mixins instanceof List && !cfg.client && !cfg.server &&
+            need(cfg.refmap == (input[REFMAP] == null ? null : REFMAP) && cfg.mixins instanceof List && !cfg.client && !cfg.server &&
                     !cfg.parent && !cfg.injectors?.injectionPoints && !cfg.injectors?.dynamicSelectors &&
                     !cfg.refmapWrapper, 'Unreviewed Forge config shape: ' + key)
             cfg['package'] = names.text((String) cfg['package'])
@@ -450,11 +453,13 @@ class RubyPack {
                 need(expectedFiles.contains(key) || (key.startsWith('rustcore/') && key.endsWith('.class')),
                      'Unreviewed input resource: ' + key)
             }
-            need(Arrays.equals(first[NATIVE], input[NATIVE]), 'NativeLib class changed in ' + version)
+            // Compiled for Java 21 in 1.20.6, from the same source (inputs() compares it); the jar carries the Java 17 class.
+            need(version == '1.20.6' ? input[NATIVE] != null : Arrays.equals(first[NATIVE], input[NATIVE]), 'NativeLib class changed in ' + version)
             need(Arrays.equals(dll, peWithoutBuildIds(input[DLL])), 'Windows native code/data differs in ' + version)
             need(input[SO] == null || Arrays.equals(first[SO], input[SO]), 'Linux native image differs in ' + version)
-            need(atLines(input[AT]) == transformer, 'Access transformer set changed; audit every target before taking a new union')
-            COMMON.each { key -> need(Arrays.equals(first[key], input[key]), 'Input resource differs: ' + key + ' in ' + version) }
+            // A line whose class or member a version does not have does nothing there, so the jar carries the lines of all versions.
+            need((atLines(input[AT]) - transformer).every { it in AT_1206 }, 'Access transformer set changed; audit every target before taking a new union')
+            (COMMON - 'pack.mcmeta').each { key -> need(Arrays.equals(first[key], input[key]), 'Input resource differs: ' + key + ' in ' + version) }
 
             Set<String> forgeClasses = input.keySet().findAll { it.startsWith('rustcore/') &&
                     !it.startsWith(BUILTIN_FABRIC) && it.endsWith('.class') }.collect { it.substring(0, it.length() - 6) }.toSet()
@@ -468,7 +473,7 @@ class RubyPack {
             classes(input, fr, true).each { key, value -> put(jar, key, value) }
             forgeConfigs(jar, input, ft, fr, manifest)
             Map<String, byte[]> nested = classes(input, fn, false)
-            fabricConfig(nested, input, fn, fa, version == '1.20.4' ? ['1.20.3', '1.20.4'] : [version])
+            fabricConfig(nested, input, fn, fa, version == '1.20.4' ? ['1.20.3', '1.20.4'] : version == '1.20.1' ? ['1.20', '1.20.1'] : version == '1.20.6' ? ['1.20.5', '1.20.6'] : [version])
             String path = 'META-INF/jars/ruby-' + fa + '.jar'
             put(jar, path, zip(nested))
             children.add([file: path])
@@ -484,11 +489,11 @@ class RubyPack {
         ['loaderVersion="[47,)"', 'versionRange="[47,48)"', 'versionRange="[1.20.1,1.20.2)"'].each {
             need(toml.count(it) == 1, 'Unexpected Forge TOML: ' + it)
         }
-        toml = toml.replace('loaderVersion="[47,)"', 'loaderVersion="[47,50)"')
-                   .replace('versionRange="[47,48)"', 'versionRange="[47,50)"')
-                   .replace('versionRange="[1.20.1,1.20.2)"', 'versionRange="[1.20.1,1.20.3),[1.20.4,1.20.5)"')
+        toml = toml.replace('loaderVersion="[47,)"', 'loaderVersion="[46,51)"')
+                   .replace('versionRange="[47,48)"', 'versionRange="[46,51)"')
+                   .replace('versionRange="[1.20.1,1.20.2)"', 'versionRange="[1.20,1.20.5),[1.20.6]"')
         put(jar, META, encode(toml))
-        put(jar, AT, first[AT])
+        put(jar, AT, encode(decode(first[AT]).trim() + '\n' + AT_1206.join('\n') + '\n'))
         Map outer = json(first[FAB])
         ['entrypoints', 'mixins', 'accessWidener'].each { outer.remove(it) }
         outer.jars = children
@@ -507,7 +512,7 @@ class RubyPack {
 
         Manifest manifest = new Manifest(new ByteArrayInputStream(jar[MAN]))
         List<String> configs = manifest.mainAttributes.getValue('MixinConfigs').split(',').toList()
-        need(configs.size() == 9 && configs.toSet().size() == 9, 'Expected 9 separate Forge configs')
+        need(configs.size() == 12 && configs.toSet().size() == 12, 'Expected 12 separate Forge configs')
         configs.each { config ->
             Map cfg = json(jar[config])
             need(config == cfg['package'] + '.json' && cfg.plugin == GATE && cfg.mixins == [] &&
@@ -525,7 +530,7 @@ class RubyPack {
         }
         Map outer = json(jar[FAB])
         need(outer.id == 'ruby' && outer.depends.minecraft == ALL_MC && !outer.entrypoints && !outer.mixins &&
-                outer.depends.ruby_impl == '*' && outer.jars.size() == 3, 'Invalid Fabric root')
+                outer.depends.ruby_impl == '*' && outer.jars.size() == 4, 'Invalid Fabric root')
         Map coverage = [:]
         outer.jars.each { child ->
             Map<String, byte[]> nested = unzip(jar[child.file])
@@ -617,7 +622,7 @@ tasks.register('pack120x') {
     description = 'Pack and check the three supplied Ruby Forge/Fabric JARs.'
     dependsOn tasks.named('compileJava')
     inputs.dir(new File(rootCopy, 'base'))
-    [1201, 1202, 1204].each { id ->
+    [1201, 1202, 1204, 1206].each { id ->
         inputs.dir(new File(rootCopy, 'v' + id + '/native'))
         inputs.file(new File(rootCopy, 'v' + id + '/core/src/main/java/rustcore/NativeLib.java'))
     }
