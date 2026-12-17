@@ -1,24 +1,23 @@
-# Ruby for Minecraft 1.20.x
+# Ruby for Minecraft 1.21.x
 
-This branch puts the jars of the branches [`1.20.1`](https://github.com/stfox0001/ruby/tree/1.20.1), [`1.20.2`](https://github.com/stfox0001/ruby/tree/1.20.2) and [`1.20.4`](https://github.com/stfox0001/ruby/tree/1.20.4) together into one jar. The server loads only the part for its own version.
+This branch puts the jars of the 1.21 branches together into one jar. The server loads only the part for its own version.
 
 | Minecraft | Loaders |
 |---|---|
-| 1.20.1 | Forge, Fabric |
-| 1.20.2 | Forge, Fabric |
-| 1.20.3 | Fabric |
-| 1.20.4 | Forge, Fabric |
+| 1.21 to 1.21.11 | NeoForge, Fabric |
+
+Java 21.
 
 ## Building
 
 You need JDK 21 and [Rust](https://rustup.rs).
 
-1. Check out the three branches into the folders `v1201`, `v1202` and `v1204` of this one.
-2. Run `./gradlew oneJar` in each of them. To add the Linux library, pass `-PlinuxLib=<librustcore.so>` in `v1201`.
-3. Copy the three jars from their `build/libs` folders into a folder named `base`.
-4. Run `./v1201/gradlew -p pack120x pack120x`.
+1. Check out the branches [`1.21.1`](https://github.com/stfox0001/ruby/tree/1.21.1), [`1.21.4`](https://github.com/stfox0001/ruby/tree/1.21.4), [`1.21.5`](https://github.com/stfox0001/ruby/tree/1.21.5), [`1.21.8`](https://github.com/stfox0001/ruby/tree/1.21.8), [`1.21.10`](https://github.com/stfox0001/ruby/tree/1.21.10), [`1.21.11`](https://github.com/stfox0001/ruby/tree/1.21.11) into the folders `v1211`, `v1214`, `v1215`, `v1218`, `v12110` and `v12111` of this one.
+2. Run `./gradlew build` in each of them. To add the Linux library, pass `-PlinuxLib=<librustcore.so>`.
+3. Copy the jars from their `build/libs` folders into a folder named `base21`.
+4. Run `./v1211/gradlew -p pack121x pack121x`.
 
-The jar is written to `pack120x/build/libs`.
+The jar is written to `pack121x/build/libs`.
 
 ## License
 

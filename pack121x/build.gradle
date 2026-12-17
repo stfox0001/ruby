@@ -1,0 +1,1005 @@
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+import org.objectweb.asm.AnnotationVisitor
+import org.objectweb.asm.ClassReader
+import org.objectweb.asm.ClassVisitor
+import org.objectweb.asm.ClassWriter
+import org.objectweb.asm.FieldVisitor
+import org.objectweb.asm.MethodVisitor
+import org.objectweb.asm.Opcodes
+import org.objectweb.asm.commons.ClassRemapper
+import org.objectweb.asm.commons.Remapper
+
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
+import java.util.jar.Manifest
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
+
+buildscript {
+    repositories { mavenCentral() }
+    dependencies { classpath 'org.ow2.asm:asm-commons:9.7.1' }
+}
+plugins { id 'java' }
+repositories {
+    mavenCentral()
+    maven { url = 'https://repo.spongepowered.org/repository/maven-public/' }
+    maven { url = 'https://maven.neoforged.net/releases/' }
+}
+dependencies {
+    compileOnly 'org.ow2.asm:asm-tree:9.7.1'
+    compileOnly('org.spongepowered:mixin:0.8.5') { transitive = false }
+    compileOnly('net.neoforged.fancymodloader:loader:4.0.42') { transitive = false }
+    compileOnly('net.neoforged:mergetool:2.0.0:api') { transitive = false }
+}
+tasks.withType(JavaCompile).configureEach {
+    options.release = 21
+    options.encoding = 'UTF-8'
+    options.compilerArgs.add('-proc:none')
+}
+
+// Each key X names both base21/ruby-1.0.0-mcX.jar and the matching v{digits} source tree.
+// Keep numeric order. All declarations, config lists and dispatch data come from this table.
+class RubyCopies {
+    static final Map<String, Map> TABLE = [
+        '1.21.1' : [mc: ['1.21', '1.21.1'],              neo: '[21.0,21.2)'],
+        '1.21.4' : [mc: ['1.21.2', '1.21.3', '1.21.4'], neo: '[21.2,21.5)'],
+        '1.21.5' : [mc: ['1.21.5'],                     neo: '[21.5,21.6)'],
+        '1.21.8' : [mc: ['1.21.6', '1.21.7', '1.21.8'], neo: '[21.6,21.9)'],
+        '1.21.10': [mc: ['1.21.9', '1.21.10'],          neo: '[21.9,21.11)'],
+        '1.21.11': [mc: ['1.21.11'],                    neo: '[21.11,21.12)']
+    ]
+
+    static String game(int n) { n == 0 ? '1.21' : '1.21.' + n }
+    static int patch(String v) {
+        if (v == '1.21') return 0
+        if (!(v ==~ /1\.21\.[1-9][0-9]*/)) throw new IllegalArgumentException('Invalid MC version ' + v)
+        return Integer.parseInt(v.substring(5))
+    }
+
+    static File input(File root, String key) { new File(root, 'base21/ruby-1.0.0-mc' + key + '.jar') }
+    static List<String> games(Collection<String> copies) { copies.collectMany { TABLE[it].mc } }
+
+    static String span(int lo, int hi, boolean neo) {
+        return neo ? '[21.' + lo + ',21.' + hi + ')' : '[' + game(lo) + ',' + game(hi) + ')'
+    }
+
+    // Maven unions preserve holes when a jar in the middle is missing or omitted.
+    static String range(Collection<String> copies, boolean neo) {
+        List<String> segments = []
+        int lo = -1, hi = -1
+        for (String v : games(copies)) {
+            int n = patch(v)
+            if (n < hi) throw new IllegalArgumentException('Duplicate or unordered version: ' + v)
+            if (n != hi) {
+                if (lo >= 0) segments.add(span(lo, hi, neo))
+                lo = n
+            }
+            hi = n + 1
+        }
+        if (lo < 0) throw new IllegalArgumentException('No selected Minecraft versions')
+        segments.add(span(lo, hi, neo))
+        return segments.join(',')
+    }
+
+    static List<String> select(File root, String requested, def log) {
+        int next = 0
+        TABLE.each { k, row ->
+            int end = patch(k) + 1
+            if (end <= next || row.mc != (next..<end).collect { game(it) } || row.neo != span(next, end, true))
+                throw new IllegalArgumentException('Overlapping, incomplete or inconsistent coverage at ' + k)
+            next = end
+        }
+        List<String> wanted = requested == null ? null : requested.split(',', -1).collect { it.trim() }
+        if (wanted != null && (wanted.toSet().size() != wanted.size() || !TABLE.keySet().containsAll(wanted)))
+            throw new IllegalArgumentException('Invalid or repeated -Pversions; choose input keys from ' + TABLE.keySet())
+        Set<String> known = TABLE.keySet().collect { input(root, it).name }.toSet()
+        new File(root, 'base21').listFiles()?.each { file ->
+            if (file.isFile() && file.name.endsWith('.jar') && !known.contains(file.name))
+                log.warn('Unlisted JAR, NOT packed: ' + file.name)
+        }
+        List<String> picked = []
+        List<String> missing = []
+        TABLE.each { key, row ->
+            File jar = input(root, key)
+            String scope = jar.name + ' => Minecraft ' + row.mc + ', NeoForge ' + row.neo
+            if (wanted != null && !wanted.contains(key)) log.lifecycle('Omitted by -Pversions: ' + scope)
+            else if (!jar.isFile()) {
+                log.warn('Missing, NOT packed: ' + scope)
+                missing.add(key)
+            } else {
+                picked.add(key)
+                log.lifecycle('Selected: ' + scope)
+            }
+        }
+        if (wanted != null && !missing.isEmpty()) throw new IllegalArgumentException('Requested input JARs missing: ' + missing)
+        if (picked.isEmpty()) throw new IllegalArgumentException('No selected Ruby input JARs in base21')
+        log.lifecycle('Minecraft ' + range(picked, false) + ', NeoForge ' + range(picked, true))
+        return picked
+    }
+}
+
+class RubyNames extends Remapper {
+    String from
+    String to
+    Set<String> packageRoots
+    String className
+
+    RubyNames(String from, String to, Collection<String> classes) {
+        this.from = from
+        this.to = to
+        this.packageRoots = classes.collect {
+            String tail = it.substring(from.length())
+            int slash = tail.indexOf('/')
+            slash < 0 ? tail : tail.substring(0, slash)
+        } as Set
+        this.packageRoots.add('loader')
+    }
+
+    @Override String map(String name) {
+        if (name == 'rustcore/NativeLib') return name
+        if (name.startsWith(from)) {
+            String tail = name.substring(from.length())
+            if (!(tail ==~ /(?:forge|fabric|neoforge)[0-9]+\/.*/)) return to + tail
+        }
+        return name
+    }
+
+    String text(String value) {
+        // Broad property and stack-family prefixes are not class names.
+        if (value == 'rustcore.') {
+            if (className != 'rustcore/RubyProperties' && className != 'rustcore/detect/ReportStore' &&
+                className != (from + 'RubyProperties') && className != (from + 'detect/ReportStore')) {
+                return to.replace('/', '.')
+            }
+            return value
+        }
+        String changed = symbols(value, from, to, '/')
+        changed = symbols(changed, from.replace('/', '.'), to.replace('/', '.'), '.')
+        // The baseline Fabric pack only relocated selected string owners.
+        if (from != 'rustcore/') {
+            changed = symbols(changed, 'rustcore/', to, '/')
+            changed = symbols(changed, 'rustcore.', to.replace('/', '.'), '.')
+        }
+        return changed
+    }
+
+    private String symbols(String value, String source, String destination, String sep) {
+        String boundary = sep == '.' ? '(?<![\\w$.])' : '(?:(?<![\\w$/])|(?<=L))'
+        def match = java.util.regex.Pattern.compile(boundary + java.util.regex.Pattern.quote(source) +
+                '([A-Za-z_$][\\w$]*)').matcher(value)
+        StringBuffer out = new StringBuffer()
+        while (match.find()) {
+            String first = match.group(1)
+            boolean known = packageRoots.contains(first) && first != 'NativeLib'
+            String repl = known ? destination + first : match.group()
+            match.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(repl))
+        }
+        match.appendTail(out)
+        return out.toString()
+    }
+
+    @Override Object mapValue(Object value) {
+        return value instanceof String ? text((String) value) : super.mapValue(value)
+    }
+}
+
+class RubyPack {
+    static final String MOD = 'Lnet/neoforged/fml/common/Mod;'
+    static final String SUBSCRIBER = 'Lnet/neoforged/fml/common/EventBusSubscriber;'
+    static final String NATIVE = 'rustcore/NativeLib.class'
+    static final String DLL = 'rustcore/rustcore.dll'
+    static final String SO = 'rustcore/linux-x86_64/librustcore.so'
+    static final String AT = 'META-INF/accesstransformer.cfg'
+    static final String META = 'META-INF/neoforge.mods.toml'
+    static final String MAN = 'META-INF/MANIFEST.MF'
+    static final String FAB = 'fabric.mod.json'
+    static final String AW = 'rustcore.accesswidener'
+    static final String REFMAP = 'rustcore.refmap.json'
+    static final String ENTRY = 'ruby/pack121x/NeoEntry.class'
+    static final String GATE = 'ruby.pack121x.NeoMixinGate'
+    static final String ROUTES = 'META-INF/ruby/versions.tsv'
+    static final String ORIGINAL = 'rustcore/loader/forge/RustCoreForge'
+    static final List<String> NEO_CONFIGS = ['rustcore.mixins.json', 'rustcore.cells.mixins.json', 'rustcore.ordered.mixins.json']
+    static final List<String> FABRIC_CONFIGS = ['rustcore.fabric.mixins.json', 'rustcore.cells.fabric.mixins.json', 'rustcore.ordered.fabric.mixins.json']
+    static final Set<String> BRIDGE = [ENTRY, 'ruby/pack121x/NeoVersion.class',
+            'ruby/pack121x/NeoMixinGate.class', 'rustcore/ordered/OrderedFlag.class'] as Set
+    static final Set<String> COMMON = ['pack.mcmeta', 'assets/ruby/icon.png', 'META-INF/ruby/LICENSE', 'META-INF/ruby/LICENSE.GPL'] as Set
+
+    static void need(boolean pass, String message) {
+        if (!pass) throw new IllegalStateException(message)
+    }
+
+    static String decode(byte[] value) { new String(value, 'UTF-8') }
+    static byte[] encode(String value) { value.getBytes('UTF-8') }
+    static Map json(byte[] value) { (Map) new JsonSlurper().parseText(decode(value)) }
+    static byte[] jsonBytes(Object value) { encode(JsonOutput.prettyPrint(JsonOutput.toJson(value)) + '\n') }
+    static String code(String v) { v.replace('.', '') }
+    static String sha(byte[] value) { HexFormat.of().formatHex(MessageDigest.getInstance('SHA-256').digest(value)) }
+
+    static void safeName(String name) {
+        need(!name.isEmpty() && !name.startsWith('/') && !name.contains('\\') && !name.contains(':') && !name.contains('//') && name.indexOf(0) < 0 &&
+                !name.tokenize('/').any { it == '.' || it == '..' }, 'Unsafe jar entry: ' + name)
+    }
+
+    static Map<String, byte[]> load(File file) {
+        Map<String, byte[]> result = [:]
+        Set<String> names = [] as Set
+        new ZipFile(file).withCloseable { zip ->
+            zip.entries().each { e ->
+                safeName(e.name)
+                need(names.add(e.name), 'Duplicate jar entry: ' + e.name)
+                if (!e.directory) {
+                    zip.getInputStream(e).withCloseable { input -> result[e.name] = input.readAllBytes() }
+                }
+            }
+        }
+        return result
+    }
+
+    static Map<String, byte[]> unzip(byte[] jar) {
+        Map<String, byte[]> result = [:]
+        new ZipInputStream(new ByteArrayInputStream(jar)).withCloseable { zip ->
+            for (ZipEntry e = zip.nextEntry; e != null; e = zip.nextEntry) {
+                safeName(e.name)
+                need(!e.directory && !result.containsKey(e.name), 'Duplicate or unexpected directory: ' + e.name)
+                result[e.name] = zip.readAllBytes()
+            }
+        }
+        return result
+    }
+
+    static void put(Map jar, String name, byte[] value) {
+        safeName(name)
+        need(value != null && !jar.containsKey(name), 'Null or duplicate jar entry: ' + name)
+        jar[name] = value
+    }
+
+    static byte[] zip(Map<String, byte[]> entries) {
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream()
+        new ZipOutputStream(buffer).withCloseable { out ->
+            out.setLevel(9)
+            List<String> names = new ArrayList<>(entries.keySet())
+            names.sort()
+            if (names.remove(MAN)) names.add(0, MAN)
+            for (String name : names) {
+                ZipEntry e = new ZipEntry(name)
+                e.setTimeLocal(java.time.LocalDateTime.of(2026, 1, 1, 0, 0))
+                out.putNextEntry(e)
+                out.write(entries[name])
+                out.closeEntry()
+            }
+        }
+        return buffer.toByteArray()
+    }
+
+    static byte[] relocate(byte[] input, RubyNames names, boolean forge) {
+        ClassReader read = new ClassReader(input)
+        names.className = read.className
+        int[] annotations = [0, 0, 0] as int[]
+        ClassWriter write = new ClassWriter(0)
+        ClassVisitor remap = new ClassRemapper(write, names)
+        read.accept(new ClassVisitor(Opcodes.ASM9, remap) {
+            @Override AnnotationVisitor visitAnnotation(String desc, boolean visible) {
+                need(desc != SUBSCRIBER && desc != 'Lnet/neoforged/fml/common/Mod$EventBusSubscriber;', 'Auto-discovered event subscriber: ' + read.className)
+                if (desc != MOD) return super.visitAnnotation(desc, visible)
+                need(forge && read.className == ORIGINAL && visible, 'Unexpected NeoForge entry: ' + read.className)
+                annotations[0]++
+                return new AnnotationVisitor(Opcodes.ASM9) {
+                    @Override void visit(String key, Object value) {
+                        need(key == 'value' && value == 'ruby', 'Unexpected NeoForge mod ID: ' + value)
+                        annotations[1]++
+                    }
+                }
+            }
+            @Override MethodVisitor visitMethod(int access, String name, String desc, String sig, String[] exceptions) {
+                if (name == '<init>' && desc == '()V' && (access & Opcodes.ACC_PUBLIC) != 0) annotations[2]++
+                return super.visitMethod(access, name, desc, sig, exceptions)
+            }
+        }, 0)
+        if (forge && read.className == ORIGINAL) {
+            need(annotations[0] == 1 && annotations[1] == 1 && annotations[2] == 1 &&
+                    (read.access & Opcodes.ACC_PUBLIC) != 0, 'Expected public NeoForge @Mod and no-arg constructor')
+        }
+        return write.toByteArray()
+    }
+
+    static AnnotationVisitor visitValues() {
+        return new AnnotationVisitor(Opcodes.ASM9) {
+            @Override AnnotationVisitor visitAnnotation(String key, String desc) { RubyPack.visitValues() }
+            @Override AnnotationVisitor visitArray(String key) { RubyPack.visitValues() }
+        }
+    }
+
+    static void auditClass(String entry, byte[] bytes, String own, Set<String> allowed) {
+        ClassReader read = new ClassReader(bytes)
+        need(read.className + '.class' == entry, 'Class name mismatch: ' + entry)
+        int[] mods = [0, 0] as int[]
+        Remapper audit = new Remapper() {
+            @Override String map(String name) {
+                need(own != null || !name.startsWith('net/minecraft/'), 'Launcher/shared class refers to Minecraft: ' + entry)
+                if (!name.startsWith('rustcore/')) return name
+                boolean shared = name == 'rustcore/NativeLib' || (entry == NATIVE && name == 'rustcore/ordered/OrderedFlag')
+                need(shared || (own != null && name.startsWith(own) && allowed.contains(name + '.class')) ||
+                        (entry == 'rustcore/ordered/OrderedFlag.class' && name == 'rustcore/ordered/OrderedFlag'),
+                        'Missing or cross-copy class: ' + entry + ' -> ' + name)
+                return name
+            }
+            @Override Object mapValue(Object value) {
+                if (own != null && value instanceof String) {
+                    def matches = (value =~ /rustcore[\/.]((?:forge|neoforge|fabric)\d+)[\/.]/)
+                    matches.each { m ->
+                        String ref = 'rustcore/' + m[1] + '/'
+                        need(own == ref, 'Cross-copy string: ' + entry + ' -> ' + value)
+                    }
+                    def reflective = (value =~ /^(rustcore[.\/].*(?:Plugin|Mixin|Platform|RustCoreForge|RustCoreFabric))$/)
+                    if (reflective.matches()) {
+                        need(value.replace('.', '/').startsWith(own), 'Unrelocated class string: ' + entry + ' -> ' + value)
+                    }
+                }
+                return super.mapValue(value)
+            }
+        }
+        read.accept(new ClassRemapper(new ClassVisitor(Opcodes.ASM9) {
+            @Override AnnotationVisitor visitAnnotation(String desc, boolean visible) {
+                need(desc != SUBSCRIBER && desc != 'Lnet/neoforged/fml/common/Mod$EventBusSubscriber;', 'Unscoped NeoForge subscriber: ' + entry)
+                if (desc != MOD) return RubyPack.visitValues()
+                need(visible, 'Invisible @Mod in ' + entry)
+                mods[0]++
+                return new AnnotationVisitor(Opcodes.ASM9) {
+                    @Override void visit(String key, Object value) { need(key == 'value' && value == 'ruby', 'Wrong @Mod ID'); mods[1]++ }
+                }
+            }
+            @Override FieldVisitor visitField(int access, String name, String desc, String signature, Object value) {
+                new FieldVisitor(Opcodes.ASM9) {
+                    @Override AnnotationVisitor visitAnnotation(String d, boolean visible) { RubyPack.visitValues() }
+                }
+            }
+            @Override MethodVisitor visitMethod(int access, String name, String desc, String signature, String[] exceptions) {
+                new MethodVisitor(Opcodes.ASM9) {
+                    @Override AnnotationVisitor visitAnnotation(String d, boolean visible) { RubyPack.visitValues() }
+                    @Override AnnotationVisitor visitParameterAnnotation(int parameter, String d, boolean visible) { RubyPack.visitValues() }
+                    @Override AnnotationVisitor visitAnnotationDefault() { RubyPack.visitValues() }
+                }
+            }
+        }, audit), 0)
+        need(mods[0] == mods[1] && mods[0] == (entry == ENTRY ? 1 : 0), 'Wrong @Mod count: ' + entry)
+    }
+
+    static Object refmapNames(Object data, RubyNames names) {
+        if (data instanceof Map) {
+            Map out = [:]
+            data.each { key, value ->
+                String relocated = names.text(key.toString())
+                need(!out.containsKey(relocated), 'Duplicate refmap key: ' + relocated)
+                out[relocated] = refmapNames(value, names)
+            }
+            return out
+        }
+        if (data instanceof List) return data.collect { refmapNames(it, names) }
+        return data instanceof String ? names.text((String) data) : data
+    }
+
+    static void mixinClass(Map jar, String pkg, String relativeName) {
+        need(relativeName ==~ /[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*/, 'Invalid mixin name: ' + relativeName)
+        String entry = (pkg + '.' + relativeName).replace('.', '/') + '.class'
+        need(jar.containsKey(entry), 'Missing configured mixin: ' + entry)
+        boolean[] annotated = [false] as boolean[]
+        new ClassReader((byte[]) jar[entry]).accept(new ClassVisitor(Opcodes.ASM9) {
+            @Override AnnotationVisitor visitAnnotation(String desc, boolean visible) {
+                if (desc == 'Lorg/spongepowered/asm/mixin/Mixin;') annotated[0] = true
+                return null
+            }
+        }, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG)
+        need(annotated[0], 'Entry is not a @Mixin: ' + entry)
+    }
+
+    static String builtInFabric(Map input) {
+        List main = json((byte[]) input[FAB]).entrypoints?.main
+        need(main != null && main.size() == 1 && main[0] instanceof String &&
+                main[0] ==~ /rustcore\.fabric\d+\.loader\.fabric\.RustCoreFabric/, 'Unexpected Fabric base')
+        return main[0].substring(0, main[0].indexOf('.loader.')).replace('.', '/') + '/'
+    }
+
+    static void neoConfigs(Map jar, Map input, String tag, RubyNames names, List<String> configs) {
+        String refmap = 'rustcore.' + tag + '.refmap.json'
+        put(jar, refmap, input[REFMAP] == null ? encode('{"mappings": {}, "data": {}}\n') :
+                jsonBytes(refmapNames(json((byte[]) input[REFMAP]), names)))
+        NEO_CONFIGS.each { key ->
+            Map cfg = json((byte[]) input[key])
+            need(cfg.refmap == (input[REFMAP] == null ? null : REFMAP) && cfg.mixins instanceof List && !cfg.client && !cfg.server &&
+                    !cfg.parent && !cfg.injectors?.injectionPoints && !cfg.injectors?.dynamicSelectors &&
+                    !cfg.refmapWrapper, 'Unreviewed NeoForge config shape: ' + key)
+            String pkg = names.text((String) cfg['package'])
+            String plugin = names.text((String) cfg.plugin)
+            String suffix = key == 'rustcore.mixins.json' ? '' : '.' + key.tokenize('.')[1]
+            need(pkg == 'rustcore.' + tag + '.mixin' + suffix, 'Unexpected NeoForge mixin package: ' + pkg)
+            need(plugin.startsWith(pkg + '.') && jar.containsKey(plugin.replace('.', '/') + '.class'),
+                    'Missing original plugin: ' + plugin)
+            List<String> mixins = cfg.mixins
+            need(!mixins.isEmpty() && mixins.toSet().size() == mixins.size(), 'Empty or repeated mixin list')
+            mixins.each { mixinClass(jar, pkg, it) }
+            put(jar, 'META-INF/ruby/gates/' + pkg + '.plugin', encode(plugin + '\n'))
+            cfg['package'] = pkg
+            cfg.refmap = refmap
+            // Ordinary lists retain per-target filtering, including multi-target and @Pseudo mixins.
+            cfg.plugin = GATE
+            String file = pkg + '.json'
+            put(jar, file, jsonBytes(cfg))
+            configs.add(file)
+        }
+    }
+
+    static Map<String, byte[]> classes(Map input, RubyNames names, boolean forge, String fabricPrefix) {
+        Map<String, byte[]> out = [:]
+        input.each { entry, bytes ->
+            if (entry.endsWith('.class') && entry != NATIVE && entry.startsWith(names.from) &&
+                    (!forge || !entry.startsWith(fabricPrefix))) {
+                need(new ClassReader((byte[]) bytes).className + '.class' == entry, 'Bad input class path: ' + entry)
+                put(out, names.map(entry.substring(0, entry.length() - 6)) + '.class',
+                        relocate((byte[]) bytes, names, forge))
+            }
+        }
+        need(!out.isEmpty(), 'Empty version copy: ' + names.to)
+        return out
+    }
+
+    static void fabricConfig(Map nested, Map input, RubyNames names, String tag, List<String> range) {
+        Map meta = json((byte[]) input[FAB])
+        need(!meta.jars && meta.id == 'ruby' && meta.mixins == FABRIC_CONFIGS && meta.accessWidener == AW,
+                'Unexpected Fabric input metadata')
+        meta.id = 'ruby_impl'
+        meta.name = 'Ruby (' + tag + ')'
+        meta.version = meta.version + '+mc' + range.last()
+        meta.depends.minecraft = range.size() == 1 ? range[0] : range
+        meta.remove('icon')
+        meta.custom = (meta.custom ?: [:]) + [modmenu: [parent: 'ruby', badges: ['library']]]
+        meta.entrypoints.each { key, list ->
+            meta.entrypoints[key] = list.collect {
+                need(it instanceof String, 'Unreviewed Fabric entrypoint: ' + it)
+                String relocated = names.text(it)
+                need(nested.containsKey(relocated.replace('.', '/') + '.class'), 'Missing Fabric entrypoint: ' + relocated)
+                return relocated
+            }
+        }
+        meta.accessWidener = 'ruby.' + tag + '.accesswidener'
+        put(nested, (String) meta.accessWidener, (byte[]) input[AW])
+        meta.mixins = FABRIC_CONFIGS.collect { key ->
+            Map cfg = json((byte[]) input[key])
+            need(!cfg.refmap && !cfg.parent && !cfg.injectors?.injectionPoints && !cfg.injectors?.dynamicSelectors,
+                    'Unreviewed Fabric config shape: ' + key)
+            need(cfg.mixins instanceof List && !cfg.mixins.isEmpty() && cfg.mixins.toSet().size() == cfg.mixins.size(),
+                    'Empty or repeated Fabric mixin list: ' + key)
+            cfg['package'] = names.text((String) cfg['package'])
+            cfg.plugin = names.text((String) cfg.plugin)
+            need(cfg['package'].startsWith(names.to.replace('/', '.') + 'mixin') &&
+                    cfg.plugin.startsWith(cfg['package'] + '.') && nested.containsKey(cfg.plugin.replace('.', '/') + '.class'), 'Missing Fabric plugin: ' + cfg.plugin)
+            ['mixins', 'client', 'server'].each { slot -> (cfg[slot] ?: []).each { mixinClass(nested, (String) cfg['package'], it) } }
+            String file = tag + '.' + key
+            put(nested, file, jsonBytes(cfg))
+            return file
+        }
+        put(nested, FAB, jsonBytes(meta))
+    }
+
+    static Set<String> atLines(byte[] data) {
+        decode(data).readLines().collect { it.split('#', 2)[0].trim().replaceAll(/\s+/, ' ') }
+                .findAll { !it.isEmpty() }.toSet()
+    }
+
+    static void paths(Map files) {
+        files.each { name, value ->
+            if (!name.endsWith('.jar')) {
+                String data = new String((byte[]) value, 'ISO-8859-1')
+                def local = (data =~ /(?i)(?<![a-z0-9\/.])[a-z]:[\\\/](?![\\\/])[^ \t\r\n\x00]{2,}|(?<![\w\/])\/(?:Users|home|tmp|private\/tmp|workspace|workspaces)\/[A-Za-z0-9_.-]+\//)
+                need(!local.find(), 'Unreviewed local path in ' + name)
+            }
+        }
+    }
+
+    // Compare on a private copy only. Everything except COFF/debug timestamps and the
+    // RSDS GUID (not age or path) stays byte-for-byte significant.
+    static byte[] peWithoutBuildIds(byte[] data) {
+        byte[] normalized = Arrays.copyOf(data, data.length)
+        def pe = java.nio.ByteBuffer.wrap(normalized).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        need(data.length >= 512 && pe.getShort(0) == 0x5A4D, 'Expected PE DLL')
+        int start = pe.getInt(60)
+        need(start >= 64 && start <= data.length - 264 && pe.getInt(start) == 0x00004550 &&
+                Short.toUnsignedInt(pe.getShort(start + 4)) == 0x8664 &&
+                (pe.getShort(start + 22) & 0x2000) != 0, 'Expected AMD64 DLL')
+        int sections = Short.toUnsignedInt(pe.getShort(start + 6))
+        int optional = start + 24
+        int table = optional + 240
+        int headerSize = pe.getInt(optional + 60)
+        need(Short.toUnsignedInt(pe.getShort(start + 20)) == 240 && pe.getShort(optional) == 0x20B &&
+                pe.getInt(optional + 108) == 16 && sections > 0 && sections < 96 &&
+                headerSize >= table + sections * 40 && headerSize <= data.length, 'Invalid PE32+ headers')
+        int stamp = pe.getInt(start + 8)
+        int directory = optional + 112
+        int rva = pe.getInt(directory + 6 * 8)
+        int size = pe.getInt(directory + 6 * 8 + 4)
+        need(rva > 0 && size == 3 * 28, 'Unreviewed PE debug table')
+
+        int va = -1, raw = -1, span = -1
+        long prevRaw = headerSize, prevVirtual = headerSize
+        for (int i = 0; i < sections; i++) {
+            int section = table + i * 40
+            int virtualSize = pe.getInt(section + 8)
+            int base = pe.getInt(section + 12)
+            int rawSize = pe.getInt(section + 16)
+            int offset = pe.getInt(section + 20)
+            need(virtualSize > 0 && rawSize > 0 && offset >= prevRaw && base >= prevVirtual &&
+                    (long) offset + rawSize <= data.length, 'Overlapping or invalid PE sections')
+            prevRaw = (long) offset + rawSize
+            prevVirtual = (long) base + Math.max(rawSize, virtualSize)
+            if (new String(data, section, 6, 'US-ASCII') == '.rdata' && pe.getShort(section + 6) == 0) {
+                need(va == -1 && pe.getInt(section + 36) == 0x40000040, 'Expected read-only PE .rdata')
+                va = base
+                raw = offset
+                span = Math.min(virtualSize, rawSize)
+            }
+        }
+        need(va > 0 && rva >= va && (long) rva - va + size <= span, 'Debug table outside .rdata')
+        int address = raw + (rva - va)
+        List<List<Long>> ranges = [[(long) rva, (long) rva + size]]
+        Set<Integer> types = [] as Set
+        for (int pos = address; pos < address + size; pos += 28) {
+            int type = pe.getInt(pos + 12)
+            int length = pe.getInt(pos + 16)
+            int record = pe.getInt(pos + 20)
+            int offset = pe.getInt(pos + 24)
+            need(pe.getInt(pos) == 0 && pe.getInt(pos + 4) == stamp &&
+                    (type in [2, 12, 13]) && types.add(type), 'Unknown debug record or inconsistent PE timestamp')
+            need(length > 0 && record >= va && (long) record - va + length <= span &&
+                    offset == raw + (record - va), 'Invalid debug record mapping')
+            ranges.add([(long) record, (long) record + length])
+            pe.putInt(pos + 4, 0)
+            if (type == 2) {
+                need(length >= 26 && pe.getInt(offset) == 0x53445352 && data[offset + length - 1] == 0,
+                        'Expected CodeView RSDS record')
+                Arrays.fill(normalized, offset + 4, offset + 20, (byte) 0)
+            }
+        }
+        // Directory 4 uses file offsets rather than RVAs. Never accept a signed input here.
+        for (int i = 0; i < 16; i++) {
+            if (i == 6) continue
+            int base = pe.getInt(directory + i * 8)
+            int length = pe.getInt(directory + i * 8 + 4)
+            if (base == 0 && length == 0) continue
+            need(i != 4 && base >= headerSize && length > 0, 'Unexpected PE data directory')
+            for (List<Long> part : ranges) {
+                need((long) base + length <= part[0] || base >= part[1], 'PE debug record overlaps a data directory')
+            }
+        }
+        long end = 0
+        for (List<Long> part : ranges.sort { it[0] }) {
+            need(part[0] >= end, 'Overlapping PE debug records')
+            end = part[1]
+        }
+        pe.putInt(start + 8, 0)
+        return normalized
+    }
+
+    static String toml(Map mod, List<String> configs, String neo, String mc) {
+        List<String> lines = [
+                'modLoader="javafml"', 'loaderVersion="[4,)"',
+                'license=' + JsonOutput.toJson(mod.license), 'issueTrackerURL=' + JsonOutput.toJson(mod.contact.issues),
+                '[[mods]]', 'modId="ruby"', 'version="1.0.0"', 'displayName=' + JsonOutput.toJson(mod.name),
+                'logoFile=' + JsonOutput.toJson(mod.icon), 'description=' + JsonOutput.toJson(mod.description)]
+        configs.each { file -> lines.addAll(['[[mixins]]', 'config="' + file + '"']) }
+        lines.addAll(['[[accessTransformers]]', 'file="' + AT + '"'])
+        [neoforge: neo, minecraft: mc].each { id, range ->
+            lines.addAll(['[[dependencies.ruby]]', 'modId="' + id + '"', 'type="required"',
+                          'versionRange="' + range + '"', 'ordering="NONE"', 'side="BOTH"'])
+        }
+        return lines.join('\n') + '\n'
+    }
+
+    static void inputMetadata(String version, Map input, Map outer) {
+        Map mod = json((byte[]) input[FAB])
+        List games = RubyCopies.TABLE[version].mc
+        need(mod.id == 'ruby' && mod.version == '1.0.0' && mod.name == 'Ruby' &&
+                mod.icon == 'assets/ruby/icon.png' && mod.description && mod.license &&
+                (mod.depends.minecraft instanceof List ? mod.depends.minecraft : [mod.depends.minecraft]) == games,
+                'Unexpected Fabric identity or game list in ' + version)
+        ['name', 'version', 'description', 'license', 'icon', 'environment', 'contact', 'custom'].each { field ->
+            need(mod[field] == outer[field], 'Different mod identity: ' + version + ' ' + field)
+        }
+        String actual = decode((byte[]) input[META]).readLines().collect { it.trim() }.findAll { !it.isEmpty() }.join('\n')
+        List<String> allowed = [RubyCopies.range([version], false)]
+        if (games.size() == 1) allowed.add('[' + games[0] + ']')
+        need(allowed.any { range -> actual == toml(mod, NEO_CONFIGS, RubyCopies.TABLE[version].neo, range).trim() },
+                'Unexpected NeoForge input metadata or coverage: ' + version)
+    }
+
+    // A union may safely widen a target absent on another line; never absorb an unaudited rule.
+    // The two Data constructor descriptors straddle the Configuration move in 1.21.9.
+    static final Set<String> REVIEWED_AT = '''
+public net.minecraft.world.level.chunk.PalettedContainer data
+public net.minecraft.world.level.chunk.PalettedContainer$Data
+public net.minecraft.world.level.levelgen.DensityFunctions$Ap2
+public net.minecraft.world.level.levelgen.DensityFunctions$BeardifierMarker
+public net.minecraft.world.level.levelgen.DensityFunctions$BlendAlpha
+public net.minecraft.world.level.levelgen.DensityFunctions$BlendDensity
+public net.minecraft.world.level.levelgen.DensityFunctions$BlendOffset
+public net.minecraft.world.level.levelgen.DensityFunctions$Clamp
+public net.minecraft.world.level.levelgen.DensityFunctions$Constant
+public net.minecraft.world.level.levelgen.DensityFunctions$EndIslandDensityFunction
+public net.minecraft.world.level.levelgen.DensityFunctions$Mapped
+public net.minecraft.world.level.levelgen.DensityFunctions$Mapped$Type
+public net.minecraft.world.level.levelgen.DensityFunctions$Marker
+public net.minecraft.world.level.levelgen.DensityFunctions$Marker$Type
+public net.minecraft.world.level.levelgen.DensityFunctions$MulOrAdd
+public net.minecraft.world.level.levelgen.DensityFunctions$MulOrAdd$Type
+public net.minecraft.world.level.levelgen.DensityFunctions$Noise
+public net.minecraft.world.level.levelgen.DensityFunctions$RangeChoice
+public net.minecraft.world.level.levelgen.DensityFunctions$Shift
+public net.minecraft.world.level.levelgen.DensityFunctions$ShiftA
+public net.minecraft.world.level.levelgen.DensityFunctions$ShiftB
+public net.minecraft.world.level.levelgen.DensityFunctions$ShiftedNoise
+public net.minecraft.world.level.levelgen.DensityFunctions$TwoArgumentSimpleFunction
+public net.minecraft.world.level.levelgen.DensityFunctions$WeirdScaledSampler
+public net.minecraft.world.level.levelgen.DensityFunctions$YClampedGradient
+public net.minecraft.world.level.levelgen.DensityFunctions$BlendDensity <init>(Lnet/minecraft/world/level/levelgen/DensityFunction;)V
+public net.minecraft.world.level.levelgen.DensityFunctions$Clamp <init>(Lnet/minecraft/world/level/levelgen/DensityFunction;DD)V
+public net.minecraft.world.level.levelgen.DensityFunctions$Marker <init>(Lnet/minecraft/world/level/levelgen/DensityFunctions$Marker$Type;Lnet/minecraft/world/level/levelgen/DensityFunction;)V
+public net.minecraft.world.level.levelgen.DensityFunctions$MulOrAdd <init>(Lnet/minecraft/world/level/levelgen/DensityFunctions$MulOrAdd$Type;Lnet/minecraft/world/level/levelgen/DensityFunction;DDD)V
+public net.minecraft.world.level.levelgen.DensityFunctions$RangeChoice <init>(Lnet/minecraft/world/level/levelgen/DensityFunction;DDLnet/minecraft/world/level/levelgen/DensityFunction;Lnet/minecraft/world/level/levelgen/DensityFunction;)V
+public net.minecraft.world.level.levelgen.DensityFunctions$ShiftedNoise <init>(Lnet/minecraft/world/level/levelgen/DensityFunction;Lnet/minecraft/world/level/levelgen/DensityFunction;Lnet/minecraft/world/level/levelgen/DensityFunction;DDLnet/minecraft/world/level/levelgen/DensityFunction$NoiseHolder;)V
+public net.minecraft.world.level.levelgen.DensityFunctions$WeirdScaledSampler <init>(Lnet/minecraft/world/level/levelgen/DensityFunction;Lnet/minecraft/world/level/levelgen/DensityFunction$NoiseHolder;Lnet/minecraft/world/level/levelgen/DensityFunctions$WeirdScaledSampler$RarityValueMapper;)V
+public net.minecraft.server.level.ServerChunkCache level
+public net.minecraft.world.level.chunk.PalettedContainer$Data <init>(Lnet/minecraft/world/level/chunk/PalettedContainer$Configuration;Lnet/minecraft/util/BitStorage;Lnet/minecraft/world/level/chunk/Palette;)V
+public net.minecraft.world.level.levelgen.DensityFunctions$Ap2 <init>(Lnet/minecraft/world/level/levelgen/DensityFunctions$TwoArgumentSimpleFunction$Type;Lnet/minecraft/world/level/levelgen/DensityFunction;Lnet/minecraft/world/level/levelgen/DensityFunction;DD)V
+public net.minecraft.world.level.levelgen.DensityFunctions$Constant <init>(D)V
+public net.minecraft.world.level.levelgen.DensityFunctions$Mapped <init>(Lnet/minecraft/world/level/levelgen/DensityFunctions$Mapped$Type;Lnet/minecraft/world/level/levelgen/DensityFunction;DD)V
+public net.minecraft.world.level.levelgen.DensityFunctions$Noise <init>(Lnet/minecraft/world/level/levelgen/DensityFunction$NoiseHolder;DD)V
+public net.minecraft.world.level.levelgen.DensityFunctions$Shift <init>(Lnet/minecraft/world/level/levelgen/DensityFunction$NoiseHolder;)V
+public net.minecraft.world.level.levelgen.DensityFunctions$ShiftA <init>(Lnet/minecraft/world/level/levelgen/DensityFunction$NoiseHolder;)V
+public net.minecraft.world.level.levelgen.DensityFunctions$ShiftB <init>(Lnet/minecraft/world/level/levelgen/DensityFunction$NoiseHolder;)V
+public net.minecraft.world.level.levelgen.DensityFunctions$YClampedGradient <init>(IIDD)V
+public net.minecraft.world.level.chunk.PalettedContainer$Data <init>(Lnet/minecraft/world/level/chunk/Configuration;Lnet/minecraft/util/BitStorage;Lnet/minecraft/world/level/chunk/Palette;)V
+public net.minecraft.world.level.levelgen.DensityFunctions$FindTopSurface
+public net.minecraft.world.level.levelgen.DensityFunctions$FindTopSurface <init>(Lnet/minecraft/world/level/levelgen/DensityFunction;Lnet/minecraft/world/level/levelgen/DensityFunction;II)V
+'''.trim().readLines().toSet()
+
+    static void addTransformers(Set<String> union, byte[] data) {
+        Set<String> lines = atLines(data)
+        need(!lines.isEmpty() && REVIEWED_AT.containsAll(lines), 'Empty or unreviewed access transformer set: ' + (lines - REVIEWED_AT))
+        union.addAll(lines)
+    }
+
+    static Map<String, String> routes(Collection<String> versions) {
+        Map<String, String> rows = [:]
+        for (String key : versions) {
+            RubyCopies.TABLE[key].mc.each { game ->
+                need(!rows.containsKey(game), 'Overlapping NeoForge copies: ' + game)
+                rows[game] = 'neoforge' + code(key)
+            }
+        }
+        return rows
+    }
+
+    static byte[] packMetadata(Map inputs) {
+        // Resource/data format numbers are distinct from mod dependency versions.
+        // Keep legacy and 1.21.9+ keys in agreement when combining the input packs.
+        List<Integer> limits = []
+        inputs.values().each { input ->
+            Map p = json((byte[]) input['pack.mcmeta']).pack
+            need(p.description == 'Ruby', 'Unexpected pack description')
+            List range = p.supported_formats ?: [p.min_format ?: p.pack_format, p.max_format ?: p.pack_format]
+            need(range.size() == 2 && range.every { it instanceof Integer } && range[0] <= range[1],
+                    'Unreviewed pack format range: ' + range)
+            limits.addAll(range)
+        }
+        int lo = limits.min(), hi = limits.max()
+        Map pack = [description: 'Ruby', min_format: lo, max_format: hi]
+        if (lo <= 81) {
+            pack.pack_format = lo
+            pack.supported_formats = [lo, hi]
+        }
+        return jsonBytes([pack: pack])
+    }
+
+    static Map<String, byte[]> assemble(Map<String, Map<String, byte[]>> inputs, Map<String, byte[]> bridge) {
+        Set<String> versions = inputs.keySet()
+        Map<String, byte[]> first = inputs.values().iterator().next()
+        Map<String, byte[]> jar = [:]
+        List<String> configs = []
+        List<Map> children = []
+        Set<String> expectedFiles = ([MAN, META, AT, FAB, AW, NATIVE, DLL, SO] +
+                COMMON + NEO_CONFIGS + FABRIC_CONFIGS) as Set
+        Set<String> transformer = new LinkedHashSet<>()
+        byte[] dll = peWithoutBuildIds(first[DLL])
+        Map outer = json(first[FAB])
+        (COMMON - 'pack.mcmeta').each { put(jar, it, first[it]) }
+        put(jar, 'pack.mcmeta', packMetadata(inputs))
+        [NATIVE, DLL, SO].each { put(jar, it, first[it]) }
+        need(bridge.keySet() == BRIDGE, 'Unexpected bootstrap classes/resources: ' + bridge.keySet())
+        bridge.each { key, value -> put(jar, key, value) }
+        put(jar, ROUTES, encode(routes(versions).collect { mc, tag ->
+            mc + '\t21.' + RubyCopies.patch(mc) + '\t' + tag + '\n'
+        }.join('')))
+
+        inputs.each { version, input ->
+            String id = code(version)
+            need(input.keySet().containsAll(expectedFiles), 'Missing input files for ' + version + ': ' + (expectedFiles - input.keySet()))
+            inputMetadata(version, input, outer)
+            String fabricPrefix = builtInFabric(input)
+            input.keySet().each { key ->
+                need(expectedFiles.contains(key) || key == REFMAP || (key.startsWith('rustcore/') && key.endsWith('.class')),
+                        'Unreviewed input resource: ' + key)
+                if (key ==~ /rustcore\/(?:forge|neoforge|fabric)\d+\/.*/)
+                    need(key.startsWith(fabricPrefix), 'Foreign version copy already present: ' + key)
+            }
+            need(Arrays.equals(first[NATIVE], input[NATIVE]), 'NativeLib class changed in ' + version)
+            need(Arrays.equals(dll, peWithoutBuildIds(input[DLL])), 'Windows native code/data differs in ' + version)
+            need(Arrays.equals(first[SO], input[SO]), 'Linux native image differs in ' + version)
+            addTransformers(transformer, (byte[]) input[AT])
+            (COMMON - 'pack.mcmeta').each { key ->
+                need(Arrays.equals(first[key], input[key]), 'Input resource differs: ' + key + ' in ' + version)
+            }
+
+            Set<String> neoClasses = input.keySet().findAll { it.startsWith('rustcore/') &&
+                    !it.startsWith(fabricPrefix) && it.endsWith('.class') }.collect { it.substring(0, it.length() - 6) }.toSet()
+            Set<String> fabricClasses = input.keySet().findAll { it.startsWith(fabricPrefix) &&
+                    it.endsWith('.class') }.collect { it.substring(0, it.length() - 6) }.toSet()
+            need(neoClasses.contains(ORIGINAL), 'Missing original NeoForge entry: ' + version)
+            String nt = 'neoforge' + id
+            String ft = 'fabric' + id
+            RubyNames neoNames = new RubyNames('rustcore/', 'rustcore/' + nt + '/', neoClasses)
+            RubyNames fabricNames = new RubyNames(fabricPrefix, 'rustcore/' + ft + '/', fabricClasses)
+            classes(input, neoNames, true, fabricPrefix).each { key, value -> put(jar, key, value) }
+            neoConfigs(jar, input, nt, neoNames, configs)
+            Map<String, byte[]> nested = classes(input, fabricNames, false, fabricPrefix)
+            fabricConfig(nested, input, fabricNames, ft, RubyCopies.TABLE[version].mc)
+            String path = 'META-INF/jars/ruby-' + ft + '.jar'
+            put(jar, path, zip(nested))
+            children.add([file: path])
+        }
+
+        // NeoForge reads TOML; do not register the same configs again via MixinConfigs.
+        put(jar, MAN, encode('Manifest-Version: 1.0\r\n\r\n'))
+        put(jar, META, encode(toml(outer, configs, RubyCopies.range(versions, true), RubyCopies.range(versions, false))))
+        put(jar, AT, encode(transformer.join('\n') + '\n'))
+        ['entrypoints', 'mixins', 'accessWidener'].each { outer.remove(it) }
+        outer.jars = children
+        outer.depends.minecraft = RubyCopies.games(versions)
+        outer.depends.ruby_impl = '*'
+        put(jar, FAB, jsonBytes(outer))
+        return jar
+    }
+
+    static void verify(File output, Map<String, Map<String, byte[]>> inputs, Map<String, byte[]> bridge) {
+        Map<String, byte[]> jar = load(output)
+        Map<String, byte[]> expected = assemble(inputs, bridge)
+        need(jar.keySet() == expected.keySet(), 'Unexpected JAR layout')
+        jar.each { name, bytes -> need(Arrays.equals(bytes, expected[name]), 'Entry differs from checked inputs: ' + name) }
+        paths(jar)
+        Set<String> versions = inputs.keySet()
+        List<String> games = RubyCopies.games(versions)
+        Map<String, String> selected = [:]
+        decode(jar[ROUTES]).readLines().each { row ->
+            String[] fields = row.split('\t', -1)
+            need(fields.length == 3 && !selected.containsKey(fields[0]) &&
+                    fields[1] == '21.' + RubyCopies.patch(fields[0]) && fields[2] ==~ /neoforge\d+/,
+                    'Bad or overlapping NeoForge route: ' + row)
+            String prefix = 'rustcore/' + fields[2] + '/'
+            need(jar.containsKey(prefix + 'loader/forge/RustCoreForge.class'), 'No NeoForge implementation for ' + row)
+            selected[fields[0]] = fields[2]
+        }
+        need(selected == routes(versions) && selected.keySet() == games.toSet(), 'Incomplete NeoForge coverage')
+        Set<String> union = [] as Set
+        inputs.values().each { union.addAll(atLines((byte[]) it[AT])) }
+        need(atLines(jar[AT]) == union && decode(jar[AT]).readLines().size() == union.size(), 'Wrong AT union')
+
+        Manifest manifest = new Manifest(new ByteArrayInputStream(jar[MAN]))
+        need(manifest.mainAttributes.getValue('MixinConfigs') == null, 'Double mixin registration')
+        String tomlText = decode(jar[META])
+        List<String> configs = tomlText.readLines().findAll { it.startsWith('config="') }.collect { it.substring(8, it.length() - 1) }
+        Map outer = json(jar[FAB])
+        need(tomlText == toml(outer, configs, RubyCopies.range(versions, true), RubyCopies.range(versions, false)),
+                'Unexpected NeoForge metadata')
+        Set<String> expectedConfigs = selected.values().toSet().collectMany { tag ->
+            ['', '.cells', '.ordered'].collect { suffix -> 'rustcore.' + tag + '.mixin' + suffix + '.json' }
+        }.toSet()
+        need(configs.size() == expectedConfigs.size() && configs.toSet() == expectedConfigs, 'Missing or duplicate NeoForge configs')
+        configs.each { config ->
+            Map cfg = json(jar[config])
+            String pkg = cfg['package']
+            need(config == pkg + '.json' && cfg.plugin == GATE && cfg.mixins instanceof List && !cfg.mixins.isEmpty() &&
+                    !cfg.client && !cfg.server && cfg.refmap == 'rustcore.' + pkg.tokenize('.')[1] + '.refmap.json' &&
+                    jar.containsKey(cfg.refmap), 'Ungated NeoForge config: ' + config)
+            String plugin = decode(jar['META-INF/ruby/gates/' + pkg + '.plugin']).trim()
+            need(plugin.startsWith(pkg + '.') && jar.containsKey(plugin.replace('.', '/') + '.class'), 'Missing delegate: ' + config)
+            cfg.mixins.each { mixinClass(jar, pkg, it) }
+        }
+        jar.each { entry, bytes ->
+            if (entry.endsWith('.class')) {
+                def prefix = (entry =~ /^(rustcore\/neoforge\d+\/)/)
+                String own = prefix.find() ? prefix.group(1) : null
+                need(own != null || BRIDGE.contains(entry) || entry == NATIVE, 'Unscoped class: ' + entry)
+                auditClass(entry, bytes, own, jar.keySet())
+            }
+        }
+        need(outer.id == 'ruby' && outer.depends.minecraft == games && !outer.entrypoints && !outer.mixins &&
+                !outer.accessWidener && outer.depends.ruby_impl == '*' && outer.jars.size() == versions.size(), 'Invalid Fabric root')
+        Map coverage = [:]
+        outer.jars.each { child ->
+            Map<String, byte[]> nested = unzip(jar[child.file])
+            paths(nested)
+            Map impl = json(nested[FAB])
+            need(impl.id == 'ruby_impl' && !impl.jars && nested.containsKey(impl.accessWidener), 'Invalid Fabric child: ' + child.file)
+            String tag = child.file.tokenize('/').last().replace('ruby-', '').replace('.jar', '')
+            String own = 'rustcore/' + tag + '/'
+            nested.each { entry, bytes ->
+                if (entry.endsWith('.class')) {
+                    need(entry.startsWith(own), 'Foreign class in ' + child.file + ': ' + entry)
+                    auditClass(entry, bytes, own, nested.keySet())
+                }
+            }
+            impl.mixins.each { key ->
+                Map cfg = json(nested[key])
+                ['mixins', 'client', 'server'].each { slot -> (cfg[slot] ?: []).each { mixinClass(nested, (String) cfg['package'], it) } }
+            }
+            (impl.depends.minecraft instanceof List ? impl.depends.minecraft : [impl.depends.minecraft]).each { mc ->
+                need(!coverage.containsKey(mc), 'Overlapping Fabric candidates on ' + mc)
+                need(selected[mc] == tag.replace('fabric', 'neoforge'), 'Loader coverage differs on ' + mc)
+                coverage[mc] = tag
+            }
+        }
+        need(coverage.keySet() == games.toSet(), 'Incomplete Fabric candidate coverage')
+    }
+
+    static Map<File, String> tree(File dir) {
+        need(dir.isDirectory(), 'Missing native tree: ' + dir.name)
+        Map<File, String> source = [:]
+        dir.eachFileRecurse(groovy.io.FileType.FILES) { file ->
+            String relative = dir.toPath().relativize(file.toPath()).toString().replace('\\', '/')
+            if (!relative.startsWith('target/')) source[new File(relative)] = sha(file.bytes)
+        }
+        return source
+    }
+
+    static Map<String, Map<String, byte[]>> inputs(File root, List<String> versions) {
+        Map result = [:]
+        Map nativeTree = null
+        String nativeJava = null
+        for (String v : versions) {
+            File source = new File(root, 'v' + code(v))
+            Map current = tree(new File(source, 'native'))
+            need(!current.isEmpty(), 'Empty native source tree: ' + v)
+            String javaSource = sha(new File(source, 'core/src/main/java/rustcore/NativeLib.java').bytes)
+            if (nativeTree == null) {
+                nativeTree = current
+                nativeJava = javaSource
+            } else {
+                need(current == nativeTree && javaSource == nativeJava, 'Native source differs in ' + v)
+            }
+            result[v] = load(RubyCopies.input(root, v))
+        }
+        return result
+    }
+
+    static boolean publicMethod(Map entries, String type, String method, String signature, boolean isStatic) {
+        byte[] bytes = entries[type + '.class']
+        if (bytes == null) return false
+        boolean[] seen = [false] as boolean[]
+        new ClassReader(bytes).accept(new ClassVisitor(Opcodes.ASM9) {
+            @Override MethodVisitor visitMethod(int access, String name, String desc, String generic, String[] exceptions) {
+                if (name == method && desc == signature && (access & Opcodes.ACC_PUBLIC) != 0 &&
+                        (((access & Opcodes.ACC_STATIC) != 0) == isStatic)) seen[0] = true
+                return null
+            }
+        }, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES)
+        return seen[0]
+    }
+
+    static String checkLoader(File file) {
+        Map entries = load(file)
+        String loader = 'net/neoforged/fml/loading/FMLLoader'
+        String info = 'net/neoforged/fml/loading/VersionInfo'
+        String descriptor = '()L' + info + ';'
+        boolean oldApi = publicMethod(entries, loader, 'versionInfo', descriptor, true)
+        boolean currentApi = publicMethod(entries, loader, 'getCurrent', '()L' + loader + ';', true) &&
+                publicMethod(entries, loader, 'getVersionInfo', descriptor, false)
+        need(oldApi || currentApi, 'Unknown FMLLoader version API: ' + file.name)
+        ['mcVersion', 'neoForgeVersion'].each { method ->
+            need(publicMethod(entries, info, method, '()Ljava/lang/String;', false), 'Missing VersionInfo.' + method + ' in ' + file.name)
+        }
+        need(entries.containsKey('net/neoforged/fml/common/Mod.class'), 'Missing @Mod: ' + file.name)
+        return oldApi ? 'versionInfo()' : 'getCurrent().getVersionInfo()'
+    }
+}
+
+def output = layout.buildDirectory.file('libs/ruby-1.0.0-mc1.21.x.jar')
+def rootCopy = projectDir.parentFile
+def requestedVersions = providers.gradleProperty('versions')
+def readBridge = {
+    Map<String, byte[]> bridge = [:]
+    sourceSets.main.output.classesDirs.files.each { dir ->
+        dir.eachFileRecurse(groovy.io.FileType.FILES) { file ->
+            String key = dir.toPath().relativize(file.toPath()).toString().replace('\\', '/')
+            RubyPack.put(bridge, key, file.bytes)
+        }
+    }
+    return bridge
+}
+// The bridge is not a standalone mod.
+tasks.named('jar') { enabled = false }
+
+tasks.register('pack121x') {
+    group = 'build'
+    description = 'Pack the selected Ruby NeoForge/Fabric copies and verify the staged JAR.'
+    dependsOn tasks.named('compileJava')
+    List<String> chosen = RubyCopies.select(rootCopy, requestedVersions.orNull, logger)
+    inputs.property('copies', chosen)
+    chosen.each { version ->
+        File src = new File(rootCopy, 'v' + RubyPack.code(version))
+        inputs.file(RubyCopies.input(rootCopy, version))
+        inputs.files(project.fileTree(new File(src, 'native')) { exclude 'target/**' })
+        inputs.file(new File(src, 'core/src/main/java/rustcore/NativeLib.java'))
+    }
+    inputs.files(sourceSets.main.output.classesDirs)
+    outputs.file(output)
+    doLast {
+        Map versions = RubyPack.inputs(rootCopy, chosen)
+        Map bridge = readBridge()
+        File dest = output.get().asFile
+        dest.parentFile.mkdirs()
+        File staging = File.createTempFile('ruby-pack121x-', '.jar', dest.parentFile)
+        try {
+            staging.bytes = RubyPack.zip(RubyPack.assemble(versions, bridge))
+            RubyPack.verify(staging, versions, bridge)
+            Files.move(staging.toPath(), dest.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        } finally {
+            Files.deleteIfExists(staging.toPath())
+        }
+        logger.lifecycle('Shared NativeLib, DLL and Linux SO copied unchanged from ' +
+                RubyCopies.input(rootCopy, chosen[0]).name + '; DLL comparison ignores only PE COFF/debug timestamps and CodeView RSDS GUID.')
+        versions.each { version, files ->
+            [RubyPack.NATIVE, RubyPack.DLL, RubyPack.SO].each { name ->
+                logger.lifecycle(version + ' ' + name + ': ' + RubyPack.sha(files[name]))
+            }
+        }
+        new ZipFile(dest).withCloseable { zip ->
+            chosen.each { v ->
+                String id = RubyPack.code(v)
+                long neoBytes = zip.entries().findAll { it.name.startsWith('rustcore/neoforge' + id + '/') }
+                        .sum(0L) { it.compressedSize } as long
+                long fabricBytes = zip.getEntry('META-INF/jars/ruby-fabric' + id + '.jar').compressedSize
+                logger.lifecycle('Packed ' + v + ': NeoForge classes ' + neoBytes + ', Fabric nested JAR ' + fabricBytes + ' compressed bytes')
+            }
+        }
+        logger.lifecycle('Verified: ' + dest.name + ' (' + dest.length() + ' bytes)')
+    }
+}
+
+tasks.register('verify121x') {
+    group = 'verification'
+    description = 'Recheck an existing output using the same selection, without launching Minecraft.'
+    dependsOn tasks.named('compileJava')
+    mustRunAfter tasks.named('pack121x')
+    doLast {
+        List<String> chosen = RubyCopies.select(rootCopy, requestedVersions.orNull, logger)
+        RubyPack.verify(output.get().asFile, RubyPack.inputs(rootCopy, chosen), readBridge())
+        logger.lifecycle('Verified copies: ' + chosen)
+    }
+}
+
+tasks.register('verifyNeoLoaders') {
+    group = 'verification'
+    description = 'Inspect local FML 4 through 10 loader JARs via ASM only (-Pfml4=... through -Pfml10=...).'
+    doLast {
+        (4..10).each { major ->
+            String key = 'fml' + major
+            RubyPack.need(project.hasProperty(key), 'Pass -P' + key + '=path-to-loader.jar')
+            File file = project.file(project.property(key)).canonicalFile
+            RubyPack.need(file.toPath().startsWith(rootCopy.canonicalFile.toPath()) && file.isFile(),
+                    'Expected an FML loader JAR inside the Ruby workspace')
+            logger.lifecycle('FML ' + major + ': ' + RubyPack.checkLoader(file) + ' in ' + file.name)
+        }
+    }
+}
