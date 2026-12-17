@@ -71,6 +71,8 @@ public final class Plugin implements IMixinConfigPlugin {
             int n = rustcore.free.IceAndSnowRewrite.rewrite(node);
             if (n > 0) org.slf4j.LoggerFactory.getLogger("ruby").info("[free] S2: ServerCore's ice-and-snow counter made per region ({} accesses in {})", n, target);
         }
+        if (mixin.endsWith(".mixin.free.IngredientMixin")) for (var m : node.methods)
+            if (m.desc.equals("()Lit/unimi/dsi/fastutil/ints/IntList;")) m.access |= org.objectweb.asm.Opcodes.ACC_SYNCHRONIZED;
         // A3: the finished classes of the spawn checks, for the pre-filter of FreeLevel.eligible.
         if (mixin.contains(".mixin.free.")) rustcore.free.SpawnAudit.applied(mixin, node);
     }

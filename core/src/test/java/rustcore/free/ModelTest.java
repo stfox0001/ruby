@@ -5,8 +5,8 @@ import java.util.List;
 import java.util.Random;
 
 /**
- * Offline tests of the free regions model (plan part 1b), without a server. Run:
- * java -cp classes/java/main;classes/java/test rustcore.free.ModelTest [ruby] [clock] [fold] [toggle] [order] [lend] [stall] [patience] [frozen] [late] [mail] [gate seconds seeds] [land merges seeds] [pin steps seeds] [leaf]
+ * Offline tests of the free regions model, without a server. Run:
+ * java -cp classes/java/main;classes/java/test rustcore.free.ModelTest [ruby] [clock] [fold] [toggle] [order] [lend] [stall] [patience] [frozen] [late] [mail] [gate seconds seeds] [stage2 ops seeds] [land merges seeds] [pin steps seeds] [leaf]
  * Exit code 0 only if every test passed.
  */
 public final class ModelTest {
@@ -44,11 +44,25 @@ public final class ModelTest {
             GateTest.nested();
             GateTest.scopedStop();
             GateTest.stopWaitReport();
+            GateTest.yields();
+            GateTest.windowStop();
+            GateTest.failingStop();
             int seconds = args.length > 1 ? Integer.parseInt(args[1]) : 20;
             int seeds = args.length > 2 ? Integer.parseInt(args[2]) : 3;
             for (int s = 1; s <= seeds; s++) {
                 for (GateTest.Mix mix : GateTest.Mix.values()) GateTest.run(s, 20, 14, seconds, mix);
             }
+        }
+        if (only.equals("all") || only.equals("stage2")) {
+            // The window STOP, the land changes kept back for stopped regions, and the STOP budget.
+            GateTest.windowStop();
+            GateTest.failingStop();
+            GateTest.fallbackPark();
+            StopBudgetTest.run();
+            StopRuleTest.run();
+            int ops = args.length > 1 ? Integer.parseInt(args[1]) : 5_000;
+            int seeds = args.length > 2 ? Integer.parseInt(args[2]) : 5;
+            for (int s = 1; s <= seeds; s++) LandQueueTest.run(s, ops);
         }
         if (only.equals("all") || only.equals("land")) {
             long merges = args.length > 1 ? Long.parseLong(args[1]) : 100_000;

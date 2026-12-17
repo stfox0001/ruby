@@ -17,13 +17,13 @@ public final class Ctx {
     final List<Gate.Res> held = new ArrayList<>();
     /** True while inside a unit of the own region (the own region is then in {@link #held}). */
     boolean inUnit;
-    /** A STOP that must last until the unit ends (any Gate.stopAll); a STOP taken by Gate.stopForTask alone may be given back earlier (R5S). */
+    /** A STOP that must last until the unit ends (any Gate.stopAll); a STOP taken by Gate.stopForTask alone may be given back earlier. */
     boolean stopPinned;
-    /** Item 23: holds a short lane (Gate.Lane.shortHold); read by this thread at each entity's end without the lock, set under it. */
+    /** Holds a short lane (Gate.Lane.shortHold); read by this thread at each entity's end without the lock, set under it. */
     boolean shortLanes;
-    /** Item 23: when it took its first short lane since it last gave them back. */
+    /** When it took its first short lane since it last gave them back. */
     long shortSince;
-    /** defaults-perf: bumped whenever lanes leave this context other than by {@link Gate#releaseScoped} (unit end, short release). */
+    /** Bumped whenever lanes leave this context other than by {@link Gate#releaseScoped} (unit end, short release). */
     public int releaseGen;
     /** Null while running. */
     Gate.Request waiting;
@@ -33,12 +33,18 @@ public final class Ctx {
     boolean woken;
 
     /**
-     * Item 12 (diagnosis): nanoseconds this thread waited in the gate, per Gate.Kind, and the part of it while the Server thread held a
+     * Nanoseconds this thread waited in the gate, per Gate.Kind, and the part of it while the Server thread held a
      * region (a chunk step or a land change). Written by this thread only; read without a lock for the report.
      */
     public final long[] waitNs = new long[Gate.Kind.values().length], waitServerNs = new long[Gate.Kind.values().length];
-    /** Item 12 (diagnosis): OWN waits by cause: 0 a STOP wanted (ordered park), 1 a Server thread step wants the region, 2 an ENTER wants it, 3 held by another thread, 4 other. */
+    /** OWN waits by cause: 0 a STOP wanted (ordered park), 1 a Server thread step wants the region, 2 an ENTER wants it, 3 held by another thread, 4 other. */
     public final long[] ownWhyNs = new long[5];
+    /**
+     * Nanoseconds this thread waited in the gate, any kind, because of the Server thread's window STOP
+     * (asked or held). The region's running tick time for StopRule leaves only these out: every other wait (a lane, a chunk, another
+     * region) still pushes the tick end back, which is what the window waits for. Written by this thread only.
+     */
+    public long windowHeldNs;
 
     public Ctx(String name, boolean server) {
         this.name = name;

@@ -38,9 +38,9 @@ public final class ModLanes {
     }
 
     /**
-     * -Druby.free.modLaneShort (default true). A region thread holds a mod lane (scan check 5, item 18) as item 23 holds a
+     * -Druby.free.modLaneShort (default true). A region thread holds a mod lane (scan check 5) like a
      * saved data lane: given back at the end of the entity, block entity or scheduled tick that took it once another region waits and the
-     * slice (-Druby.free.savedDataSliceUs) is used up. false: held to the unit's end, as in an earlier version. On the cloud adastra
+     * slice (-Druby.free.savedDataSliceUs) is used up. false: held to the unit's end, as in an earlier version. On an Ad Astra
      * group test the ad_astra lane held for whole units cost 154 s of waits per 33 s and dropped every group to 8 to 11 TPS.
      */
     static final boolean SHORT = !"false".equals(System.getProperty(rustcore.RubyProperties.key("ruby.free.modLaneShort")));
@@ -67,10 +67,10 @@ public final class ModLanes {
     }
 
     private static volatile Map<String, Integer> laneClasses = Map.of();
-    /** defaults-perf: Gate names ("lane " + name) of the installed mod lanes, for the wait report. */
+    /** Gate names ("lane " + name) of the installed mod lanes, for the wait report. */
     static volatile Set<String> NAMES = Set.of();
 
-    /** defaults-perf (work 9, item 18): one start line: each mod lane and how many classes take it. */
+    /** One start line: each mod lane and how many classes take it. */
     public static String describe() {
         Map<String, Integer> c = laneClasses;
         if (c.isEmpty()) return "mod lanes: none (no scan check 5 lane is needed)";
@@ -111,12 +111,12 @@ public final class ModLanes {
     }
 
     /**
-     * defaults-perf (work 9, item 18): -Druby.free.modLaneScoped (default true). A merged mod method that returns nothing or a primitive
+     * -Druby.free.modLaneScoped (default true). A merged mod method that returns nothing or a primitive
      * gives the lanes it took back when it returns (ModRewrite puts {@link #leave} before every return and in a catch-all), instead of
      * holding them to the end of the entity or the unit. The shared state it reached is not handed out of the method (no reference returned),
      * so nothing of it is used after the return. On an Ad Astra group test the gravity and oxygen mixins of every living entity, also
      * the armor stands of the slow region D (2.5 ms each), held the ad_astra lane for the whole entity tick, so every region queued behind
-     * region D. false: as integrate-8 (held to the entity's end).
+     * region D. false: held to the entity's end.
      */
     public static final boolean SCOPED = !"false".equals(System.getProperty(rustcore.RubyProperties.key("ruby.free.modLaneScoped")));
 
@@ -182,7 +182,7 @@ public final class ModLanes {
         RegionThread t = Threads.regionThread();
         if (t == null) {
             Global g = Global.current();
-            if (g != null && Thread.currentThread() == g.thread && !g.windowOpen)
+            if (g != null && Thread.currentThread() == g.thread && !g.globalOpen)
                 for (Gate.Lane lane : lanes) g.gate.serverLane(lane, Threads.laneServe(g, lane)); // wait
             return;
         }

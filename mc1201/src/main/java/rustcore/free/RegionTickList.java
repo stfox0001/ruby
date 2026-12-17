@@ -7,7 +7,7 @@ import net.minecraft.world.level.entity.EntityTickList;
 /** Stands in ServerLevel.entityTickList: each entity is in the list of the region that owns its position (VOID without land). */
 final class RegionTickList extends EntityTickList {
     private final FreeLevel fl;
-    /** Item 16: the inherited active map, every listed entity, for mods that read it (rustcore.free.Listed). */
+    /** The inherited active map, every listed entity, for mods that read it (rustcore.free.Listed). */
     private final Listed listed = new Listed();
 
     RegionTickList(FreeLevel fl) {
@@ -55,9 +55,9 @@ final class RegionTickList extends EntityTickList {
         return ((FreeEntity) e).rustcore$zone() != null;
     }
 
-    /** Only for callers other than the level tick, which the region ticks replace. */
+    /** Only for callers other than the level tick, which the region ticks replace (a region yielded mid-walk: Ents.forEachOutside). */
     @Override
     public void forEach(Consumer<Entity> c) {
-        for (RegionData d : fl.all()) d.ents.forEach(c);
+        for (RegionData d : fl.all()) d.ents.forEachOutside(c);
     }
 }

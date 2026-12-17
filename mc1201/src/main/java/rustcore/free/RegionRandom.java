@@ -16,15 +16,15 @@ final class RegionRandom implements RandomSource, rustcore.ordered.HashedRandom 
      */
     volatile boolean sole;
     private final RandomSource side = RandomSource.createThreadSafe(); // drawn by any thread outside the regions' own sources
-    /** C2ME2: the level's source is C2ME's CheckedThreadLocalRandom, which lets only Level.thread (the Server thread) draw. */
+    /** The level's source is C2ME's CheckedThreadLocalRandom, which lets only Level.thread (the Server thread) draw. */
     private final boolean checked;
 
     /**
-     * Item 11: from the first window on, the level's sequence lives here, in a plain vanilla source that continued {@link #before}
+     * From the first window on, the level's sequence lives here, in a plain vanilla source that continued {@link #before}
      * number for number (RandomState.copy); {@link #before} itself is drawn by nobody until {@link #giveBack} writes the state back. So
      * a source that checks the drawing thread (uwrad, C2ME) never sees a region thread, and the level's sequence keeps its vanilla order:
      * the window (Server thread) and, with one region, that region draw it in turn, as the original level tick does. Null before the
-     * first window, after the stop, and for a source of unknown kind (then the routing below without it, as before item 11).
+     * first window, after the stop, and for a source of unknown kind (then the routing below without it).
      */
     private volatile RandomSource own;
     private boolean unknown;
@@ -37,7 +37,7 @@ final class RegionRandom implements RandomSource, rustcore.ordered.HashedRandom 
         this.checked = before.getClass().getName().endsWith(".CheckedThreadLocalRandom");
     }
 
-    /** Item 11, Server thread, in the window (all regions held): the level's sequence moves to {@link #own}. Idempotent. */
+    /** Server thread, in the window (all regions held): the level's sequence moves to {@link #own}. Idempotent. */
     void takeOver() {
         if (own != null || unknown) return;
         RandomSource c = RandomState.copy(before);
@@ -89,7 +89,7 @@ final class RegionRandom implements RandomSource, rustcore.ordered.HashedRandom 
         return bad < 0 && restored;
     }
 
-    /** Item 11, Server thread, regions stopped: the level's own source continues where the regions left the sequence. */
+    /** Server thread, regions stopped: the level's own source continues where the regions left the sequence. */
     void giveBack() {
         // from here on (all region threads have ended) the level's own source is drawn by everybody, as in the original;
         // before, a task run at stop on the Server thread (sole, window closed) drew the side source.
@@ -100,7 +100,7 @@ final class RegionRandom implements RandomSource, rustcore.ordered.HashedRandom 
         own = null;
     }
 
-    /** Item 11: the level's sequence as it stands, read without a draw (the seed of the regions' own numbers, RegionTick). */
+    /** The level's sequence as it stands, read without a draw (the seed of the regions' own numbers, RegionTick). */
     long levelSeed() {
         RandomSource o = own;
         return RandomState.seed(o != null ? o : before);
@@ -125,7 +125,7 @@ final class RegionRandom implements RandomSource, rustcore.ordered.HashedRandom 
             }
             if (!sole) return d.random;
             if (o != null) return o;
-            // C2ME2: the sole region draws the level's own sequence and is its only user during a unit (the window and everybody else
+            // The sole region draws the level's own sequence and is its only user during a unit (the window and everybody else
             // draw elsewhere meanwhile), the same as the original level tick on the Server thread; C2ME's owner check is told so for
             // this source, on this thread, until the unit ends (Threads.borrowsRandom).
             if (checked && Thread.currentThread() instanceof RegionThread t) t.borrowedRandom = before;
@@ -145,13 +145,13 @@ final class RegionRandom implements RandomSource, rustcore.ordered.HashedRandom 
             // netty, the scan's probe) draws elsewhere, so the sequence has one user at a time and stays in the vanilla order.
             Global g = Global.current();
             if (g == null || Thread.currentThread() != g.thread) return side;
-            return !sole || g.windowOpen ? o : side;
+            return !sole || g.globalOpen ? o : side;
         }
         // A region thread of another level (or between ticks) never shares the level's own source with the Server thread; nor does
-        // the probe of start-up check 4, which stands in for a region thread (item 13, Probe).
+        // the probe of start-up check 4, which stands in for a region thread (Probe).
         if (!sole) return Probe.regionLike() ? side : before;
         Global g = Global.current();
-        return g != null && g.windowOpen && Thread.currentThread() == g.thread ? before : side;
+        return g != null && g.globalOpen && Thread.currentThread() == g.thread ? before : side;
     }
 
     /** Lockstep: the region thread works alone in its level (its level has one region, or it holds the STOP in a unit). */

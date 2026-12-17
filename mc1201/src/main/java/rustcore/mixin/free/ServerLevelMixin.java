@@ -35,12 +35,33 @@ import net.minecraft.world.level.GameRules;
 import net.minecraft.world.level.entity.PersistentEntitySectionManager;
 
 /**
- * Mode turn in the level tick (plan section 10, hooks of ServerLevel): the forwarding objects go into the original fields; the level
+ * Mode turn in the level tick: the forwarding objects go into the original fields; the level
  * tick keeps its global parts (border, weather, time, raids, chunk system, dragon) and runs all region ticks where it walked its
  * entities. Lockstep keeps scheduled block and fluid ticks at the original level call sites.
  */
 @Mixin(ServerLevel.class)
 abstract class ServerLevelMixin extends Level implements FreeHolder {
+
+    /**
+     * A level save (a mod's or a command's own ServerLevel.save) inside a window held by the STOP makes
+     * the window a full park first, so no chunk, entity or block entity list of a region is saved half way through its tick
+     * (Global.fullParkNow; MinecraftServer.saveAllChunks has the same hook).
+     */
+    @Inject(method = "save", at = @At("HEAD"))
+    private void rustcore$fullParkForLevelSave(net.minecraft.util.ProgressListener progress, boolean flush, boolean skip, CallbackInfo ci) {
+        Global.fullParkNow("save");
+    }
+
+    @Inject(method = "saveLevelData", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/storage/DimensionDataStorage;save()V"))
+    private void rustcore$levelData(CallbackInfo ci) {
+        rustcore.free.AutosaveSpread.levelData(true);
+    }
+
+    @Inject(method = "saveLevelData", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/storage/DimensionDataStorage;save()V", shift = At.Shift.AFTER))
+    private void rustcore$levelDataDone(CallbackInfo ci) {
+        rustcore.free.AutosaveSpread.levelData(false);
+    }
+
     @Unique
     private FreeLevel rustcore$free;
 
@@ -110,7 +131,7 @@ abstract class ServerLevelMixin extends Level implements FreeHolder {
     }
 
     /**
-     * Part 1e: on a region thread the original would walk all navigating mobs of the level and set a flag the others read; the region
+     * Free mode: on a region thread the original would walk all navigating mobs of the level and set a flag the others read; the region
      * thread only recomputes the paths of its own mobs, without the shared flag.
      */
     @Inject(method = "sendBlockUpdated", at = @At("HEAD"), cancellable = true)
@@ -128,10 +149,10 @@ abstract class ServerLevelMixin extends Level implements FreeHolder {
         ci.cancel();
     }
 
-    /** Part 1e: an entity added on a region thread at a position of another region enters that region first. */
+    /** Free mode: an entity added on a region thread at a position of another region enters that region first. */
     @Inject(method = "addEntity", at = @At("HEAD"), cancellable = true)
     private void rustcore$addEntity(Entity entity, CallbackInfoReturnable<Boolean> cir) {
-        // check4-c2me: after a failed check 4 a region thread's add is done by the Server thread (rustcore.free.Contain)
+        // After a failed check 4, a region thread's add is handled by the Server thread (rustcore.free.Contain).
         if (rustcore.free.Contain.handOff((ServerLevel) (Object) this, entity)) {
             cir.setReturnValue(true);
             return;
@@ -141,6 +162,8 @@ abstract class ServerLevelMixin extends Level implements FreeHolder {
 
     @Inject(method = "tick", at = @At("HEAD"))
     private void rustcore$tickStart(BooleanSupplier haveTime, CallbackInfo ci) {
+        // Window sub-timers (-Druby.report=on only): what ran since the last mark (time sync, Forge's LevelTickEvent START).
+        if (rustcore.free.Global.reportOn()) rustcore.free.Global.windowMark(rustcore.free.Global.MARK_LEVEL_EVENTS);
         if (rustcore$free == null) return;
         rustcore$free.phaseRan = false;
         if (Global.WINDOW) {
@@ -150,8 +173,14 @@ abstract class ServerLevelMixin extends Level implements FreeHolder {
         }
     }
 
+    /** Window sub-timers (-Druby.report=on only): the level's own tick in the window (border, weather, time, sleep, raids, spawners). */
+    @Inject(method = "tick", at = @At("RETURN"), require = 0)
+    private void rustcore$tickDone(BooleanSupplier haveTime, CallbackInfo ci) {
+        if (rustcore.free.Global.reportOn()) rustcore.free.Global.windowMark(rustcore.free.Global.MARK_LEVEL_TICK);
+    }
+
     /**
-     * R15: the entity consumer of the level tick captures this profiler and region threads run it (part 1e); there it does nothing,
+     * The entity consumer of the level tick captures this profiler and region threads run it; there it does nothing,
      * on the Server thread every call goes to the original profiler.
      */
     @org.spongepowered.asm.mixin.injection.ModifyVariable(method = "tick", at = @At("STORE"), ordinal = 0)
@@ -205,7 +234,7 @@ abstract class ServerLevelMixin extends Level implements FreeHolder {
         if (rustcore$free != null && !Global.WINDOW && !rustcore$free.phaseRan) rustcore$free.phase(null, false);
     }
 
-    /** Part 1d: entity management runs in the chunk part, after the region ticks. */
+    /** Window/free mode: entity management runs in the chunk part, after the region ticks. */
     @Redirect(method = "tick", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/entity/PersistentEntitySectionManager;tick()V"))
     private void rustcore$entityManagement(PersistentEntitySectionManager<Entity> manager) {
         if (rustcore$free == null || !Global.WINDOW) manager.tick();

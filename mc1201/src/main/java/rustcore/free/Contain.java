@@ -29,11 +29,11 @@ public final class Contain {
         if (why != null) return;
         why = run + ": " + failure;
         if (Lockstep.on()) {
-            LOG.warn("[ruby] 開服第 4 項探測（{}）失敗，分區的實體新增與取消追蹤改由伺服器執行緒在本維度結束前處理。相關模組為 {}，原因為 {}", run, mod, failure);
+            LOG.warn("[ruby] Startup probe 4 ({}) failed; region entity adds and untracks will be handled on the server thread before this level ends. Mod: {}, reason: {}", run, mod, failure);
             return;
         }
-        LOG.warn("[ruby] 開服第 4 項探測（{}）失敗，不對表的伺服器仍照常啟用分區、不退回單執行緒、不停服；從現在起分區執行緒加入的實體一律交給伺服器執行緒，"
-                + "在下一個視窗加入。相關模組（由堆疊或加入實體的掛勾推定）：{}。失敗原因：{}（-Druby.scan.check4=strict 恢復舊規則：不啟用分區或停服）", run, mod, failure);
+        LOG.warn("[ruby] Startup probe 4 ({}) failed; non-lockstep server keeps regions enabled without falling back or stopping. Region entity adds are now queued for the server thread "
+                + "in the next window. Suspected mod: {}. Reason: {} (-Druby.scan.check4=strict restores the strict rule: disable regions or stop)", run, mod, failure);
     }
 
     public static boolean on() {
@@ -76,7 +76,7 @@ public final class Contain {
         MinecraftServer server = level.getServer();
         handed++;
         // tell, not execute: execute on a region thread runs the task inline (Global.runHere); tell queues it for the window
-        // (ServerTaskMixin: the window queue once part 1e loops, before that the server's own queue, which the start drains first).
+        // (ServerTaskMixin: the window queue once region threads loop, before that the server's own queue, which the start drains first).
         dispatch(server, () -> {
             if (!entity.isRemoved() && level.getEntity(entity.getUUID()) == null) level.addFreshEntity(entity);
         });

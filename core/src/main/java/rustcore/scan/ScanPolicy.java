@@ -11,8 +11,8 @@ public final class ScanPolicy {
     public static final String SERVER = ":server";
 
     public enum Action {
-        PASS("放行"), COPY("自動補救（每區暫存）"), LANE("自動補救（Gate 共用通道）"),
-        WINDOW("局部退回（伺服器執行緒窗口）"), LOCAL("局部退回（同一模組依序執行）");
+        PASS("allow"), COPY("auto-fix (per-region scratch)"), LANE("auto-fix (shared Gate lane)"),
+        WINDOW("partial fallback (server thread window)"), LOCAL("partial fallback (serialized per mod)");
 
         public final String label;
         Action(String label) { this.label = label; }

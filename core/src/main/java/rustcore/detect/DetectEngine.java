@@ -97,7 +97,7 @@ public final class DetectEngine {
      *
      * @param thrown          the thrown exception (may be wrapped in ReportedException)
      * @param regionLabel     privacy-safe region identifier (e.g. "region 5", never a world name or coordinates)
-     * @param lockstep        true if the server is in lockstep (對表) mode; auto-lane is disabled in lockstep
+     * @param lockstep        true if the server is in lockstep mode; auto-lane is disabled in lockstep
      * @param workClass       optional class of the work item being ticked (Block/Entity/Fluid/BlockEntity)
      * @param tickerType      optional registry type string for a TickingBlockEntity (e.g. "create:track_observer")
      * @param alreadyHeldLane true if the current thread already held the dynamic lane for this work item before throwing

@@ -9,7 +9,7 @@ import rustcore.RustCore;
 
 /**
  * Entry points of ordered parallel. Old code calls these only behind {@code if (OrderedFlag.ON)} (or
- * {@code WorldHash.ON} for the lockstep hash), both constants. Frozen interface. Owner: part C.
+ * {@code WorldHash.ON} for the lockstep hash), both constants. Frozen interface.
  *
  * <p>Each loop owner (a free region's RegionData, the cells remainder of a level, or the level when regions are off) has one
  * {@link Owner}: its PayModel, its loop count and, while it is crowded, its look-ahead {@link Window}. The owner's thread sets it
@@ -143,6 +143,18 @@ public final class Ordered {
             if (o.window != null && o.window.start(entities)) o.active = o.window;
         }
         CURRENT.set(o);
+    }
+
+    /**
+     * May the free region whose loop runs on this thread give its unit back between two entities?
+     * Not while the loop has a look-ahead window: its batches were computed ahead from the entities as they were, and what other threads
+     * change while the region is given back is not seen by this thread's window. Without a window (a baseline tick, a small loop) the loop
+     * only counts, so a yield is safe.
+     */
+    public static boolean yieldSafe() {
+        if (!OrderedFlag.ON) return true;
+        Owner o = CURRENT.get();
+        return o == null || o.active == null;
     }
 
     /** Right before {@code e} ticks in the loop of the current thread. */

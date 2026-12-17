@@ -10,7 +10,7 @@ import org.spongepowered.asm.mixin.injection.Redirect;
 import rustcore.free.Global;
 import rustcore.free.ServerTimes;
 
-/** Part 1d (plan section 2, loop of the Server thread): runServer calls Global.tick instead of tickServer. */
+/** Loop of the Server thread: runServer calls Global.tick instead of tickServer. */
 @Mixin(MinecraftServer.class)
 abstract class ServerLoopMixin implements ServerTimes {
     @Shadow
@@ -45,7 +45,7 @@ abstract class ServerLoopMixin implements ServerTimes {
     }
 
     /**
-     * T1: a mod that runs its own server loop and calls tickServer itself (Carpet's modifiedRunLoop cancels the loop of runServer) never
+     * A mod that runs its own server loop and calls tickServer itself (Carpet's modifiedRunLoop cancels the loop of runServer) never
      * reaches the call above; such a tickServer goes through Global.tick here. Inside Global.tick (and without free regions) the original runs.
      */
     @org.spongepowered.asm.mixin.injection.Inject(method = "tickServer", at = @At("HEAD"), cancellable = true)
@@ -64,14 +64,14 @@ abstract class ServerLoopMixin implements ServerTimes {
         }
     }
 
-    /** Part 1e: the pool ends before the original stop saves anything. Normally it has already ended at the loop exit (below). */
+    /** Free mode: the pool ends before the original stop saves anything. Normally it has already ended at the loop exit (below). */
     @org.spongepowered.asm.mixin.injection.Inject(method = "stopServer", at = @At("HEAD"))
     private void rustcore$stopRegions(org.spongepowered.asm.mixin.injection.callback.CallbackInfo ci) {
         Global.stopping((MinecraftServer) (Object) this);
     }
 
     /**
-     * R16: the pool ends as soon as the loop of runServer ends, before anything of the stop runs: here before {@code stopped = true}
+     * The pool ends as soon as the loop of runServer ends, before anything of the stop runs: here before {@code stopped = true}
      * in the finally block, so before stopServer and Fabric's SERVER_STOPPING at its head (Forge's ServerStoppingEvent comes even earlier,
      * see free.forge.StoppingMixin). In the original nothing ticks any more there.
      */
@@ -80,10 +80,70 @@ abstract class ServerLoopMixin implements ServerTimes {
         Global.stopping((MinecraftServer) (Object) this);
     }
 
-    /** R16: on a crash the pool ends before the crash report and onServerCrash, as nothing ticks there in the original. */
+    /** On a crash the pool ends before the crash report and onServerCrash, as nothing ticks there in the original. */
     @org.spongepowered.asm.mixin.injection.Inject(method = "runServer", at = @At(value = "INVOKE", target = "Lnet/minecraft/server/MinecraftServer;constructOrExtractCrashReport(Ljava/lang/Throwable;)Lnet/minecraft/CrashReport;"))
     private void rustcore$stopRegionsOnCrash(org.spongepowered.asm.mixin.injection.callback.CallbackInfo ci) {
         Global.stopping((MinecraftServer) (Object) this);
+    }
+
+    // Window sub-timers (-Druby.report=on only; without it each hook is one constant test): marks inside tickChildren, so the
+    // window time splits into ServerTickEvent pre, functions, levels, connections (packets and ServerPlayer.doTick), the player list and
+    // the rest. require = 0: a loader that moved one of these calls only loses that mark (its time goes to the next part).
+    @org.spongepowered.asm.mixin.injection.Inject(method = "tickChildren", at = @At("HEAD"), require = 0)
+    private void rustcore$markChildren(BooleanSupplier haveTime, org.spongepowered.asm.mixin.injection.callback.CallbackInfo ci) {
+        if (Global.reportOn()) Global.windowMark(Global.MARK_SERVER_PRE);
+    }
+
+    @org.spongepowered.asm.mixin.injection.Inject(method = "tickChildren", at = @At(value = "INVOKE", target = "Lnet/minecraft/server/ServerFunctionManager;tick()V", shift = At.Shift.AFTER), require = 0)
+    private void rustcore$markFunctions(BooleanSupplier haveTime, org.spongepowered.asm.mixin.injection.callback.CallbackInfo ci) {
+        if (Global.reportOn()) Global.windowMark(Global.MARK_FUNCTIONS);
+    }
+
+    @org.spongepowered.asm.mixin.injection.Inject(method = "tickChildren", at = @At(value = "INVOKE", target = "Lnet/minecraft/server/network/ServerConnectionListener;tick()V"), require = 0)
+    private void rustcore$markLevels(BooleanSupplier haveTime, org.spongepowered.asm.mixin.injection.callback.CallbackInfo ci) {
+        if (Global.reportOn()) Global.windowMark(Global.MARK_LEVEL_EVENTS);
+    }
+
+    @org.spongepowered.asm.mixin.injection.Inject(method = "tickChildren", at = @At(value = "INVOKE", target = "Lnet/minecraft/server/network/ServerConnectionListener;tick()V", shift = At.Shift.AFTER), require = 0)
+    private void rustcore$markConnections(BooleanSupplier haveTime, org.spongepowered.asm.mixin.injection.callback.CallbackInfo ci) {
+        if (Global.reportOn()) Global.windowMark(Global.MARK_CONNECTIONS);
+    }
+
+    @org.spongepowered.asm.mixin.injection.Inject(method = "tickChildren", at = @At(value = "INVOKE", target = "Lnet/minecraft/server/players/PlayerList;tick()V", shift = At.Shift.AFTER), require = 0)
+    private void rustcore$markPlayers(BooleanSupplier haveTime, org.spongepowered.asm.mixin.injection.callback.CallbackInfo ci) {
+        if (Global.reportOn()) Global.windowMark(Global.MARK_PLAYERS);
+    }
+
+    @org.spongepowered.asm.mixin.injection.Inject(method = "tickChildren", at = @At("RETURN"), require = 0)
+    private void rustcore$markChildrenEnd(BooleanSupplier haveTime, org.spongepowered.asm.mixin.injection.callback.CallbackInfo ci) {
+        if (Global.reportOn()) Global.windowMark(Global.MARK_CHILDREN_REST);
+    }
+
+    /**
+     * A save (the autosave of tickServer, /save-all, a mod's save) inside a window held by the STOP makes
+     * the window a full park first, so no chunk, entity or block entity list is saved half way through a region's tick (Global.fullParkNow).
+     */
+    @org.spongepowered.asm.mixin.injection.Inject(method = {"saveAllChunks", "saveEverything"}, at = @At("HEAD"))
+    private void rustcore$fullParkForSave(boolean suppressLog, boolean flush, boolean forced, org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable<Boolean> cir) {
+        Global.fullParkNow("save");
+    }
+
+    /**
+     * /reload and a data pack change. Inside a window held by the STOP the window becomes a full park first. Called on the Server
+     * thread (/reload, a data pack change), vanilla 1.20.1 waits for the future inside the call (managedBlock), so the apply runs under
+     * this upgrade and the future is already done at RETURN. Only a reload started from another thread returns a pending future: until
+     * it completes (its apply runs later as a server task, in a window) every window is a full park (Global.reloadStarted). Either way
+     * tags, recipes and registries never change under a region in the middle of its tick, except where the upgrade is refused (inside a
+     * step body: there the reload, apply included, runs under the STOP, as a save step does; counted as refused).
+     */
+    @org.spongepowered.asm.mixin.injection.Inject(method = "reloadResources", at = @At("HEAD"))
+    private void rustcore$fullParkForReload(java.util.Collection<String> ids, org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable<java.util.concurrent.CompletableFuture<Void>> cir) {
+        Global.fullParkNow("reload");
+    }
+
+    @org.spongepowered.asm.mixin.injection.Inject(method = "reloadResources", at = @At("RETURN"))
+    private void rustcore$reloadPending(java.util.Collection<String> ids, org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable<java.util.concurrent.CompletableFuture<Void>> cir) {
+        Global.reloadStarted(cir.getReturnValue());
     }
 
     @Override

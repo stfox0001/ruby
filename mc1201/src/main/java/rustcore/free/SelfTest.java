@@ -12,12 +12,12 @@ import net.minecraft.world.entity.Entity;
  * In-game proofs of WATCHDOG and ISOLATE, only with -Druby.free.selftest=on (off by default; part 1e only). The command arms a trap
  * in the region the caller stands in; that region's next entity phase springs it at its first entity:
  * <ul>
- * <li>{@code /rustcore free stall <ms>}: sleeps that long inside the unit (the region watchdog reports it after stallMs);
- * <li>{@code /rustcore free throw}: throws an IllegalStateException inside the unit (isolated with -Druby.isolate=on);
- * <li>{@code /rustcore free throwstop}: takes the STOP (as a command does), then throws (never isolated: normal crash);
- * <li>{@code /rustcore free throwtask}: a server task (server.execute, run at once under a STOP taken for it alone) throws (never
+ * <li>{@code /ruby free stall <ms>}: sleeps that long inside the unit (the region watchdog reports it after stallMs);
+ * <li>{@code /ruby free throw}: throws an IllegalStateException inside the unit (isolated with -Druby.isolate=on);
+ * <li>{@code /ruby free throwstop}: takes the STOP (as a command does), then throws (never isolated: normal crash);
+ * <li>{@code /ruby free throwtask}: a server task (server.execute, run at once under a STOP taken for it alone) throws (never
  * isolated: normal crash, although that STOP is given back before the unit ends);
- * <li>{@code /rustcore free error}: throws an OutOfMemoryError (not a real one; never isolated: normal crash).
+ * <li>{@code /ruby free error}: throws an OutOfMemoryError (not a real one; never isolated: normal crash).
  * </ul>
  */
 public final class SelfTest {

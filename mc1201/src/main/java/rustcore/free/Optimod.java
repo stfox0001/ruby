@@ -17,7 +17,7 @@ public final class Optimod {
     private Optimod() {}
 
     /**
-     * Item 5, inactive navigations of Canary / Radium / Lithium (mixin.entity.inactive_navigations). Called when a ServerLevel is made,
+     * Inactive navigations of Canary / Radium / Lithium (mixin.entity.inactive_navigations). Called when a ServerLevel is made,
      * after their constructor hook (rustcore.mixin.free.NavigationsMixin has a higher priority):
      * <ul>
      * <li>they replace navigatingMobs with a plain ReferenceOpenHashSet in their constructor hook; if that ran after SafeMaps.install,
@@ -59,7 +59,7 @@ public final class Optimod {
         }
     }
 
-    /** T8: calls WorldBorderListenerOnce.onAreaReplaced(border) of Lithium's listener (rustcore.mixin.free.BorderListenersMixin). */
+    /** Calls WorldBorderListenerOnce.onAreaReplaced(border) of Lithium's listener (rustcore.mixin.free.BorderListenersMixin). */
     public static void borderReplaced(Object listener, Object border) {
         try {
             REPLACED.get(listener.getClass()).invoke(listener, border);
@@ -86,7 +86,7 @@ public final class Optimod {
     };
 
     /**
-     * T7: Lithium's entity movement trackers (util.entity_movement_tracking) are shared through one Object2ReferenceOpenHashMap per entity
+     * Lithium's entity movement trackers (util.entity_movement_tracking) are shared through one Object2ReferenceOpenHashMap per entity
      * section storage, sectionEntityMovementTrackers, which hoppers on every region thread fill at once (deduplicate) and empty (remove).
      * It becomes a map with the same content whose methods take its lock.
      */
@@ -116,10 +116,10 @@ public final class Optimod {
     }
 
     /**
-     * CDR1: Lithium-family alloc.chunk_random (Lithium, Harium, Canary, Radium) keeps one MutableBlockPos per level,
+     * Lithium-family alloc.chunk_random (Lithium, Harium, Canary, Radium) keeps one MutableBlockPos per level,
      * randomPosInChunkCachedPos: tickChunk's random tick positions are written into it and read back. Region threads tick chunks of
      * one level at once, so one thread read another's position, and LevelChunkSection.getBlockState got coordinates outside its
-     * section (ArrayIndexOutOfBoundsException in SimpleBitStorage, cdr pack). The field becomes a ThreadPos with the same coordinates:
+     * section (ArrayIndexOutOfBoundsException in SimpleBitStorage). The field becomes a ThreadPos with the same coordinates:
      * the mod's rule (no new BlockPos per random tick) stays, each thread has its own coordinates.
      */
     private static void randomPos(ServerLevel level) {
@@ -143,7 +143,7 @@ public final class Optimod {
     private static volatile boolean familyLogged;
 
     /**
-     * Item 3 (main's decision B): rustcore no longer switches any Lithium-family mixin off; each one it used to switch off is checked
+     * rustcore no longer switches any Lithium-family mixin off; each one it used to switch off is checked
      * here once and named in the log with how free mode handles it.
      * <ul>
      * <li>alloc.chunk_ticking and Canary's chunk.replace_streams.servercore_compat hook ServerChunkCache.tickChunks, which free mode never
@@ -177,9 +177,9 @@ public final class Optimod {
             }
             Thread server = level.getServer().getRunningThread();
             if (main != null && main != server) {
-                throw new IllegalStateException("ruby 分區偵測到 " + level.dimension().location() + " 的 ServerChunkCache.mainThread 為 " + main.getName()
-                        + "，與伺服器執行緒不同，會跨執行緒共用 Lithium 的 chunk_access 快取。"
-                        + "請用 -Druby.regions=off 啟動，或移除變更 mainThread 的模組。");
+                throw new IllegalStateException("ruby regions detected ServerChunkCache.mainThread of " + level.dimension().location() + " is " + main.getName()
+                        + ", which differs from the server thread and would share Lithium's chunk_access cache across threads. "
+                        + "Start with -Druby.regions=off or remove the mod that changes mainThread.");
             }
         }
         if (familyLogged) return;

@@ -91,7 +91,7 @@ public final class ForgePlatform implements Platform {
 
     @Override
     public boolean savedDataReadOnly(Map<String, net.minecraft.world.level.saveddata.SavedData> cache, String name) {
-        // Forge 會在下一次 get 把 null 改寫成 DummySavedData.DUMMY。完成後再讀就不會改寫。
+        // Forge replaces null with DummySavedData.DUMMY on the next get; once set, reads do not mutate the map.
         return cache.get(name) != null;
     }
 

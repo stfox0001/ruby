@@ -64,12 +64,12 @@ public final class Hooks {
         Map.entry("net.fabricmc.fabric.impl.transfer.item.InventoryStorageImpl", List.of("fabric-transfer-api-v1")),
         Map.entry("net.fabricmc.fabric.impl.transfer.item.ComposterWrapper", List.of("fabric-transfer-api-v1")),
         Map.entry("net.fabricmc.fabric.impl.transfer.fluid.CauldronStorage", List.of("fabric-transfer-api-v1")),
-        // : the optimod hooks of rustcore.mixin.free.optimod. Carpet (fabric-carpet, also under Sinytra Connector), GCA
+        // Optimod hooks of rustcore.mixin.free.optimod. Carpet (fabric-carpet, also under Sinytra Connector), GCA
         // (gugle-carpet-addition), and C2ME, whose Fabric modules each have an id that starts with c2me (the Forge port's too).
         Map.entry("carpet.utils.CarpetProfiler", List.of("carpet")),
         Map.entry("dev.dubhe.gugle.carpet.tools.FakePlayerAutoFish", List.of("gca")),
         Map.entry("com.ishland.c2me.fixes.worldgen.threading_issues.common.CheckedThreadLocalRandom", List.of("c2me*")),
-        // Item 21: Create's global railway network (rustcore.mixin.free.optimod.Create*Mixin).
+        // Create's global railway network (rustcore.mixin.free.optimod.Create*Mixin).
         Map.entry("com.simibubi.create.content.trains.track.TrackPropagator", List.of("create")),
         Map.entry("com.simibubi.create.content.trains.graph.TrackGraph", List.of("create")),
         Map.entry("com.simibubi.create.content.trains.GlobalRailwayManager", List.of("create")),
@@ -85,6 +85,9 @@ public final class Hooks {
         // Thread-safe SavedData backing maps (avoid per-unit SavedData lane serialization across regions).
         Map.entry("com.portingdeadmods.cable_facades.data.helper.LevelFacadeMap", List.of("cable_facades")),
         Map.entry("com.portingdeadmods.cable_facades.data.helper.ChunkFacadeMap", List.of("cable_facades")),
+        Map.entry("blusunrize.immersiveengineering.api.wires.GlobalWireNetwork", List.of("immersiveengineering")),
+        Map.entry("blusunrize.immersiveengineering.api.wires.LocalWireNetwork", List.of("immersiveengineering")),
+        Map.entry("com.natamus.treeharvester_common_forge.events.LeafEvents", List.of("treeharvester")),
         Map.entry("net.puffish.skillsmod.server.data.ServerData", List.of("puffish_skills")),
         Map.entry("earth.terrarium.adastra.common.handlers.PlanetHandler", List.of("ad_astra")));
 
@@ -226,7 +229,7 @@ public final class Hooks {
         Hook hook = new Hook(mixin, target.replace('/', '.'));
         if (!SEEN.containsKey(hook)) return;
         StringBuilder problem = new StringBuilder();
-        // C9: the free and the prototype hooks have handlers of the same name on the same target (rustcore$move, rustcore$read, ...), so
+        // The free and the prototype hooks have handlers of the same name on the same target (rustcore$move, rustcore$read, ...), so
         // a call counts only when the called method was merged from this mixin (Mixin marks each with MixinMerged); one without the mark
         // counts as before.
         Map<String, String> mergedFrom = new java.util.HashMap<>();

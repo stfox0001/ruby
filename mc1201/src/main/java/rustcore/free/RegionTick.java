@@ -28,7 +28,7 @@ import rustcore.mixin.free.ChunkMapAccess;
 import rustcore.mixin.free.FreeServerLevelAccess;
 
 /**
- * One region tick (plan section 10, "One region tick"), in the original order of the level tick:
+ * One region tick, in the original order of the level tick:
  * <ol>
  * <li>clock;
  * <li>block ticks, then fluid ticks, limit 65,536 each, on the region's tick clock;
@@ -38,10 +38,10 @@ import rustcore.mixin.free.FreeServerLevelAccess;
  * <li>entities with the original consumer; one that stands in another region moves there and is skipped here;
  * <li>fresh block entities, then tickers.
  * </ol>
- * Packets (step 8) still run in the original connection tick, in the window, in all modes (part 1e too).
+ * Packets (step 8) still run in the original connection tick, in the window, in all modes.
  *
- * <p>Part 1d (mode window): each numbered phase is one unit of the gate. Units are this coarse because nothing else can enter a region
- * yet; part 1e, with pool threads, needs one unit per entity, scheduled tick, chunk, block entity and block event.
+ * <p>In window mode: each numbered phase is one unit of the gate. Units are this coarse because nothing else can enter a region
+ * yet; free mode, with pool threads, yields between items.
  */
 final class RegionTick {
     /** One ticking chunk of this tick (vanilla ServerChunkCache.ChunkAndHolder plus whether it may tick); kept in RegionData.tickingPool. */
@@ -56,16 +56,25 @@ final class RegionTick {
     /**
      * each scheduled block or fluid tick counts as progress of the region (RegionWatchdog.at), as an entity does, so a
      * long but working batch of scheduled ticks is not taken for a stall.
+     *
+     * <p>No item yield here, unlike the other phases. LevelTicks.tick first collects the due ticks
+     * out of their chunk containers into its run queue, then runs them. While the unit is given back, a Server thread step may run for this
+     * region (an unload: save, then unload, as one step; any yield lets a queued step in, also one for an ENTER or a STOP, and Gate's lends
+     * pass it): the chunk is saved without the collected ticks and unloaded, and those ticks would then run on an unloaded chunk (loading
+     * it again) or be lost. Vanilla never unloads between collect and run. The whole run stays one unit, as before; steps wait for its end.
      */
-    private static <T> java.util.function.BiConsumer<net.minecraft.core.BlockPos, T> watched(RegionData d, java.util.function.BiConsumer<net.minecraft.core.BlockPos, T> runner) {
-        boolean watch = RegionWatchdog.ON, lanes = Threads.ITEM_END;
-        if (!watch && !lanes) return runner;
+    private static <T> java.util.function.BiConsumer<net.minecraft.core.BlockPos, T> watched(RegionData d, int kind, java.util.function.BiConsumer<net.minecraft.core.BlockPos, T> runner) {
+        boolean watch = RegionWatchdog.ON, lanes = Threads.ITEM_END, rep = RegionReport.ON;
+        if (!watch && !lanes && !rep) return runner;
         return (pos, t) -> {
             if (watch) RegionWatchdog.at(d, pos);
+            // Longest single scheduled tick (-Druby.report=on).
+            long t0 = rep ? System.nanoTime() : 0;
             try {
                 runner.accept(pos, t);
             } finally {
-                if (lanes) Threads.itemEnd(); // item 23
+                if (lanes) Threads.itemEnd();
+                if (rep) RegionReport.item(d, kind, System.nanoTime() - t0, t);
             }
         };
     }
@@ -73,13 +82,17 @@ final class RegionTick {
     static void run(FreeLevel fl, RegionData d, Consumer<Entity> entityTick, boolean entities, Units g) {
         long begin = System.nanoTime();
         long cpuBegin = RegionReport.CPU ? RegionReport.cpuNow() : 0;
+        // The pool thread that may give its unit back at item ends (RegionThread.yieldItem) when the region is wanted; null on the
+        // Server thread (mode window and an inline turn cannot wait for themselves), in lockstep (bit for bit: no yield there) and with
+        // -Druby.free.yield=off. Decided once per tick; per item the cost is then one volatile read (Region.wanted).
+        RegionThread yt = RegionThread.YIELD && g instanceof RegionThread rt && !Lockstep.on() && !rt.scheduler.lockstep && !fl.synchronizedTicks() ? rt : null;
         ServerLevel level = fl.level;
         ProfilerFiller p = level.getProfiler();
         Clock.Own own = d.region.clock();
-        // C2: from here on, any entity that becomes visible (spawned by block ticks, block events, the players-first tick...) turns the
+        // From here on, any entity that becomes visible (spawned by block ticks, block events, the players-first tick...) turns the
         // cells presence of this region tick off. The entities counted at the window are older than this.
         if (entities) rustcore.cells.Presence.unit();
-        // K1 (Carpet): while /tick freeze holds the game, the original skips time, scheduled ticks, block events and the chunk ticks
+        // Carpet: while /tick freeze holds the game, the original skips time, scheduled ticks, block events and the chunk ticks
         // (only broadcasts); entities and block entities test the freeze themselves.
         boolean frozen = !fl.runsNormally();
         p.push("blockTicks");
@@ -88,7 +101,7 @@ final class RegionTick {
             RegionTicks.drainMail(d);
             if (!fl.synchronizedTicks()) fl.advanceClock(d, frozen);
             d.handlingTick = true;
-            if (!frozen && fl.blockTicks.runner != null) d.blockTicks.tick(own.tickTime(), 65536, watched(d, (pos, block) -> {
+            if (!frozen && fl.blockTicks.runner != null) d.blockTicks.tick(own.tickTime(), 65536, watched(d, RegionReport.ITEM_BLOCK_TICK, (pos, block) -> {
                 if (ModLanes.needsServer(block)) {
                     var runner = fl.blockTicks.runner;
                     ModLanes.enqueue(() -> {
@@ -108,7 +121,7 @@ final class RegionTick {
         p.popPush("fluidTicks");
         unit(g, d, "fluidTicks", () -> {
             RegionTicks.drainMail(d);
-            if (!frozen && fl.fluidTicks.runner != null) d.fluidTicks.tick(own.tickTime(), 65536, watched(d, (pos, fluid) -> {
+            if (!frozen && fl.fluidTicks.runner != null) d.fluidTicks.tick(own.tickTime(), 65536, watched(d, RegionReport.ITEM_FLUID_TICK, (pos, fluid) -> {
                 if (ModLanes.needsServer(fluid)) {
                     var runner = fl.fluidTicks.runner;
                     ModLanes.enqueue(() -> {
@@ -127,32 +140,38 @@ final class RegionTick {
         });
         if (!fl.synchronizedTicks()) {
             p.popPush("chunks");
-            unit(g, d, "chunks", () -> chunks(fl, d, own, frozen));
+            unit(g, d, "chunks", () -> chunks(fl, d, own, frozen, yt));
             p.popPush("tracker");
             unit(g, d, "tracker", () -> RegionTracker.tick(fl, d));
         }
         p.popPush("blockEvents");
         unit(g, d, "blockEvents", () -> {
-            if (!frozen) blockEvents(fl, d);
+            if (!frozen) blockEvents(fl, d, yt);
         });
         d.handlingTick = false;
         if (entities) {
             p.popPush("entities");
             unit(g, d, "entities", () -> {
-                entities(fl, d, entityTick);
+                entities(fl, d, entityTick, yt);
                 // The lockstep hash (test only, -Druby.ordered.hash): a lone region holds the whole level, like the original loop.
                 // inside the unit, before the region is let go, so no chunk step changes the level between the entity
                 // list and the blocks it reads (test mode only: the region is held while the hash is written).
                 if (rustcore.ordered.WorldHash.ON && fl.random.sole) rustcore.ordered.WorldHash.tick(level);
             });
             p.popPush("blockEntities");
-            if (!frozen || !fl.synchronizedTicks()) unit(g, d, "blockEntities", () -> blockEntities(fl, d));
+            if (!frozen || !fl.synchronizedTicks()) unit(g, d, "blockEntities", () -> blockEntities(fl, d, yt));
         }
         p.pop();
-        d.ticks++;
         long took = System.nanoTime() - begin;
-        d.nanos += took;
-        RegionReport.ticked(d, took, RegionReport.CPU && cpuBegin >= 0 ? RegionReport.cpuNow() - cpuBegin : -1);
+        // After the last unit this thread holds no region, so a window STOP can be granted while it still does this
+        // bookkeeping (the window counts the region as stopped mid-tick). The report readers on the Server thread (RegionReport.window,
+        // FreeCheck.report) read and reset these counters and the tick log under the same lock, so no entry is lost or torn. One
+        // uncontended lock per region tick; nothing of the game is under it.
+        synchronized (d) {
+            d.ticks++;
+            d.nanos += took;
+            RegionReport.ticked(d, took, RegionReport.CPU && cpuBegin >= 0 ? RegionReport.cpuNow() - cpuBegin : -1);
+        }
     }
 
     private static void unit(Units g, RegionData d, String phase, Runnable body) {
@@ -161,7 +180,12 @@ final class RegionTick {
         else g.unit(body);
     }
 
-    private static void chunks(FreeLevel fl, RegionData d, Clock.Own own, boolean frozen) {
+    /** At the end of an item, when the region is wanted (one volatile read when it is not): gives the unit back for a while. */
+    private static boolean yieldPoint(RegionThread yt, RegionData d) {
+        return yt != null && d.region.wanted != 0 && yt.yieldItem(d, Gate.WANT_ANY);
+    }
+
+    private static void chunks(FreeLevel fl, RegionData d, Clock.Own own, boolean frozen, RegionThread yt) {
         ServerLevel level = fl.level;
         ServerChunkCache cache = level.getChunkSource();
         ChunkMapAccess map = (ChunkMapAccess) cache.chunkMap;
@@ -186,7 +210,7 @@ final class RegionTick {
         int spawnChunks = d.nearChunks;
         boolean noTick = NoTickCompat.BROADCAST;
         if (free) {
-            // Part 1e: the chunk lists and which chunks may tick were published by the window; regions never call hasPlayersNearby.
+            // Free mode: the chunk lists and which chunks may tick were published by the window; regions never call hasPlayersNearby.
             it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<long[]> view = fl.chunksView;
             it.unimi.dsi.fastutil.longs.LongOpenHashSet eligible = d.eligible;
             // The window's eligible() walked the same lists in the same order and read the same holders: an entry is used while this walk
@@ -213,7 +237,7 @@ final class RegionTick {
                     if (h == null) continue;
                     LevelChunk c = h.getTickingChunk();
                     if (c == null) {
-                        // C1 (NoTickCompat): with C2ME notickvd the original list also holds FULL no-tick chunks, only to broadcast them.
+                        // NoTickCompat: with C2ME notickvd the original list also holds FULL no-tick chunks, only to broadcast them.
                         if (noTick && (c = NoTickCompat.accessible(h)) != null) add(d, list, c, h, false);
                         continue;
                     }
@@ -244,24 +268,30 @@ final class RegionTick {
             ChunkHolder h = map.rustcore$visible(pos);
             if (h != null) h.getFullChunkFuture().getNow(ChunkHolder.UNLOADED_LEVEL_CHUNK).left().ifPresent(consumer);
         }, new LocalMobCapCalculator(cache.chunkMap));
-        // R1: the level's lastSpawnState is set in the window from all regions (FreeLevel.spawnStateTotal), not by each region here.
+        // The level's lastSpawnState is set in the window from all regions (FreeLevel.spawnStateTotal), not by each region here.
         if (FreeLevel.SPAWN_STATE_TOTAL) d.spawnState = state;
         else ca.rustcore$lastSpawnState(state);
         boolean spawning = level.getGameRules().getBoolean(GameRules.RULE_DOMOBSPAWNING);
         boolean enemies = ca.rustcore$spawnEnemies(), friendlies = ca.rustcore$spawnFriendlies();
-        // K2: whether this unit holds the STOP for Carpet's spawn tracking (taken at the first spawnForChunk that sees tracking on).
+        // Whether this unit holds the STOP for Carpet's spawn tracking (taken at the first spawnForChunk that sees tracking on).
         boolean trackingStop = false;
         // A lone region draws from the level's own sequence (RegionRandom.sole); the original shuffle takes nothing from it.
         if (free && !fl.random.sole) Collections.shuffle(list, new java.util.Random(d.random.nextLong()));
         else Collections.shuffle(list);
+        // Set once this walk gave its unit back (yieldPoint). The list, the spawn state and the shuffle are this thread's own, but
+        // a Server thread step may have run for this region meanwhile: a chunk that is no longer ticking (status down, unloaded) is skipped
+        // from then on, as the original would not have listed it, and an unloaded one is not broadcast.
+        boolean yielded = false;
         for (Ticking t : list) {
             if (!t.eligible) continue;
             LevelChunk c = t.chunk;
+            if (yielded && t.holder.getTickingChunk() != c) continue;
             ChunkPos pos = c.getPos();
             if (RegionWatchdog.ON) RegionWatchdog.at(d, pos);
+            long item0 = RegionReport.ON ? System.nanoTime() : 0;
             c.incrementInhabitedTime(passed);
             if (spawning && (enemies || friendlies) && level.getWorldBorder().isWithinBounds(pos)) {
-                // K2: tested per call (a command of this unit may start tracking). Carpet's spawn tracking writes shared statics in
+                // Tested per call (a command of this unit may start tracking). Carpet's spawn tracking writes shared statics in
                 // spawnForChunk: this region takes the STOP (all other regions of all levels parked, in the Gate's graph, held until this
                 // unit ends) and puts this level's cycle into the statics. Diagnostics only, so the cost of the STOP is accepted.
                 if (Carpet.tracking()) {
@@ -276,8 +306,14 @@ final class RegionTick {
                 }
             }
             if (level.shouldTickBlocksAt(pos.toLong())) level.tickChunk(c, randomTicks);
+            if (RegionReport.ON) RegionReport.item(d, RegionReport.ITEM_CHUNK, System.nanoTime() - item0, pos);
+            // Not while Carpet's spawn tracking holds the STOP (Gate.yieldUnit refuses a unit that holds it).
+            if (yieldPoint(yt, d)) yielded = true;
         }
-        for (Ticking t : list) t.holder.broadcastChanges(t.chunk);
+        for (Ticking t : list) {
+            if (yielded && !((rustcore.mixin.free.LateAccess) t.chunk).rustcore$loaded()) continue;
+            t.holder.broadcastChanges(t.chunk);
+        }
         // Nothing of this tick stays reachable from the kept list and entries (chunks unloaded meanwhile can go).
         for (Ticking t : list) {
             t.chunk = null;
@@ -287,7 +323,7 @@ final class RegionTick {
     }
 
     /**
-     * K1: Carpet's frozen tickChunks (ServerChunkCache_tickMixin.skipChunkTicking): the holders, shuffled, each with a ticking chunk
+     * Carpet's frozen tickChunks (ServerChunkCache_tickMixin.skipChunkTicking): the holders, shuffled, each with a ticking chunk
      * broadcast; nothing else (the inhabited-time stamp was taken before, as the original takes it before its isDebug test).
      */
     private static void frozenChunks(FreeLevel fl, RegionData d, ChunkMapAccess map) {
@@ -337,7 +373,12 @@ final class RegionTick {
         list.add(t);
     }
 
-    private static void blockEvents(FreeLevel fl, RegionData d) {
+    /**
+     * A yield after each event fired here. Whoever has the region meanwhile may add events (to d.events: the loop below takes them
+     * in this tick, as the original takes events added during its loop); a chunk unloaded meanwhile fails shouldTickBlocksAt and its event
+     * waits in eventsAgain, as the original keeps events of chunks that do not tick.
+     */
+    private static void blockEvents(FreeLevel fl, RegionData d, RegionThread yt) {
         if (d.events.isEmpty()) return;
         ServerLevel level = fl.level;
         d.eventsAgain.clear();
@@ -348,7 +389,14 @@ final class RegionTick {
                 if (ModLanes.needsServer(e.block())) ModLanes.enqueue(() -> {
                     if (level.hasChunkAt(e.pos())) fireEvent(fl, e);
                 });
-                else fireEvent(fl, e);
+                else {
+                    if (RegionReport.ON) {
+                        long t0 = System.nanoTime();
+                        fireEvent(fl, e);
+                        RegionReport.item(d, RegionReport.ITEM_BLOCK_EVENT, System.nanoTime() - t0, e);
+                    } else fireEvent(fl, e);
+                    yieldPoint(yt, d);
+                }
             } else {
                 d.eventsAgain.add(e);
             }
@@ -387,11 +435,22 @@ final class RegionTick {
         }
     }
 
-    private static void entities(FreeLevel fl, RegionData d, Consumer<Entity> entityTick) {
+    /**
+     * A yield after each entity (after its move to another region). The walk runs over the list as it was (Ents: changes during a
+     * walk go to a copy), so what whoever has the region meanwhile adds or removes does not disturb it: a removed or moved entity fails the
+     * zone test at its turn, a new one waits for the next tick, as during the original walk. Land never changes during a tick (only in the
+     * window, which waits for the tick's end), so Ents.walking() never meets a land change.
+     */
+    private static void entities(FreeLevel fl, RegionData d, Consumer<Entity> entityTick, RegionThread yt) {
         // Lockstep shares a serial across a level. Independent ticks each have their own.
         int now = Global.THREADS ? d.serial : fl.stamp;
         if (d.cellTally != null && Global.THREADS && !fl.synchronizedTicks() && d.ents.size() >= 2 * rustcore.cells.Cells.MIN) {
-            cells(fl, d, entityTick, now);
+            if (yt != null) yt.waveYield = () -> yieldPoint(yt, d);
+            try {
+                cells(fl, d, entityTick, now);
+            } finally {
+                if (yt != null) yt.waveYield = null;
+            }
             return;
         }
         // Ordered parallel (off by default, a constant): the region's look-ahead window and per-tick flip.
@@ -422,10 +481,12 @@ final class RegionTick {
             if (RegionWatchdog.ON) RegionWatchdog.at(d, e);
             if (SelfTest.ON) SelfTest.trap(d, e);
             if (rustcore.ordered.OrderedFlag.ON) rustcore.ordered.Ordered.before(e);
+            long item0 = RegionReport.ON ? System.nanoTime() : 0;
             try {
                 runEntity(fl, entityTick, e);
             } finally {
-                if (Threads.ITEM_END) Threads.itemEnd(); // item 23: saved data lanes taken by this entity's tick
+                if (Threads.ITEM_END) Threads.itemEnd(); // saved data lanes taken by this entity's tick
+                if (RegionReport.ON) RegionReport.item(d, RegionReport.ITEM_ENTITY, System.nanoTime() - item0, e);
             }
             d.entities++;
             if (f.rustcore$zone() == d && !e.isRemoved()) {
@@ -435,6 +496,8 @@ final class RegionTick {
                     d.transfersAfter++;
                 }
             }
+            // Not inside an Ordered loop with a look-ahead window (RegionThread.yieldItem asks Ordered.yieldSafe).
+            yieldPoint(yt, d);
         });
         } finally {
             if (rustcore.ordered.OrderedFlag.ON) rustcore.ordered.Ordered.loopEnd(d);
@@ -465,7 +528,7 @@ final class RegionTick {
             todo.add(e);
         });
         // An entity that left the region meanwhile (removed, or moved by a command) is skipped, as the walk above skips it.
-        // C6: so is one that an earlier entity of this tick put on another region's land (teleport, setPos): the walk above transfers it
+        // So is one that an earlier entity of this tick put on another region's land (teleport, setPos): the walk above transfers it
         // at its turn and does not tick it. Here it is transferred by the loop after the tick, on this thread.
         Consumer<Entity> tick = e -> {
             if (((FreeEntity) e).rustcore$zone() == d && fl.zoneOf(e) == d) {
@@ -480,7 +543,7 @@ final class RegionTick {
             int x = e.getBlockX(), z = e.getBlockZ();
             // Pinning with cells off: an entity whose root vehicle stands in a pinned section stays on this thread.
             if (pinned != null) {
-                // M9: a mod's getRootVehicle may throw; then the entity stays on this thread.
+                // A mod's getRootVehicle may throw; then the entity stays on this thread.
                 Entity root;
                 try {
                     root = e.getRootVehicle();
@@ -505,7 +568,7 @@ final class RegionTick {
         };
         // What a search can see on this land: every loaded entity, not only the tick list (entities in loaded chunks that do not tick
         // entities, and those already ticked this round). The window counted them for the mob cap; this tick's list is added for those
-        // that came since. Part 1e: a region may tick several times between two windows, and an entity added in an earlier of these
+        // that came since. In free mode a region may tick several times between two windows, and an entity added in an earlier of these
         // ticks to a loaded chunk that does not tick entities is in neither list, so everything that became visible (or left the tick
         // lists while staying visible) since the window is added too (FreeLevel.visibleSince). Additions after this region tick began
         // also turn the presence off (Presence.unit, CHANGES). Without a count of this window the complete set is not known (d.ents
@@ -530,7 +593,13 @@ final class RegionTick {
         }
     }
 
-    private static void blockEntities(FreeLevel fl, RegionData d) {
+    /**
+     * A yield after each ticker that ran (not inside the onLoad part of fresh block entities). d.tickingBlockEntities stays set
+     * while the unit is given back, so whoever has the region meanwhile adds tickers and fresh block entities to the pending lists
+     * (FreeLevel.addTicker), never to the list this iterator walks; tickers of block entities removed or unloaded meanwhile are dropped at
+     * their turn (isRemoved), as the original drops them. Nothing else changes d.tickers during a tick (FreeLevel.move runs in the window).
+     */
+    private static void blockEntities(FreeLevel fl, RegionData d, RegionThread yt) {
         ServerLevel level = fl.level;
         if (!d.pendingFresh.isEmpty()) {
             d.fresh.addAll(d.pendingFresh);
@@ -571,14 +640,17 @@ final class RegionTick {
                     BlockPos p = t.getPos();
                     if (p != null && level.shouldTickBlocksAt(p)) {
                         if (RegionWatchdog.ON) RegionWatchdog.at(d, t);
+                        long item0 = RegionReport.ON ? System.nanoTime() : 0;
                         try {
                             RuntimeDetect.enterWork(t);
                             t.tick();
                         } catch (Throwable ex) {
                             if (!RuntimeDetect.handleWorkException(ex, d, "blockEntities.tick", t)) throw ex;
                         } finally {
-                            if (Threads.ITEM_END) Threads.itemEnd(); // item 23
+                            if (Threads.ITEM_END) Threads.itemEnd();
+                            if (RegionReport.ON) RegionReport.item(d, RegionReport.ITEM_BLOCK_ENTITY, System.nanoTime() - item0, t);
                         }
+                        yieldPoint(yt, d);
                     }
                 }
             }

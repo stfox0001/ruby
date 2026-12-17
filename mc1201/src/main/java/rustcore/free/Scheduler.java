@@ -7,11 +7,11 @@ import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
- * Part 1e (plan section 2): which region ticks next on which pool thread. Earliest ideal start first; after a tick the next ideal start
+ * Free mode: which region ticks next on which pool thread. Earliest ideal start first; after a tick the next ideal start
  * is ideal + 50 ms, so a region that fell behind (held by the window, a slow tick) catches up with ticks back to back, as the original
  * server loop does. Only when it is more than 2 s behind (the original's "Can't keep up" limit, -Druby.free.catchUpMs; 0 drops
- * every missed tick, as before) are the missed ticks dropped. A region that took longer than 50 ms, or started more than 50 ms late, is
- * behind: it parks first at the window, and regions that are behind use at most threads - 2 threads at once. No region owns a thread; an
+ * every missed tick, as before) are the missed ticks dropped. A region that took longer than 50 ms (without its gate waits,
+ * {@link #BEHIND_EXCUSE}), or started more than 50 ms late, is behind: it parks first at the window, and regions that are behind use at most threads - 2 threads at once. No region owns a thread; an
  * idle region gives its thread back as soon as its tick is done.
  *
  * <p>The scheduler's lock is never held while the gate's lock is taken.
@@ -26,12 +26,26 @@ final class Scheduler {
     final boolean lockstep = levelBatches || "on".equalsIgnoreCase(System.getProperty(rustcore.RubyProperties.key("ruby.free.lockstep"), "off").trim());
     private static final long MAX_WAIT = 5_000_000L;
     /**
-     * Item 19 (-Druby.free.windowExcuse=off for the old rule): a start that is late only because the region was held parked for the
+     * -Druby.free.windowExcuse=off restores the old rule: a start that is late only because the region was held parked for the
      * window does not make the region "behind". Before, every region whose ideal start fell inside a long park (waiting for one slow
      * region) came back late, was marked behind and so was asked to park at once at the next window together with the slow one: all
      * regions then ticked once per window, at the slow region's rate. Now lateness counts from the end of the last window.
      */
     static final boolean WINDOW_EXCUSE = !"off".equalsIgnoreCase(System.getProperty(rustcore.RubyProperties.key("ruby.free.windowExcuse"), "on").trim());
+    /**
+     * -Druby.free.behindExcuse=off restores the old rule: time a tick spent waiting in the gate
+     * (for an ENTER, a STOP, a lane, a chunk, a step of the Server thread, its own region held by another) is left out of {@code took}
+     * when deciding whether the region is behind. Such a wait is somebody else's work, not this region's: before, a light region that
+     * waited 10 ms for a neighbour's lane in a 45 ms tick came out at 55 ms, was marked behind, and so was asked to park first at the next
+     * window and sat at its tick end until the slowest region ended, ticking at that region's rate. The real wall time still counts
+     * everywhere else (the longest tick, the report, the catch-up of the ideal start). Never in lockstep, whose park order stays as it was.
+     */
+    static final boolean BEHIND_EXCUSE = !"off".equalsIgnoreCase(System.getProperty(rustcore.RubyProperties.key("ruby.free.behindExcuse"), "on").trim());
+    /**
+     * Shadow audit (RegionReport.park): the grace after which window STOP would stop a region mid-tick instead of waiting for its tick
+     * end. A tick already running at the window's ask and still running at ask + grace is counted.
+     */
+    static final long SHADOW_GRACE = 5_000_000L;
     /** End of the last window (Server thread, after Gate.releaseWindow); no window ends while a region ticks. */
     private volatile long lastRelease;
     /** How far behind a region may fall before missed ticks are dropped instead of caught up. */
@@ -43,19 +57,19 @@ final class Scheduler {
      */
     private static final boolean CELLS = rustcore.region.FreeCells.ON;
     /**
-     * A1 (on by default; -Druby.free.schedLeader=off gives the old path, and with cells it is always off): one leader thread runs the
+     * Leader scheduler (on by default; -Druby.free.schedLeader=off gives the old path, and with cells it is always off): one leader thread runs the
      * timed wait for the next due region; the other idle threads sleep on their own condition (LIFO), so a state change wakes one thread,
      * not all of them. When the leader claims a region it first hands the leadership to the top idle thread. The claim rule (earliest
      * ideal, the behind limit, lockstep) is the same; only which OS thread wakes and runs the tick changes.
      */
     static final boolean LEADER = !CELLS && !"off".equalsIgnoreCase(System.getProperty(rustcore.RubyProperties.key("ruby.free.schedLeader"), "on").trim());
     /**
-     * A2 (on by default with A1; -Druby.free.schedHome=off gives A1 alone): a due region goes to the idle thread that ran its last tick
+     * Home-thread affinity (on by default with leader; -Druby.free.schedHome=off disables it): a due region goes to the idle thread that ran its last tick
      * (cache-warm), handed over by the leader; otherwise it runs on the leader as before.
      */
     static final boolean HOME = LEADER && !"off".equalsIgnoreCase(System.getProperty(rustcore.RubyProperties.key("ruby.free.schedHome"), "on").trim());
     /**
-     * A1: an idle follower's backstop wait. It is only a guard against a leader that died without leaving its seat (the follower then
+     * An idle follower's backstop wait. It is only a guard against a leader that died without leaving its seat (the follower then
      * takes the seat, counted as missedWake); normal hand-overs are signalled, so 1 s keeps the idle wakeups low.
      */
     private static final long BACKSTOP = 1_000_000_000L;
@@ -66,12 +80,12 @@ final class Scheduler {
     final List<RegionThread> threads = new ArrayList<>();
     private final ReentrantLock lock = new ReentrantLock();
     private final Condition changed = lock.newCondition();
-    /** A1, under the lock: the thread that runs the timed wait (null when every thread is busy), and the idle followers, top first. */
+    /** Under the lock: the thread that runs the timed wait (null when every thread is busy), and the idle followers, top first. */
     private RegionThread leader;
     private final java.util.ArrayDeque<RegionThread> idle = new java.util.ArrayDeque<>();
-    /** A1: when the leader's current wait ends at the latest (System.nanoTime), so a thread that comes back wakes it only when needed. */
+    /** When the leader's current wait ends at the latest (System.nanoTime), so a thread that comes back wakes it only when needed. */
     private long leaderWakeAt;
-    // Scheduler counters (design D2), under the lock, summed until the next report.
+    // Scheduler counters, under the lock, summed until the next report.
     // wakeTimeout/wakeSignal: the leader's (or the old path's) timed waits; followerWoken/backstops: the followers' waits ("signal" and
     // "woken" include spurious wakeups, which a condition cannot tell apart).
     long wakeTimeout, wakeSignal, followerWoken, claims, handed, signals, signalAlls, backstops, missedWake, moves;
@@ -151,15 +165,15 @@ final class Scheduler {
             }
             if (lockstep) for (RegionData d : regions) d.lockTicks = 1;
             live = List.copyOf(regions);
-            // A1: Global.tick calls wake() right after the window is released, and a thread woken here would only find the window still
-            // holding every region; so the new path does not signal here.
+            // Global.tick calls wake() right after the window is released, and a thread woken here would only find the window still
+            // holding every region; so the leader path does not signal here.
             if (!LEADER) signalAllOld();
         } finally {
             lock.unlock();
         }
     }
 
-    /** A1: a condition on the scheduler's lock, for a pool thread's own idle wait. */
+    /** A condition on the scheduler's lock, for a pool thread's own idle wait. */
     Condition newCondition() {
         return lock.newCondition();
     }
@@ -170,7 +184,7 @@ final class Scheduler {
         signalAlls++;
     }
 
-    /** Under the lock, A1: the leader re-scans (no one when every thread is busy: each scans when it comes back to take). */
+    /** Under the lock: the leader re-scans (no one when every thread is busy: each scans when it comes back to take). */
     private void signalLeader() {
         RegionThread l = leader;
         if (l == null) return;
@@ -178,7 +192,7 @@ final class Scheduler {
         signals++;
     }
 
-    /** Under the lock, A1: the top idle thread becomes the leader (none when no thread is idle). The old leader has left take or is leaving. */
+    /** Under the lock: the top idle thread becomes the leader (none when no thread is idle). The old leader has left take or is leaving. */
     private void promote() {
         RegionThread n = idle.pollFirst();
         // A thread that died on the stack (a throw that skipped abandon) is passed over; a dead thread holds no handed region.
@@ -194,7 +208,7 @@ final class Scheduler {
         }
     }
 
-    /** Under the lock, A1: this thread leaves take without a region. */
+    /** Under the lock: this thread leaves take without a region. */
     private void leaveIdle(RegionThread t) {
         if (leader == t) promote();
         else if (t.idleWaiting) {
@@ -287,7 +301,7 @@ final class Scheduler {
         }
     }
 
-    /** Under the lock, A1: the region the old take() would pick now (the same filter and order), or null. */
+    /** Under the lock: the region the old take() would pick now (the same filter and order), or null. */
     private RegionData best() {
         RegionData best = null;
         int limit = Math.max(1, size - 2);
@@ -303,7 +317,7 @@ final class Scheduler {
         return best;
     }
 
-    /** Under the lock, A1: claims the region as the old take() does. */
+    /** Under the lock: claims the region as the old take() does. */
     private void claim(RegionData best) {
         best.claimed = true;
         if (best.behindNow) runningBehind++;
@@ -311,10 +325,10 @@ final class Scheduler {
     }
 
     /**
-     * A1/A2, under the lock: take() with one leader. A thread that comes back scans once as every thread did before (and claims a due
+     * Under the lock: take() with one leader. A thread that comes back scans once as every thread did before (and claims a due
      * region itself); then it leads if there is no leader, or else sleeps as a follower on its own condition. Only the leader runs the
      * timed wait (with the old 5 ms poll for the window and for parkWanted). When it claims a region it first promotes the top follower,
-     * which re-scans at once, so regions that are due together still start one after the other. A2: a due region whose last thread is an
+     * which re-scans at once, so regions that are due together still start one after the other. With home affinity, a due region whose last thread is an
      * idle follower is handed to it (claimed for it), and the leader scans on.
      */
     private RegionData takeLed(RegionThread t) {
@@ -427,7 +441,7 @@ final class Scheduler {
         }
     }
 
-    /** Under the lock, A1: a thread leaves take() by a throw; it holds no seat, no stack place and no handed region afterwards. */
+    /** Under the lock: a thread leaves take() by a throw; it holds no seat, no stack place and no handed region afterwards. */
     private void abandon(RegionThread t) {
         leaveIdle(t);
         RegionData h = t.handed;
@@ -438,7 +452,7 @@ final class Scheduler {
         }
     }
 
-    /** Under the lock, A1: a claim that never ran is undone (as done() does for the claim; no tick is counted). */
+    /** Under the lock: a claim that never ran is undone (as done() does for the claim; no tick is counted). */
     private void unclaim(RegionData d) {
         d.claimed = false;
         if (d.behindNow) runningBehind--;
@@ -446,7 +460,7 @@ final class Scheduler {
     }
 
     /**
-     * Under the lock, A1: dead pool threads (a throw that skipped abandon) leave the leader seat and the idle stack, and give back a
+     * Under the lock: dead pool threads (a throw that skipped abandon) leave the leader seat and the idle stack, and give back a
      * region handed to them. A thread made by replace() but not started yet is never on the stack and has no region, so it is left alone.
      */
     private void clearDead() {
@@ -465,7 +479,7 @@ final class Scheduler {
         }
     }
 
-    /** Under the lock, A1: the leader's timed wait on its own condition. */
+    /** Under the lock: the leader's timed wait on its own condition. */
     private void leaderWait(RegionThread t, long n) {
         leaderWakeAt = System.nanoTime() + n;
         try {
@@ -520,13 +534,13 @@ final class Scheduler {
         }
     }
 
-    /** Item 19: Server thread, right after the window released the regions. */
+    /** Server thread, right after the window released the regions. */
     void windowEnded(long now) {
         lastRelease = now;
     }
 
     /** After a tick (ran) or a refused start (the region was parked meanwhile). */
-    void done(RegionThread t, RegionData d, long start, long end, boolean ran) {
+    void done(RegionThread t, RegionData d, long start, long end, boolean ran, long gateWait, long windowHeld) {
         boolean behind;
         lock.lock();
         try {
@@ -550,7 +564,20 @@ final class Scheduler {
                     next = end;
                 }
                 d.ideal = next;
-                behind = took > PERIOD || wasLate;
+                // The region's own time is the tick without its gate waits; lockstep keeps the old rule bit for bit.
+                long own = BEHIND_EXCUSE && !lockstep ? took - Math.max(0L, Math.min(gateWait, took)) : took;
+                boolean tooLong = own > PERIOD;
+                // Running mean of the tick time for StopRule: wall time without only the waits
+                // the window STOP caused (Ctx.windowHeldNs). Every other wait (a lane, a chunk, another region) still delays the tick end the
+                // window waits for, so leaving those out too (as BEHIND_EXCUSE does for "behind") let a 70 ms wall / 40 ms own region miss the STOP.
+                // The STOP's own holds stay out, or one STOP would lengthen the tick and ask for the next. Not read in lockstep.
+                d.ownMean = StopRule.mean(d.ownMean, took - Math.max(0L, Math.min(windowHeld, took)));
+                behind = tooLong || wasLate;
+                if (RegionReport.ON) {
+                    if (tooLong) d.repBehindLong++;
+                    if (wasLate) d.repBehindLate++;
+                    if (!tooLong && took > PERIOD) d.repExcused++;
+                }
                 d.behindNow = behind;
                 d.longest = Math.max(d.longest, took);
                 d.threadsUsed |= 1L << (t.number & 63);
@@ -562,7 +589,7 @@ final class Scheduler {
                 refused++;
                 behind = d.behindNow;
             }
-            // A1: the thread goes back to take() next and scans there (waking the leader only if what it gave back is due before the
+            // The thread goes back to take() next and scans there (waking the leader only if what it gave back is due before the
             // leader looks again); a thread that ends instead calls ended().
             if (!LEADER) signalAllOld();
         } finally {
@@ -570,6 +597,23 @@ final class Scheduler {
         }
         if (levelBatches) java.util.concurrent.locks.LockSupport.unpark(global.thread);
         if (ran) d.region.behind(gate, behind);
+    }
+
+    /**
+     * Report, Server thread in the window: the region's scheduler counts since the last report (late, dropped, longest tick ms,
+     * behind for a long tick, behind for a late start, excused by gate waits), reset.
+     */
+    long[] takeStats(RegionData d) {
+        lock.lock();
+        try {
+            long[] out = {d.late, d.dropped, d.longest, d.repBehindLong, d.repBehindLate, d.repExcused};
+            d.late = d.dropped = 0;
+            d.longest = 0;
+            d.repBehindLong = d.repBehindLate = d.repExcused = 0;
+            return out;
+        } finally {
+            lock.unlock();
+        }
     }
 
     /**
@@ -596,7 +640,7 @@ final class Scheduler {
             System.arraycopy(old.ctx.ownWhyNs, 0, fresh.ctx.ownWhyNs, 0, old.ctx.ownWhyNs.length);
             threads.set(i, fresh);
             watched = threads.toArray(new RegionThread[0]);
-            // A2: no region is handed to the ended thread (it is never idle), and none keeps it as its home.
+            // No region is handed to the ended thread (it is never idle), and none keeps it as its home.
             for (RegionData d : live) if (d.last == old) d.last = null;
         } finally {
             lock.unlock();
@@ -611,7 +655,7 @@ final class Scheduler {
         try {
             running = false;
             if (!LEADER) signalAllOld();
-            // A1: every thread ends; a region already handed to a follower still runs on it, as a region claimed by the old take() did.
+            // Every thread ends; a region already handed to a follower still runs on it, as a region claimed by the old take() did.
             // A busy thread sees running at its next take(); only the waiting ones are counted.
             else for (RegionThread t : threads) {
                 t.idle.signal();

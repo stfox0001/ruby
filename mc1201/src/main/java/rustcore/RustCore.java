@@ -63,9 +63,7 @@ public final class RustCore {
         // -Druby.free.selftest=on: /ruby free stall|throw|throwstop|error, proofs of the region watchdog and of ISOLATE.
         if (rustcore.free.Free.ON) rustcore.free.SelfTest.register(root);
         root.then(Commands.literal("report").executes(c -> rustcore.free.RuntimeDetect.zipReportsCommand(c.getSource())));
-        var ruby = dispatcher.register(root);
-        // The old name stays as an alias, so scripts and test harnesses that send /rustcore keep working.
-        dispatcher.register(Commands.literal("rustcore").requires(s -> s.hasPermission(4)).redirect(ruby));
+        dispatcher.register(root);
     }
 
     private static int census(net.minecraft.commands.CommandSourceStack source, String name, boolean compare) {

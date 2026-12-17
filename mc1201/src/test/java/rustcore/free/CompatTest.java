@@ -12,7 +12,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 /**
  * Offline tests of the optimisation-mod adapters, without a game (gradle :fabric1201:compatTest; exit code 0 only if all passed).
  *
- * <p>A7 / S1, ServerCore's {@code servercore$requiresBroadcast} (SafeMaps.broadcastSet, SyncRefSet): the field of the chunk cache is
+ * <p>ServerCore's {@code servercore$requiresBroadcast} (SafeMaps.broadcastSet, SyncRefSet): the field of the chunk cache is
  * replaced by a synchronized set with the same content in the same order, once; region threads add at once without losing or breaking
  * anything; the window's clear empties it; fields of another name, type or static ones are left alone.
  */
@@ -71,12 +71,12 @@ public final class CompatTest {
         Inject hook = mixin.getDeclaredMethod("rustcore$blockEvents", CallbackInfo.class).getAnnotation(Inject.class);
         check(hook != null && hook.cancellable() && List.of(hook.method()).equals(List.of("runBlockEvents"))
                 && hook.at().length == 1 && hook.at()[0].value().equals("HEAD"),
-                "方塊事件必須能在 runBlockEvents 入口取消");
+                "block events must be cancellable at runBlockEvents entry");
         for (var method : mixin.getDeclaredMethods()) {
             Redirect redirect = method.getAnnotation(Redirect.class);
             if (redirect == null) continue;
             for (var at : redirect.at()) {
-                check(!at.target().endsWith(";runBlockEvents()V"), "不可獨占 runBlockEvents 呼叫點 " + method.getName());
+                check(!at.target().endsWith(";runBlockEvents()V"), "must not exclusively redirect runBlockEvents call site " + method.getName());
             }
         }
     }

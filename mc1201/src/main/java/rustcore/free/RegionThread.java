@@ -5,7 +5,7 @@ import net.minecraft.world.entity.Entity;
 
 
 /**
- * A pool thread of part 1e (plan section 2). It takes the region the scheduler gives it, runs one region tick and gives the region back;
+ * A pool thread in free mode. It takes the region the scheduler gives it, runs one region tick and gives the region back;
  * a region keeps its data when it changes threads. In the thread group of the server, or Forge would take it for a client thread.
  */
 public final class RegionThread extends Thread implements Units, rustcore.region.FreeCells.Worker {
@@ -25,21 +25,21 @@ public final class RegionThread extends Thread implements Units, rustcore.region
     private RegionThread cellOwner;
     /** Set by the scheduler: no region tick is due, help an open wave of cells instead. */
     boolean helping;
-    /** defaults-perf: lanes taken by ModLanes.scope, and per open scope where its lanes start, Ctx.releaseGen then and the context. */
+    /** Lanes taken by ModLanes.scope, and per open scope where its lanes start, Ctx.releaseGen then and the context. */
     Gate.Lane[] scoped = new Gate.Lane[8];
     int scopedTop, scopeDepth;
     int[] scopeBase = new int[8], scopeGen = new int[8];
     Ctx[] scopeCtx = new Ctx[8];
-    /** C2ME1: the next isSameThread asked on this thread answers true once (Threads.sameThreadOnce). */
+    /** The next isSameThread asked on this thread answers true once (Threads.sameThreadOnce). */
     boolean sameThreadOnce;
     /** Server tasks this thread runs in place right now (Threads.taskIn), innermost last: their classes, and how deep. */
     final Class<?>[] hereTasks = new Class<?>[Threads.HERE_MAX];
     int hereDepth;
-    /** C2ME2: the level random RegionRandom lent this thread in this unit (only when C2ME checks it; Threads.borrowsRandom). */
+    /** The level random RegionRandom lent this thread in this unit (only when C2ME checks it; Threads.borrowsRandom). */
     Object borrowedRandom;
-    /** RedStoneWireBlock.shouldSignal of this thread (R1, rustcore.mixin.free.WireSignalMixin); only this thread uses it. */
+    /** RedStoneWireBlock.shouldSignal of this thread (rustcore.mixin.free.WireSignalMixin); only this thread uses it. */
     public boolean wireSignal = true;
-    /** Forge block snapshot capture of this thread, one per level (R8, Snapshots); only this thread uses it. */
+    /** Forge block snapshot capture of this thread, one per level (Snapshots); only this thread uses it. */
     Snapshots snapshots;
     /** WATCHDOG: when the region tick of this thread began, for RegionWatchdog. */
     final Stall.Slot watch = new Stall.Slot();
@@ -58,15 +58,15 @@ public final class RegionThread extends Thread implements Units, rustcore.region
     boolean inBody, endingUnit;
     /** ISOLATE: the throw for which tickIsolated froze its region and queued it (Isolate.failed); any other throw is a normal crash. */
     Throwable isolatedThrow;
-    /** A1 (Scheduler.LEADER): this thread's own idle wait, on the scheduler's lock; under that lock: on the idle stack now, and (A2) the region claimed for it. */
+    /** Scheduler.LEADER: this thread's own idle wait, on the scheduler's lock; under that lock: on the idle stack now, and the region claimed for it. */
     final java.util.concurrent.locks.Condition idle;
     boolean idleWaiting;
     RegionData handed;
     // Counters of this thread, read by the report.
     volatile long chunkWaits, enters, stops, leafLeaks, busyNanos;
-    /** A6: the LEAF holds of this thread, counted (Threads.LEAF_DEPTH); only this thread uses it. */
+    /** The LEAF holds of this thread, counted (Threads.LEAF_DEPTH); only this thread uses it. */
     final rustcore.free.LeafDepth leaf;
-    /** A5b: the last chunk holders Threads.chunk / chunkNow looked up on this thread (HolderCache); only this thread uses it. */
+    /** The last chunk holders Threads.chunk / chunkNow looked up on this thread (HolderCache); only this thread uses it. */
     final HolderCache holders = new HolderCache();
 
     RegionThread(Scheduler scheduler, int number) {
@@ -102,6 +102,10 @@ public final class RegionThread extends Thread implements Units, rustcore.region
             }
             long start = System.nanoTime();
             if (RegionWatchdog.ON) watch.begin(d, start);
+            // The gate wait counters of this thread before the tick (a few plain loads; the counters move only inside real waits).
+            long waited0 = Scheduler.BEHIND_EXCUSE ? waited() : 0;
+            long held0 = ctx.windowHeldNs; // StopRule's tick time leaves out only the window STOP's holds
+            if (RegionReport.ON) waitsBefore();
             boolean ran = false, isolated = false;
             try {
                 ran = Isolate.ON ? tickIsolated(d) : tick(d);
@@ -119,7 +123,8 @@ public final class RegionThread extends Thread implements Units, rustcore.region
                 if (RegionWatchdog.ON) watch.end();
                 if (ran) busyNanos += end - start;
                 if (HolderCache.CLEAR) holders.clear();
-                scheduler.done(this, d, start, end, ran);
+                if (RegionReport.ON && ran) waitsAfter(d);
+                scheduler.done(this, d, start, end, ran, Scheduler.BEHIND_EXCUSE && ran ? waited() - waited0 : 0, ran ? ctx.windowHeldNs - held0 : 0);
             }
             // ISOLATE: this thread ends; the next window starts a fresh one in its place (Scheduler.replace).
             if (isolated) {
@@ -129,6 +134,29 @@ public final class RegionThread extends Thread implements Units, rustcore.region
         }
     }
 
+    /** Everything this thread has waited in the gate so far, ns, all kinds (Ctx.waitNs, written only by this thread). */
+    private long waited() {
+        long s = 0;
+        for (long w : ctx.waitNs) s += w;
+        return s;
+    }
+
+    /** Wait counters at the start of the tick (-Druby.report=on), by kind and OWN cause. */
+    private final long[] waitsAt = RegionReport.ON ? new long[RegionReport.WAITS] : null;
+
+    private void waitsBefore() {
+        int k = ctx.waitNs.length;
+        System.arraycopy(ctx.waitNs, 0, waitsAt, 0, k);
+        System.arraycopy(ctx.ownWhyNs, 0, waitsAt, k, ctx.ownWhyNs.length);
+    }
+
+    /** The waits of this tick go to the region's report sums. */
+    private void waitsAfter(RegionData d) {
+        int k = ctx.waitNs.length;
+        for (int i = 0; i < k; i++) d.repWait[i] += ctx.waitNs[i] - waitsAt[i];
+        for (int i = 0; i < ctx.ownWhyNs.length; i++) d.repWait[k + i] += ctx.ownWhyNs[i] - waitsAt[k + i];
+    }
+
     /** a throw of {@link #tick} already handed to Global.fail before its endTick. */
     private Throwable failedEarly;
 
@@ -136,11 +164,14 @@ public final class RegionThread extends Thread implements Units, rustcore.region
         FreeLevel fl = d.fl;
         Consumer<Entity> entityTick = fl.windowTick;
         if (!gate.beginTick(ctx, d.region)) return false;
+        d.tickBegan = System.nanoTime(); // StopRule reads it while the window waits
         data = d;
         if (!fl.synchronizedTicks()) d.serial = RegionData.SERIALS.incrementAndGet();
         try {
             RegionTick.run(fl, d, entityTick, fl.windowEntities && entityTick != null, this);
         } catch (Throwable t) {
+            // No window STOP from here to endTick; a throw from between units waits out a STOP granted before it.
+            gate.failing(ctx);
             if (RuntimeDetect.ON) RuntimeDetect.onRegionException(t, d);
             // published before endTick, so the Server thread sees the failure before it can take this region for a window.
             failedEarly = t;
@@ -149,6 +180,7 @@ public final class RegionThread extends Thread implements Units, rustcore.region
         } finally {
             data = null;
             borrowedRandom = null;
+            d.tickBegan = 0;
             gate.endTick(ctx);
         }
         return true;
@@ -162,6 +194,7 @@ public final class RegionThread extends Thread implements Units, rustcore.region
         FreeLevel fl = d.fl;
         Consumer<Entity> entityTick = fl.windowTick;
         if (!gate.beginTick(ctx, d.region)) return false;
+        d.tickBegan = System.nanoTime(); // StopRule reads it while the window waits
         data = d;
         if (!fl.synchronizedTicks()) d.serial = RegionData.SERIALS.incrementAndGet();
         wideUnit = inBody = endingUnit = false;
@@ -169,6 +202,8 @@ public final class RegionThread extends Thread implements Units, rustcore.region
         try {
             RegionTick.run(fl, d, entityTick, fl.windowEntities && entityTick != null, this);
         } catch (Throwable t) {
+            // As in tick(); Isolate.mayIsolate and the freeze then never run beside a window body.
+            gate.failing(ctx);
             if (RuntimeDetect.ON) RuntimeDetect.onRegionException(t, d);
             boolean alone;
             try {
@@ -188,6 +223,7 @@ public final class RegionThread extends Thread implements Units, rustcore.region
         } finally {
             data = null;
             borrowedRandom = null;
+            d.tickBegan = 0;
             gate.endTick(ctx);
         }
         return true;
@@ -198,15 +234,17 @@ public final class RegionThread extends Thread implements Units, rustcore.region
     public void unit(Runnable body) {
         gate.beginUnit(ctx);
         poiTask = 0; // a throw out of onBlockStateChange in an earlier unit left it counted
-        sameThreadOnce = false; // C2ME1: a throw between arming and C2ME's check left it set
+        sameThreadOnce = false; // a throw between arming and C2ME's check left it set
         hereDepth = 0;
         borrowedRandom = null;
         if (Isolate.ON) {
             wideUnit = false;
             inBody = true;
         }
+        boolean ok = false;
         try {
             body.run();
+            ok = true;
             if (Isolate.ON) inBody = false;
         } finally {
             if (Isolate.ON) {
@@ -215,9 +253,55 @@ public final class RegionThread extends Thread implements Units, rustcore.region
             }
             borrowedRandom = null;
             Threads.leafRelease(this);
-            gate.endUnit(ctx);
+            // A throw marks the region failing as it is given back, so no window STOP is granted before
+            // the tick's catch has published the failure (Gate.endUnitFailed).
+            if (ok) gate.endUnit(ctx);
+            else gate.endUnitFailed(ctx);
             if (Isolate.ON) endingUnit = false;
         }
+    }
+
+    /**
+     * Safe points inside units: -Druby.free.yield=off turns the item yields off (units end only
+     * between the phases of a region tick, as before). On by default; never used in lockstep (RegionTick decides per tick).
+     */
+    static final boolean YIELD = !"off".equalsIgnoreCase(System.getProperty(rustcore.RubyProperties.key("ruby.free.yield"), "on").trim());
+
+    /**
+     * At the end of an item of the region tick on this thread (RegionTick: an entity, a ticking chunk, a block entity, a block
+     * event, a wave of cells), called only when Region.wanted is set. Gives the unit back and begins it again, as between two phases
+     * (RegionTick.unit, {@link #unit}): whoever wants the region (an ENTER, a Server thread step, a STOP) gets it now instead of at the end
+     * of the phase. True if it yielded; the caller then knows that others may have used the region (RegionTick.chunks checks its chunks
+     * again).
+     *
+     * <p>Not here, besides what Gate.yieldUnit refuses (the STOP, a unit-long lane): inside a cell (a helper or a cell on this thread uses
+     * the region's context; only the wave's end, on the region's own thread, is a safe point), with a scoped mod lane open (a merged mod
+     * method is still on the stack), with the LEAF lock (POI data half changed), in a wide Isolate unit (the unit took more than its region;
+     * yielding would start a fresh unit and hide that from Isolate.mayIsolate), and inside an Ordered loop that has a look-ahead window
+     * (its batches were computed from this region's entities as they were; other threads' changes during the yield are not seen by it).
+     */
+    boolean yieldItem(RegionData d, int causes) {
+        int why = d.region.wanted;
+        // A step holds the region back and the Server thread is in its chunk part, where it does not serve queued steps: after a yield this
+        // region would wait idle until that ends (its next unit waits for the step, whatever else wanted it), longer than going on to the
+        // unit's end (never slower than without the yield). A hint here; Gate.yieldUnit decides it again under its lock.
+        if ((why & Gate.WANT_STEP) != 0 && gate.stepsDeferred()) return false;
+        if (cell != null || cellOwner != null || scopeDepth != 0 || scopedTop != 0) return false;
+        if (Isolate.ON && wideUnit) return false;
+        // The holds Gate.yieldUnit refuses, read here without its lock (only this thread changes them now): a unit that keeps the STOP or a
+        // unit-long lane until its end does not take the gate's lock at every item while it is wanted.
+        if (!Gate.mayYield(ctx)) return false;
+        if (Threads.leafHeldAny()) return false;
+        if (rustcore.ordered.OrderedFlag.ON && !rustcore.ordered.Ordered.yieldSafe()) return false;
+        long t0 = System.nanoTime();
+        if (!gate.yieldUnit(ctx, causes)) return false;
+        // The unit state RegionThread.unit resets when a unit begins (and ends): a fresh unit starts here.
+        poiTask = 0;
+        sameThreadOnce = false;
+        hereDepth = 0;
+        borrowedRandom = null;
+        if (RegionReport.ON) RegionReport.yielded(d, why, System.nanoTime() - t0);
+        return true;
     }
 
     /** Holds another region until the unit ends. Land does not change while this thread is inside a tick (only in the window). */
@@ -247,7 +331,7 @@ public final class RegionThread extends Thread implements Units, rustcore.region
 
     @Override
     public void beginCell(rustcore.region.Region c, Object host) {
-        // C3: a LEAF lock this thread still holds (left by an exception, for example while the host ticked the players before the first
+        // A LEAF lock this thread still holds (left by an exception, for example while the host ticked the players before the first
         // wave) is given back before the cell starts: another cell that takes the POI stop would block on it forever.
         Threads.leafRelease(this);
         poiTask = 0;
@@ -262,7 +346,7 @@ public final class RegionThread extends Thread implements Units, rustcore.region
     public void endCell() {
         cell = null;
         poiTask = 0;
-        // A LEAF lock left by an exception in the cell is given back here, on helpers and on the region's own thread (C3).
+        // A LEAF lock left by an exception in the cell is given back here, on helpers and on the region's own thread.
         Threads.leafRelease(this);
         if (cellOwner != null) {
             cellOwner = null;
@@ -277,7 +361,21 @@ public final class RegionThread extends Thread implements Units, rustcore.region
     }
 
     /**
-     * C3: after every entity of a cell (Region.tickOne), before its stop is given back. A LEAF lock left by an exception that was caught
+     * After a wave of cells (rustcore.region.FreeCells.run), on the region's own thread, with every cell of the wave done and
+     * none open: the same safe point as after an entity. The yield callback is set by RegionTick for the entity unit of a tick that may
+     * yield; null otherwise.
+     */
+    @Override
+    public void waveEnd() {
+        Runnable y = waveYield;
+        if (y != null) y.run();
+    }
+
+    /** Set by RegionTick.cells around FreeCells.run when this tick may yield (only this thread uses it). */
+    Runnable waveYield;
+
+    /**
+     * After every entity of a cell (Region.tickOne), before its stop is given back. A LEAF lock left by an exception that was caught
      * inside the entity tick would otherwise stay with this thread for the rest of the cell, and another cell that takes the POI stop
      * would then block on it while this thread waits for that stop: the wave, and then the server, would hang.
      */

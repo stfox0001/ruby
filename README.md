@@ -9,7 +9,12 @@ The mod is installed on the server only. Players do not need it.
 | Minecraft | Loaders | Java | Branch |
 |---|---|---|---|
 | 1.21.1 | NeoForge, Fabric | 21 | [`1.21.1`](https://github.com/stfox0001/ruby/tree/1.21.1) |
+| 1.20.4 | Forge, Fabric | 17 | [`1.20.4`](https://github.com/stfox0001/ruby/tree/1.20.4) |
+| 1.20.3 | Fabric | 17 | [`1.20.4`](https://github.com/stfox0001/ruby/tree/1.20.4) |
+| 1.20.2 | Forge, Fabric | 17 | [`1.20.2`](https://github.com/stfox0001/ruby/tree/1.20.2) |
 | 1.20.1 | Forge, Fabric | 17 | [`1.20.1`](https://github.com/stfox0001/ruby/tree/1.20.1) |
+
+One jar covers 1.20.1 to 1.20.4. Branch [`1.20.x`](https://github.com/stfox0001/ruby/tree/1.20.x) puts it together from the jars of the three 1.20 branches.
 
 This branch is for Minecraft 1.20.1.
 

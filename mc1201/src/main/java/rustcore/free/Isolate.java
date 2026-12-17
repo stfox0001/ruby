@@ -18,7 +18,7 @@ import net.minecraft.server.level.ServerPlayer;
 import org.slf4j.Logger;
 
 /**
- * ISOLATE: opt-in crash isolation of single regions, -Druby.isolate=on (off by default), part 1e only.
+ * ISOLATE: opt-in crash isolation of single regions, -Druby.isolate=on (off by default), free mode only.
  *
  * <p>Without it, a throw out of a region tick reaches RegionThread.run, which hands it to Global.fail; the Server thread throws it as a
  * ReportedException at the head of its next global tick, and the original runServer writes the crash report and stops the server, as
@@ -46,7 +46,7 @@ import org.slf4j.Logger;
  */
 public final class Isolate {
     private static final Logger LOG = LogUtils.getLogger();
-    /** Read once: off unless -Druby.isolate=on, and only with the region threads of part 1e. */
+    /** Read once: off unless -Druby.isolate=on, and only with region threads in free mode. */
     public static final boolean ON = Global.THREADS && "on".equals(System.getProperty(rustcore.RubyProperties.key("ruby.isolate"), "off").trim().toLowerCase(Locale.ROOT));
     /** More isolated regions than this since the start: the next one crashes the server as before. */
     static final int MAX = Math.max(1, Integer.getInteger(rustcore.RubyProperties.key("ruby.isolate.max"), 4));
@@ -60,7 +60,7 @@ public final class Isolate {
 
     private Isolate() {}
 
-    /** Server thread, when part 1e starts. */
+    /** Server thread, when free mode starts. */
     static void announce() {
         if (ON) LOG.warn("[free] -Druby.isolate=on: a region whose tick throws is frozen alone (at most {}, -Druby.isolate.max); its players are disconnected, the other regions run on", MAX);
     }
@@ -110,6 +110,24 @@ public final class Isolate {
         // A server that fails already crashes at the head of its next tick (Global.throwIfFailed); nothing to isolate then.
         if (isolated.get() == 0 || g.failed()) return;
         for (Failed f; (f = pending.poll()) != null; ) handle(g, f);
+        disconnectFrozen(g.server);
+    }
+
+    /**
+     * A region froze since the last window. Its crash report, disconnects and the level save need a full park (the save writes
+     * every chunk of the level, which with regions stopped mid-tick would save them half way through a tick), so the window waits for every
+     * tick end (Global).
+     */
+    static boolean hasPending() {
+        return ON && !pending.isEmpty();
+    }
+
+    /**
+     * Server thread, in a window held by the STOP: only the players in frozen regions are disconnected (no save); a freeze that
+     * came in after the window chose its path waits for the next window, which is a full park.
+     */
+    static void windowStopped(Global g) {
+        if (isolated.get() == 0 || g.failed()) return;
         disconnectFrozen(g.server);
     }
 

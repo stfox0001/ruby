@@ -25,7 +25,7 @@ import rustcore.mixin.free.ChunkMapAccess;
 import rustcore.region.Hooks;
 
 /**
- * Audits of mode turn (FreeCheck of the plan), every {@link Free#AUDIT} ticks after the phase, and a statistics line every
+ * Audits of mode turn, every {@link Free#AUDIT} ticks after the phase, and a statistics line every
  * {@link Free#REPORT} ticks. Each rule names what must hold; a broken one is logged with "[free] AUDIT" and counted.
  */
 final class FreeCheck {
@@ -49,6 +49,11 @@ final class FreeCheck {
 
     void afterPhase(boolean entities) {
         if (Free.AUDIT > 0 && fl.stamp % Free.AUDIT == 0) audit(entities);
+        if (Free.REPORT > 0 && fl.stamp % Free.REPORT == 0) report();
+    }
+
+    /** A window held by the STOP with regions stopped mid-tick: the report only, no audit (see FreeLevel.windowEnd). */
+    void reportOnly() {
         if (Free.REPORT > 0 && fl.stamp % Free.REPORT == 0) report();
     }
 
@@ -186,12 +191,15 @@ final class FreeCheck {
         fl.phaseNanos = 0;
         for (RegionData d : all) {
             if (d == fl.VOID) continue;
-            b.append(String.format("%n[free]   %s: sections %d, chunks %d, entities %d, tickers %d, ticked %d/s, %.2f ms/tick, moved %d+%d", d, d.region.sections().size(),
-                d.lastChunks, d.ents.size(), d.tickers.size(), (int) Math.round(d.entities / secs), d.ticks == 0 ? 0 : d.nanos / 1e6 / d.ticks, d.transfersBefore, d.transfersAfter));
-            d.nanos = 0;
-            d.ticks = 0;
-            d.entities = 0;
-            d.chunks = 0;
+            // d.ticks/d.nanos may still be written by a region thread after its last unit (RegionTick.run, same lock).
+            synchronized (d) {
+                b.append(String.format("%n[free]   %s: sections %d, chunks %d, entities %d, tickers %d, ticked %d/s, %.2f ms/tick, moved %d+%d", d, d.region.sections().size(),
+                    d.lastChunks, d.ents.size(), d.tickers.size(), (int) Math.round(d.entities / secs), d.ticks == 0 ? 0 : d.nanos / 1e6 / d.ticks, d.transfersBefore, d.transfersAfter));
+                d.nanos = 0;
+                d.ticks = 0;
+                d.entities = 0;
+                d.chunks = 0;
+            }
         }
         LOG.info(b.toString());
     }

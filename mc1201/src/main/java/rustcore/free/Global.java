@@ -13,7 +13,7 @@ import net.minecraft.world.level.chunk.ChunkAccess;
 import org.slf4j.Logger;
 
 /**
- * The Server thread's loop (plan sections 2 to 4, part 1d). With mode {@code window} (the default with -Druby.regions=free) the call
+ * The Server thread's loop. With mode {@code window} (the default with -Druby.regions=free) the call
  * of tickServer in runServer comes here, and one global tick is:
  * <ol>
  * <li>STOP: all regions park at their next safe point. While it waits, the Server thread keeps serving chunk steps.
@@ -21,48 +21,57 @@ import org.slf4j.Logger;
  * parts (border, weather, time, sleep, raids, custom spawners, dragon fight); block and fluid ticks, chunk ticking, block events,
  * entities, block entities, the chunk system and entity management are left out (rustcore.mixin.free.ServerLevelMixin).
  * <li>Release.
- * <li>The region ticks. Part 1d has no free ticking yet: they run one after another on the Server thread, but now outside the
- * window and through the gate (a tick, units, steps), as the pool threads of part 1e will.
+ * <li>The region ticks. In window mode they run one after another on the Server thread, outside the
+ * window and through the gate (a tick, units, steps), as pool threads do in free mode.
  * <li>Chunk part, without STOP: ServerChunkCache.tick(haveTime, false), which skips tickChunks, and entity management.
  * </ol>
  * Then the original waitUntilNextTick, which polls chunk work; the head of the chunk executor's pollTask runs queued steps first.
  *
- * <p>Chunk work that touches land runs as a step of the Server thread that enters the owner region of its section (plan section 4):
+ * <p>Chunk work that touches land runs as a step of the Server thread that enters the owner region of its section:
  * the async bodies of protoChunkToFullChunk, prepareTickingChunk and its sending part, scheduleUnload, onFullChunkStatusChange and
  * ChunkMap.save. A step runs at once if its owner can be entered and no older step of its section waits; otherwise it is queued.
  * The region tick on the Server thread is its "mate": a step may pass it, because both run on the same thread (in the original
  * these bodies also run in the middle of an entity, inside managedBlock or a ticket update).
+ *
+ * <p>In free modded mode (-Druby.free.window=park restores the full-park window): the window
+ * no longer always waits for every region's tick end. If every region parks within the grace (-Druby.free.windowGrace, 5 ms) the window
+ * is the full one as before; light loads and a single region always take that path. If StopRule and the budget allow it, every region is held by a STOP at its next
+ * safe point (item yields); those already at their tick end count as parked, the others as stopped mid-tick. The window then
+ * runs as before (mods see a world where nothing runs), but the tick-boundary upkeep (mail, land changes, eligible chunks, reseed) is
+ * done only for parked regions (the mob cap counts for all: nobody reads them at a safe point); a region stopped too long gets an owed
+ * park. A full park is still used in lockstep, while a reload started off the Server thread or an isolated region's report is pending,
+ * after a pins change, with cells or Carpet's spawn tracking, and on demand for a save or a reload on the Server thread (fullParkNow). StopBudget spaces requests by measured cost.
  */
 public final class Global implements Units {
     static final Logger LOG = LogUtils.getLogger();
-    /** Part 1e is on (mode free, the default with -Druby.regions=free): region ticks on pool threads, each region on its own clock. */
+    /** Mode free is on (the default with -Druby.regions=free): region ticks on pool threads, each region on its own clock. */
     public static final boolean THREADS = Free.ON && "free".equals(Free.MODE);
-    /** Part 1d or 1e: the window loop instead of the region phase inside the level tick (mode turn of part 1c). */
+    /** Window or free mode: the window loop instead of the region phase inside the level tick (mode turn). */
     public static final boolean WINDOW = Free.ON && ("window".equals(Free.MODE) || THREADS);
-    /** Pool threads of part 1e. */
+    /** Pool threads in free mode. */
     static final int POOL = Math.max(1, Integer.getInteger(rustcore.RubyProperties.key("ruby.free.threads"), 14));
     /** Time for the window queue per window. */
     private static final long QUEUE_BUDGET_NS = Long.getLong(rustcore.RubyProperties.key("ruby.free.queueMs"), 10L) * 1_000_000L;
-    /** A STOP that is not granted after this long is a bug in part 1d (nothing else runs); the server stops with the gate's waits. */
+    /** A STOP that is not granted after this long is a bug in window mode (nothing else runs); the server stops with the gate's waits. */
     private static final long STOP_LIMIT_NS = 60_000_000_000L;
     /**
-     * Part 1e: the longest park of the Server thread's wait loops (window park, shutdown). What it waits for unparks it: gate changes
+     * The longest park of the Server thread's wait loops (window park, shutdown). What it waits for unparks it: gate changes
      * (Gate.serverWaits), queued steps (Steps.add), chunk tasks (BlockableEventLoop.tell), a failed region (fail, Isolate.failed); the
      * park only bounds a missed wake. Windows rounds shorter parks up to 1 ms anyway.
      */
     private static final long WAIT_PARK_NS = 1_000_000L;
     /**
-     * Item 10: the Server thread's wait for the park ends as a hang only after this long without progress (-Druby.free.parkLimitMs,
+     * The Server thread's wait for the park ends as a hang only after this long without progress (-Druby.free.parkLimitMs,
      * default 60000, the original's max-tick-time), or after {@link #PARK_MAX_NS} in all. Progress: the regions' steps (RegionWatchdog),
      * the gate's grants and the chunk steps served. Without the region watchdog (stallMs=0) there are no steps, and the wait keeps the fixed
      * limit of {@link #STOP_LIMIT_NS}.
      */
     private static final long PARK_LIMIT_NS = Math.max(1L, Long.getLong(rustcore.RubyProperties.key("ruby.free.parkLimitMs"), 60_000L)) * 1_000_000L;
-    /** Item 10: the longest wait for the park even with progress (-Druby.free.parkMaxMs, default 600000; 0 = no cap). */
+    /** The longest wait for the park even with progress (-Druby.free.parkMaxMs, default 600000; 0 = no cap). */
     private static final long PARK_MAX_NS = Math.max(0L, Long.getLong(rustcore.RubyProperties.key("ruby.free.parkMaxMs"), 600_000L)) * 1_000_000L;
-    /** Item 10: a wait with progress that lasts this long is logged, and again after as long. */
+    /** A wait with progress that lasts this long is logged, and again after as long. */
     private static final long PARK_NOTE_NS = 10_000_000_000L;
-    /** Item 10: while the regions make progress, the original's next-tick time is kept at most this far behind (ServerTimes.keepAlive). */
+    /** While the regions make progress, the original's next-tick time is kept at most this far behind (ServerTimes.keepAlive). */
     static final long KEEP_BEHIND_MS = 10_000L;
     private static volatile Global current;
 
@@ -70,25 +79,268 @@ public final class Global implements Units {
     final Thread thread;
     public final Steps steps = new Steps();
     public final Gate gate;
-    /** The context of the region ticks; on the Server thread in part 1d. */
+    /** The context of the region ticks; on the Server thread in window mode. */
     final Ctx turn = new Ctx("Turn", false);
     public final WindowQueue queue = new WindowQueue();
-    /** Part 1e. */
+    /** Region scheduler in free mode. */
     Scheduler scheduler;
-    /** True while the Server thread loop of part 1e runs: tasks for the server go to the window queue. */
+    /** True while the Server thread loop of free mode runs: tasks for the server go to the window queue. */
     volatile boolean looping;
     /**
      * fix: true from the start of the region threads until they ended at stop. While true, a thread that does not hold a region does
      * not write its tick maps (RegionTicks mailbox, {@link #mayWrite}).
      */
     volatile boolean regionsRun;
-    /** Server thread only: inside the window of part 1e, with all regions held. Land changes are applied only then. */
-    boolean windowOpen;
+    /**
+     * Server thread only: inside the window of free mode. The Server thread may touch any region now (it holds every region parked at its
+     * tick end, or the STOP with some regions stopped at a safe point mid-tick); no region thread runs a unit and none holds a
+     * lane. What used to be "windowOpen" for the Server thread's own reads and writes (mailboxes, lanes, the level random, the window
+     * queue, the foreign write net) is this. Whether land may change is {@link #landOpen}.
+     */
+    boolean globalOpen;
+    /**
+     * Server thread only: land may change in this window (FreeLevel.op applies a change at once, the queued ones are drained), but in a
+     * window held by the STOP only for changes whose regions are all parked ({@link #parked}; LandQueue keeps the order). False in the
+     * upgrade wait of {@link #fullParkNow}, where regions run.
+     */
+    boolean landOpen;
+
+    // The window under a STOP at safe points.
+
+    /**
+     * -Druby.free.window=stop (default) or park (full-park window). Lockstep is always park. As the other switches
+     * (FreeSwitches): off/false/0/no also mean park, on/true/1/yes stop, and any other value is reported and gives park, so a mistyped
+     * value never leaves the new path on unnoticed.
+     */
+    static final boolean STOP_WINDOW = windowStop();
+    /** -Druby.free.windowGrace=ms (default 5): how long the window waits for every region's tick end before it asks the STOP. */
+    static final long GRACE_NS = Math.max(0L, Long.getLong(rustcore.RubyProperties.key("ruby.free.windowGrace"), 5L)) * 1_000_000L;
+    /** -Druby.free.owedParkMs (default 250): a region stopped mid-tick without upkeep for longer gets an owed park. */
+    static final long OWED_NS = Math.max(0L, Long.getLong(rustcore.RubyProperties.key("ruby.free.owedParkMs"), 250L)) * 1_000_000L;
+    /** -Druby.free.stopBudget=percent (default 15): the share of a stopped region's time STOPs may take (StopBudget). */
+    static final double STOP_SHARE = stopShare();
+    private final StopBudget budget = new StopBudget(STOP_SHARE);
+    /**
+     * -Druby.free.stopRule=off asks the STOP after the grace whenever the budget allows.
+     * Default: interrupt only an isolated straggler with cheap windows.
+     */
+    static final boolean STOP_RULE = !"off".equalsIgnoreCase(System.getProperty(rustcore.RubyProperties.key("ruby.free.stopRule"), "on").trim());
+    private final StopRule stopRule = new StopRule();
+    /** Regions stopped mid-tick in the current window (identity set), empty outside such a window and in a full one. Server thread. */
+    private java.util.Set<Region> stopped = java.util.Set.of();
+    /** Why the next window must be a full park (a pins change seen in a STOP window), or null. Server thread. */
+    private String fullParkWhy;
+    /**
+     * Resource reloads (MinecraftServer.reloadResources) started off the Server thread and not finished yet: their apply runs later as a
+     * server task in a window, which must then be a full park. A reload on the Server thread finishes inside the call (managedBlock), under
+     * the upgrade of {@link #fullParkNow}, and is never counted here.
+     */
+    private static final java.util.concurrent.atomic.AtomicInteger RELOADS = new java.util.concurrent.atomic.AtomicInteger();
+    // Window STOP report (-Druby.report=on), Server thread, since the last report.
+    private long s2Grace, s2Full, s2Stop, s2StopEmpty, s2Upgrades, s2UpgradeNanos, s2Refused, s2StopLatency, s2StopLatencyMax, s2Mid, s2MidMax, s2Owed,
+        s2Deferred, s2DeferredMax, s2WindowNanos, s2Declined;
+    /** This global tick: the STOP was not asked because no region needed it (StopRule), or because of the budget. Server thread. */
+    private boolean declinedNow, throttledNow;
+    private final java.util.HashMap<String, Long> s2ParkWhy = new java.util.HashMap<>();
+    private long s2Since = System.nanoTime();
+
+    private static boolean windowStop() {
+        String raw = System.getProperty(rustcore.RubyProperties.key("ruby.free.window"));
+        if (raw == null) return true;
+        switch (raw.trim().toLowerCase(java.util.Locale.ROOT)) {
+            case "", "stop", "on", "true", "1", "yes":
+                return true;
+            case "park", "off", "false", "0", "no":
+                return false;
+            default:
+                LOG.warn("[free] unknown value -Druby.free.window={}: the full park is used (accepted: stop, park)", raw);
+                return false;
+        }
+    }
+
+    private static double stopShare() {
+        String v = System.getProperty(rustcore.RubyProperties.key("ruby.free.stopBudget"), "15").trim();
+        if (v.endsWith("%")) v = v.substring(0, v.length() - 1).trim();
+        double share;
+        try {
+            share = Double.parseDouble(v) / 100.0;
+        } catch (NumberFormatException e) {
+            share = Double.NaN;
+        }
+        // NaN and the infinities parse but would turn the budget off (StopBudget casts the gap to 0): handled as a parse error.
+        if (!Double.isFinite(share)) {
+            LOG.warn("[free] -Druby.free.stopBudget={} is not a percent; using 15", v);
+            return 0.15;
+        }
+        return share;
+    }
+
+    /** A window held by the STOP with regions stopped mid-tick is open (Server thread). */
+    boolean stopWindow() {
+        return !stopped.isEmpty();
+    }
+
+    /** Is this region parked at its tick end in the current window (always true in a full window and for VOID)? */
+    boolean parked(Region r) {
+        return !stopped.contains(r);
+    }
+
+    /** Are all these regions parked in the current window? */
+    boolean allParked(java.util.Collection<Region> rs) {
+        if (stopped.isEmpty()) return true;
+        for (Region r : rs) if (stopped.contains(r)) return false;
+        return true;
+    }
+
+    /** The next window must be a full park (Server thread; a pins change seen in a window held by the STOP). */
+    void fullParkNext(String why) {
+        if (fullParkWhy == null) fullParkWhy = why;
+    }
+
+    /**
+     * Why this global tick's window may not use the STOP, or null if it may. Lockstep always parks (bit for bit); so do the flag,
+     * the scheduler's lockstep test mode, cells (their presence counts on the per-level visible queue, which a partial count would leave
+     * stale for a stopped region), Carpet's spawn tracking (its window cycle sums every region's chunks), a pending isolated region (its
+     * window saves the level), a pending resource reload started off the Server thread (its apply runs in a window), a pins change seen
+     * in an earlier window, and a server with fewer than two regions (nothing to decouple: today's path unchanged).
+     */
+    private String parkOnly() {
+        if (!STOP_WINDOW) return "flag";
+        if (Lockstep.on() || scheduler.lockstep) return "lockstep";
+        if (rustcore.region.FreeCells.ON) return "cells";
+        if (Carpet.SPAWN_TRACKING) return "carpet";
+        if (Isolate.hasPending()) return "isolate";
+        if (RELOADS.get() > 0) return "reload";
+        if (fullParkWhy != null) return fullParkWhy;
+        if (lastLive.size() < 2) return "one region";
+        if (STOP_RULE) {
+            if (!stopRule.cheap(Scheduler.PERIOD)) return "window cost or recovery";
+            if (StopRule.multipleHeavy(lastLive, d -> d.ownMean, Scheduler.PERIOD)) return "multiple heavy regions";
+        }
+        return null;
+    }
+
+    /**
+     * Hooks at the head of MinecraftServer.saveEverything/saveAllChunks, ServerLevel.save and MinecraftServer.reloadResources (Server
+     * thread): inside a window held by the STOP, the window becomes a full park first. Every region stopped mid-tick runs to its tick end
+     * (the Server thread waits for them, serving chunk steps, as the park does), then the window goes on with every region parked: the save
+     * writes no chunk, entity or block entity list half way through a tick, and a reload never changes tags or recipes under a region in
+     * the middle of its tick. Not inside a step body (the step may hold a region a stopped region needs to reach its tick end); there the
+     * save runs under the STOP, as a save step at a safe point does (counted).
+     */
+    public static void fullParkNow(String why) {
+        Global g = current;
+        if (g == null || !THREADS || Thread.currentThread() != g.thread || !g.globalOpen || g.stopped.isEmpty()) return;
+        g.upgrade(why);
+    }
+
+    /**
+     * MinecraftServer.reloadResources returned this future; until it completes (after its apply ran) every window is a full park.
+     * Only a reload started off the Server thread is still pending here (on the Server thread vanilla waits for it inside the call).
+     */
+    public static void reloadStarted(java.util.concurrent.CompletableFuture<?> f) {
+        if (f == null || f.isDone() || !THREADS) return;
+        RELOADS.incrementAndGet();
+        f.whenComplete((v, t) -> RELOADS.decrementAndGet());
+    }
+
+    /** Set when an upgrade threw before it held every region; tickFree throws after the window body (a caller may have swallowed it). */
+    private boolean upgradeFault;
+
+    private void upgrade(String why) {
+        if (gate.inStep()) {
+            s2Refused++;
+            return;
+        }
+        long t0 = System.nanoTime();
+        // The stopped regions now run to their tick end while the rest of tickServer waits. Their chunk unit asks the
+        // mob cap, which runs the spawn-distance tracker's queued updates on the region thread (DistanceManager.hasPlayersNearby ->
+        // runAllUpdates), and this window's body already queued some (player moves, teleports: addPlayer/removePlayer). Two region threads,
+        // or one and this thread's chunk work in serve() (ServerChunkCache.pollTask -> runDistanceManagerUpdates), then ran the same
+        // updates at once and broke its queue (LongLinkedOpenHashSet AIOOBE). So the updates run here first, while every region is still
+        // held; during the wait no player tracker change runs (globalOpen is false: PlayerTicketMixin queues them for the window).
+        // Every level, also one without a FreeLevel, as before the window's release.
+        for (ServerLevel level : server.getAllLevels()) FreeLevel.quietSpawnTracker(level);
+        globalOpen = false;
+        landOpen = false;
+        boolean taken = false;
+        boolean was = gate.serverWaits;
+        gate.serverWaits = true;
+        try {
+            gate.stopToPark();
+            // The same patience as the window park: a stopped region that is slow but working is waited for, only a
+            // wait without progress is a hang, and the original's watchdog does not take the wait for a hung tick. Without the region
+            // watchdog the fixed limit, as the park.
+            Patience pat = patience;
+            if (pat != null) pat.begin(progress(), t0);
+            while (!gate.tryTakeAll()) {
+                serve();
+                throwIfFailed();
+                long now = System.nanoTime();
+                if (pat == null) {
+                    if (now - t0 > STOP_LIMIT_NS) {
+                        logRegionThreads();
+                        throw new IllegalStateException("[free] regions stopped mid-tick did not reach their tick end for a " + why + " in 60 s: " + gate.waits());
+                    }
+                } else {
+                    if (pat.check(progress(), now) == Patience.Verdict.STALLED) {
+                        logRegionThreads();
+                        throw new IllegalStateException(String.format(java.util.Locale.ROOT, "[free] regions stopped mid-tick did not reach their tick end for a %s in %.0f s: %s; %s",
+                            why, pat.waited(now) / 1e9, pat.capped() ? "still working, but past -Druby.free.parkMaxMs" : String.format(java.util.Locale.ROOT,
+                                "no progress for %.0f s (-Druby.free.parkLimitMs)", pat.idle(now) / 1e9), gate.waits()));
+                    }
+                    if (now - t0 > PARK_NOTE_NS / 2) ((ServerTimes) server).rustcore$keepAlive(KEEP_BEHIND_MS);
+                }
+                LockSupport.parkNanos(this, WAIT_PARK_NS);
+            }
+            // A stopped region whose tick threw published its failure before its endTick, so the take above can
+            // succeed with the failure set (its catch waited for the STOP to go back, Gate.failing): the server ends here, before the rest
+            // of this window's body, as the park ends before a window. The window's finally releases every region.
+            throwIfFailed();
+            taken = true;
+        } finally {
+            gate.serverWaits = was;
+            // Only with every region held. A failure or a hang above throws, and a caller may swallow it
+            // (Commands.performCommand for /save-all and /reload): the window then stays closed (the Server thread holds no region now)
+            // and tickFree throws right after the window body (upgradeFault).
+            if (taken) {
+                globalOpen = true;
+                landOpen = true;
+            } else {
+                upgradeFault = true;
+            }
+        }
+        stopped = java.util.Set.of();
+        // Player ticket changes queued during the wait (globalOpen was false) run now, before the save
+        // or reload, as at the start of a window.
+        if (!Lockstep.on()) for (ServerLevel level : server.getAllLevels()) FreeLevel.drainPlayerTickets(level);
+        // Every region is held at its tick end now: what windowBegin left behind the stopped regions (their posted tick writes,
+        // the land changes queued behind them or during this wait) runs now, in order, as in a full window; later changes of this window
+        // then apply at once (FreeLevel.op) without overtaking older ones.
+        for (ServerLevel level : server.getAllLevels()) {
+            FreeLevel fl = FreeLevel.of(level);
+            if (fl != null) fl.afterUpgrade();
+        }
+        s2Upgrades++;
+        s2UpgradeNanos += System.nanoTime() - t0;
+        s2ParkWhy.merge("upgraded for " + why, 1L, Long::sum);
+    }
+    /**
+     * Shadow audit (-Druby.report=on only): when the Server thread began to wait for the park of this window (System.nanoTime),
+     * 0 outside the wait. Region threads read it inside their tick, before endTick (RegionReport.park).
+     */
+    volatile long parkAskAt;
+    /** Shadow audit, Server thread: the ask of the current (or last) window's park, kept through the window. */
+    private long windowAsk;
+    /** Server thread, per global tick: why this window may not use the STOP (null: it may), when the STOP was asked (0: not), what it found. */
+    private String parkWhy;
+    private long stopAsk;
+    private List<Region> stoppedList;
     private volatile Throwable failure;
     private volatile String failedIn;
     private final java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicLong> stopReasons = new java.util.concurrent.ConcurrentHashMap<>();
     private long parkNanos, longestPark, serveRuns, leafServer;
-    /** Item 14 (diagnosis): the park until the last region ended its tick, and after; serve calls in the park, their time and the longest. */
+    /** The park until the last region ended its tick, and after; serve calls in the park, their time and the longest. */
     private long parkRegionsNanos, parkLagNanos, parkServeNanos, longestServe, parkTasks;
     /** Server tasks that still reached the server's own queue after the switch and ran in a window (tellWindow). */
     private long slipped;
@@ -103,13 +355,13 @@ public final class Global implements Units {
     private long reportGrants, reportWaits;
     /** Window sub-timers (FreeLevel.eligible: the holder walk and spawn checks; spawnChunks), summed until the next report. */
     long eligibleNanos, spawnChunksNanos;
-    /** A0: the window queue's counters at the last report (they are cumulative). */
+    /** The window queue's counters at the last report (they are cumulative). */
     private long reportRan, reportLate;
-    /** Item 10: the wait for the park, measured from the last progress; null without the region watchdog. */
+    /** The wait for the park, measured from the last progress; null without the region watchdog. */
     private final Patience patience = RegionWatchdog.ON ? new Patience(PARK_LIMIT_NS, PARK_NOTE_NS, PARK_MAX_NS) : null;
-    /** Item 10: the regions published in the last window (Server thread). */
+    /** The regions published in the last window (Server thread). */
     private List<RegionData> lastLive = List.of();
-    /** Item 10: waits for the park that went on past the note period, and the longest one, summed until the next report. */
+    /** Waits for the park that went on past the note period, and the longest one, summed until the next report. */
     private long longParks, longestLongPark;
 
     private Global(MinecraftServer server) {
@@ -137,7 +389,21 @@ public final class Global implements Units {
         return current;
     }
 
-    /** Pool threads of part 1e; 0 when region ticks run in turn on the Server thread. */
+    /** Window sub-timers for the hooks outside this package (a constant: the JIT drops the hook body without -Druby.report=on). */
+    public static boolean reportOn() {
+        return WindowTimes.ON;
+    }
+
+    public static final int MARK_SERVER_PRE = WindowTimes.SERVER_PRE, MARK_FUNCTIONS = WindowTimes.FUNCTIONS, MARK_LEVEL_EVENTS = WindowTimes.LEVEL_EVENTS,
+        MARK_LEVEL_TICK = WindowTimes.LEVEL_TICK, MARK_CONNECTIONS = WindowTimes.CONNECTIONS, MARK_PLAYERS = WindowTimes.PLAYERS,
+        MARK_CHILDREN_REST = WindowTimes.CHILDREN_REST;
+
+    /** A window sub-timer mark from a tick hook; counts only on the Server thread inside the window. */
+    public static void windowMark(int part) {
+        WindowTimes.markIfWindow(part);
+    }
+
+    /** Pool threads in free mode; 0 when region ticks run in turn on the Server thread. */
     int poolSize() {
         return THREADS && scheduler != null ? scheduler.size : 0;
     }
@@ -182,9 +448,22 @@ public final class Global implements Units {
         return never == null && !lanWait;
     }
 
-    /** Part 1e runs: region threads tick (or are about to). The hooks only part 1e needs check this, not THREADS alone. */
+    /** Free mode runs: region threads tick (or are about to). The hooks only free mode needs check this, not THREADS alone. */
     public static boolean threadsOn() {
         return THREADS && active;
+    }
+
+    /**
+     * May the current thread change DistanceManager's player trackers (addPlayer/removePlayer, which queue updates
+     * of the spawn-distance tracker that region threads run through the mob cap) now? Always outside modded free mode (no region threads,
+     * before they start, after they stopped) and in lockstep (unchanged). In modded free mode only on the Server thread inside a window
+     * (every region held: parked, or stopped by the STOP); not during the park or STOP wait, an upgrade wait (fullParkNow) or the chunk
+     * part, where regions run. PlayerTicketMixin queues the changes elsewhere, and the window runs them.
+     */
+    public static boolean playerTrackersFree() {
+        Global g = current;
+        if (g == null || !THREADS || !active || !g.regionsRun || Lockstep.on()) return true;
+        return Thread.currentThread() == g.thread && g.globalOpen;
     }
 
     /** One line for /ruby region status; only reads the state. */
@@ -202,7 +481,7 @@ public final class Global implements Units {
 
     /**
      * The verdict now, never waiting (it used to wait up to 600 s while the first level was made). YES: the static checks 1 to 3 and 5
-     * passed and their result fits the files (a fresh scan, or the scan cache after the hashes of the files confirmed it) and, in part 1e,
+     * passed and their result fits the files (a fresh scan, or the scan cache after the hashes of the files confirmed it) and, in free mode,
      * start-up check 4 passed; without -Druby.scan=on always YES. PENDING while one of them is not known. NO when one failed, on an
      * integrated server, and ever after in this run (one log line says why): the server stays as with -Druby.regions=off. LAN: an
      * integrated server that is not opened to LAN yet (see {@link #lanGate}); nothing is decided for good.
@@ -261,7 +540,7 @@ public final class Global implements Units {
     private static synchronized Verdict refuse(String why) {
         if (never == null) {
             never = why;
-            LOG.warn("[free] 本次無法啟用分區，維持 {} 單執行緒模式。原因為 {}",
+            LOG.warn("[free] Free regions could not be enabled; staying in {} single-threaded mode. Reason: {}",
                 rustcore.Platform.get().name().equals("fabric") ? "Fabric" : "Forge", why);
         }
         return Verdict.NO;
@@ -378,7 +657,7 @@ public final class Global implements Units {
 
     // The loop.
 
-    /** T3: before the park timeout ends the server, where each region thread is (its region and stack), so a hang shows its place. */
+    /** Before the park timeout ends the server, where each region thread is (its region and stack), so a hang shows its place. */
     private static void logRegionThreads() {
         for (java.util.Map.Entry<Thread, StackTraceElement[]> e : Thread.getAllStackTraces().entrySet()) {
             if (!(e.getKey() instanceof RegionThread)) continue;
@@ -445,16 +724,16 @@ public final class Global implements Units {
         RegionReport.window(server);
     }
 
-    // Part 1e.
+    // Free mode.
 
     /**
-     * One global tick of part 1e. In lockstep, tickLevel releases and rejoins a batch
+     * One global tick of free mode. In lockstep, tickLevel releases and rejoins a batch
      * inside each level tick. Otherwise region ticks run on the pool all the time; this thread only asks them to park at the end of their tick
      * for the window (those behind schedule first), runs the window with all of them held, and then the chunk part without them.
      */
     private void tickFree(MinecraftServer server, BooleanSupplier haveTime) {
         if (scheduler == null) {
-            // SC23: start-up check 4 ran on the pure levels (only the mod side). It runs again now, with FreeLevel installed and no region
+            // Start-up check 4 ran on the pure levels (only the mod side). It runs again now, with FreeLevel installed and no region
             // thread started yet. A contained add in lockstep is flushed at the level barrier.
             // Tasks for the server go to the window queue from now on; those that came in before (packets of players online before the
             // late start, server.execute) run here once, before any region thread starts, as the original would run them now.
@@ -488,13 +767,47 @@ public final class Global implements Units {
             if (pat != null) pat.begin(progress(), t0);
             boolean noted = false;
             gate.lastParkAt = 0;
+            if (RegionReport.ON && !Lockstep.on()) parkAskAt = t0;
+            // After the grace, a STOP at safe points instead of the wait for every tick end (when allowed this tick and by the budget).
+            parkWhy = Lockstep.on() ? "lockstep" : parkOnly();
+            stopAsk = 0;
+            stoppedList = null;
+            throttledNow = false;
+            declinedNow = false;
+            try {
             while (true) {
-                if (!all) all = gate.windowPark(false);
-                if (all && gate.tryTakeAll()) break;
+                if (stopAsk == 0) {
+                    if (!all) all = gate.windowPark(false);
+                    if (all && gate.tryTakeAll()) break;
+                    if (parkWhy == null) {
+                        long now = System.nanoTime();
+                        if (now - t0 >= GRACE_NS) {
+                            if (STOP_RULE && !stopHelps(now)) {
+                                // Recheck as peers finish or the last running tick overruns.
+                                if (!declinedNow) {
+                                    declinedNow = true;
+                                    s2Declined++;
+                                }
+                            } else if (budget.allows(now)) {
+                                // Every region is asked to park (none begins a new tick) and to stop at its next safe point.
+                                gate.windowPark(true);
+                                all = true;
+                                gate.wantWindowStop();
+                                stopAsk = now;
+                            } else if (!throttledNow) {
+                                throttledNow = true;
+                                budget.throttled++;
+                            }
+                        }
+                    }
+                }
+                if (stopAsk != 0 && (stoppedList = gate.tryStopWindow()) != null) break;
                 stopWaits++;
                 long s0 = System.nanoTime();
                 boolean taken;
-                if (PARK_SERVE_ONE) {
+                if (stopAsk != 0) {
+                    taken = serveInStop();
+                } else if (PARK_SERVE_ONE) {
                     taken = serveInPark(all);
                     if (!all) all = gate.windowPark(false);
                 } else {
@@ -513,7 +826,7 @@ public final class Global implements Units {
                         throw new IllegalStateException("[free] regions did not park in 60 s: " + gate.waits());
                     }
                 } else {
-                    // Item 10: a region that is slow but working (25k items in one tick) is waited for; only a wait without progress is a
+                    // A region that is slow but working (25k items in one tick) is waited for; only a wait without progress is a
                     // hang. The stacks of every region thread go to the log first, as before.
                     Patience.Verdict v = pat.check(progress(), now);
                     if (v == Patience.Verdict.STALLED) {
@@ -536,6 +849,10 @@ public final class Global implements Units {
                 }
                 LockSupport.parkNanos(this, WAIT_PARK_NS);
             }
+            } finally {
+                // A STOP asked and not taken (a throw while waiting) is withdrawn, or every region would stay held at its safe point.
+                if (stopAsk != 0 && stoppedList == null) gate.cancelWindowStop();
+            }
             // a region that failed may have parked last, so the take succeeded (taken, or tryTakeAll above) with the failure
             // already set: no window then, the server ends with it.
             if (failure != null) {
@@ -552,19 +869,39 @@ public final class Global implements Units {
             gate.serverWaits = false;
         }
         long t1 = System.nanoTime();
-        // Item 14 (diagnosis): the park split into the time until the last region ended its tick and the time after, when all regions
+        if (RegionReport.ON && !Lockstep.on()) {
+            parkAskAt = 0;
+            windowAsk = t0;
+            WindowTimes.park(t0, t1, gate.lastParkAt, lastLive);
+            WindowTimes.begin(t1);
+        }
+        // The park split into the time until the last region ended its tick and the time after, when all regions
         // waited for this thread (a serve call that was still running, or the park's sleep).
         long lp = gate.lastParkAt;
         long regionsDone = lp > t0 ? Math.min(lp, t1) : t0;
         parkRegionsNanos += regionsDone - t0;
         parkLagNanos += t1 - regionsDone;
-        windowOpen = true;
+        // Which regions are stopped mid-tick in this window (none after a full park, or when the STOP found every region parked).
+        int midTick = stoppedList == null ? 0 : stoppedList.size();
+        stopped = midTick == 0 ? java.util.Set.of() : java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        if (midTick > 0) stopped.addAll(stoppedList);
+        if (midTick == 0) fullParkWhy = null; // every region was parked: this window applies what a pins change asked for
+        stage2Count(t0, t1, midTick);
+        List<Region> owed = List.of();
+        globalOpen = true;
+        landOpen = true;
         try {
             // ISOLATE: regions frozen since the last window (crash report, disconnects, save, fresh thread), players in frozen land.
-            if (Isolate.ON) Isolate.window(this);
+            // With regions stopped mid-tick only the disconnects (a pending freeze made this a full park; one that came after waits).
+            if (Isolate.ON) {
+                if (stopWindow()) Isolate.windowStopped(this);
+                else Isolate.window(this);
+            }
+            if (WindowTimes.ON) WindowTimes.mark(WindowTimes.ISOLATE);
             for (ServerLevel level : server.getAllLevels()) {
                 FreeLevel fl = FreeLevel.of(level);
                 if (fl != null) fl.windowBegin();
+                else FreeLevel.drainPlayerTickets(level); // PlayerTicketMixin queues for every level
             }
             // Tasks that reached the server's own queue after the switch (a thread that read looping as false late): they never run
             // outside the window (pollWindow), and run here first, in order. Such a task can still arrive while the window runs, after a
@@ -572,12 +909,27 @@ public final class Global implements Units {
             // window task (WindowQueue.run).
             slipped += WindowQueue.drainServer(server);
             if (!Lockstep.on()) {
-                queue.run(server, QUEUE_BUDGET_NS, true);
+                LandWait.queue(true);
+                try {
+                    queue.run(server, QUEUE_BUDGET_NS, true);
+                } finally {
+                    LandWait.queue(false);
+                }
             } else {
                 round.begin();
                 lastLive = new java.util.ArrayList<>();
             }
+            if (WindowTimes.ON) WindowTimes.mark(WindowTimes.QUEUE);
             server.tickServer(haveTime);
+            AutosaveSpread.end();
+            if (stopped.isEmpty()) AutosaveSpread.data(server);
+            if (upgradeFault) {
+                // A full park for a save or reload threw (a region failed or hung) and a caller swallowed it.
+                upgradeFault = false;
+                throwIfFailed();
+                throw new IllegalStateException("[free] regions stopped mid-tick did not reach their tick end for a save or reload in this window");
+            }
+            if (WindowTimes.ON) WindowTimes.mark(WindowTimes.SERVER_POST);
             if (Lockstep.on()) {
                 // Includes server-side commands after a level has already ticked.
                 finishTransfers();
@@ -590,22 +942,49 @@ public final class Global implements Units {
                     fl.windowEnd();
                     collect(fl, live);
                 }
+                // The report's own work (its 30 s log lines) is its own window part, not collect+publish.
+                if (WindowTimes.ON) WindowTimes.mark(WindowTimes.PUBLISH);
                 RegionReport.window(server);
+                if (WindowTimes.ON) WindowTimes.mark(WindowTimes.REPORT);
                 lastLive = live;
                 scheduler.publish(live);
+                if (WindowTimes.ON) WindowTimes.mark(WindowTimes.PUBLISH);
+                owed = owedParks();
+                // The spawn-distance trackers of every level are quiet as the very last step before the release
+                // (FreeLevel.quietSpawnTracker), whatever ran after a level's own windowEnd (other levels' windowEnd, the report, publish,
+                // owedParks) and for levels without a FreeLevel. One queue test per level when nothing is queued.
+                for (ServerLevel level : server.getAllLevels()) FreeLevel.quietSpawnTracker(level);
             }
         } finally {
-            windowOpen = false;
-            gate.releaseWindow();
-            scheduler.windowEnded(System.nanoTime());
+            AutosaveSpread.end();
+            if (WindowTimes.ON) WindowTimes.end(System.nanoTime());
+            globalOpen = false;
+            landOpen = false;
+            stopped = java.util.Set.of();
+            gate.releaseWindow(owed);
+            long released = System.nanoTime();
+            if (stopAsk != 0) {
+                // A STOP that was upgraded to a full park still stopped its regions until the upgrade (counted at its cost to them).
+                budget.stopped(stopAsk, released, midTick);
+                if (RegionReport.ON) s2WindowNanos += released - t1;
+            }
+            if (STOP_RULE && STOP_WINDOW) stopRule.record(released - t1, midTick > 0);
+            scheduler.windowEnded(released);
             scheduler.wake();
         }
         long t2 = System.nanoTime();
         ProfilerFiller p = server.getProfiler();
         p.push("rustcore-chunks");
-        for (ServerLevel level : server.getAllLevels()) {
-            FreeLevel fl = FreeLevel.of(level);
-            if (fl != null && !Lockstep.on()) fl.chunkPartFree(haveTime);
+        // Queued steps are tried again only after the chunk part (the park, waitUntilNextTick and the chunk executor's pollTask
+        // serve them at once otherwise), so the gate refuses item yields while a step holds the region back until then (Gate.stepsDeferred).
+        gate.stepsDeferred(true);
+        try {
+            for (ServerLevel level : server.getAllLevels()) {
+                FreeLevel fl = FreeLevel.of(level);
+                if (fl != null && !Lockstep.on()) fl.chunkPartFree(haveTime);
+            }
+        } finally {
+            gate.stepsDeferred(false);
         }
         stepsPolled += steps.poll(gate, null);
         p.pop();
@@ -627,6 +1006,75 @@ public final class Global implements Units {
         if (Free.REPORT > 0 && server.getTickCount() % Free.REPORT == 0) report();
     }
 
+    /**
+     * In a full window, for a task that only waits (LandWait): closes the window, so the regions tick on, until the task is ready, then
+     * takes every region again. Chunk work goes on here as it does between two windows.
+     */
+    void pause(BooleanSupplier ready, long limitNanos) {
+        List<RegionData> live = new java.util.ArrayList<>();
+        for (ServerLevel level : server.getAllLevels()) {
+            FreeLevel fl = FreeLevel.of(level);
+            if (fl == null) continue;
+            fl.windowEnd();
+            fl.random.takeOver();
+            List<Region> rs = fl.land.regions();
+            fl.random.sole = rs.size() == 1;
+            for (Region r : rs) {
+                RegionData d = (RegionData) r.game;
+                // The seed of this tick is taken (collect, at the last window's end or at the end of this one).
+                d.random.setSeed(RandomState.regionSeed(fl.random.levelSeed() ^ ++LandWait.count * 0x9E3779B97F4A7C15L, server.getTickCount(), r.id));
+                d.upkeepAt = System.nanoTime();
+                live.add(d);
+            }
+        }
+        lastLive = live;
+        scheduler.publish(live);
+        for (ServerLevel level : server.getAllLevels()) FreeLevel.quietSpawnTracker(level);
+        long t0 = System.nanoTime();
+        if (WindowTimes.ON) WindowTimes.end(t0);
+        globalOpen = false;
+        landOpen = false;
+        gate.releaseWindow(List.of());
+        scheduler.windowEnded(t0);
+        scheduler.wake();
+        gate.serverWaits = true;
+        try {
+            while (!ready.getAsBoolean() && System.nanoTime() - t0 < limitNanos) {
+                stepsPolled += steps.poll(gate, null);
+                boolean any = false;
+                for (ServerLevel level : server.getAllLevels()) if (level.getChunkSource().pollTask()) {
+                    serveRuns++;
+                    any = true;
+                }
+                throwIfFailed();
+                if (!any) LockSupport.parkNanos(this, 100_000L);
+            }
+        } finally {
+            // Whatever happened, the caller goes on inside the window.
+            long p0 = System.nanoTime();
+            gate.windowPark(true);
+            while (!gate.tryTakeAll()) {
+                if (serveInPark(true)) break;
+                if (System.nanoTime() - p0 > STOP_LIMIT_NS) {
+                    logRegionThreads();
+                    throw new IllegalStateException("[free] regions did not park in 60 s after a wait for land: " + gate.waits());
+                }
+                LockSupport.parkNanos(this, WAIT_PARK_NS);
+            }
+            gate.serverWaits = false;
+            globalOpen = true;
+            landOpen = true;
+            ((ServerTimes) server).rustcore$keepAlive(KEEP_BEHIND_MS);
+            if (WindowTimes.ON) WindowTimes.begin(System.nanoTime());
+        }
+        throwIfFailed();
+        for (ServerLevel level : server.getAllLevels()) {
+            FreeLevel fl = FreeLevel.of(level);
+            if (fl != null) fl.windowBegin();
+            else FreeLevel.drainPlayerTickets(level);
+        }
+    }
+
     final TickRound round = new TickRound();
     private boolean inBatch;
 
@@ -636,11 +1084,101 @@ public final class Global implements Units {
         fl.random.sole = rs.size() == 1;
         long seed = fl.random.levelSeed();
         int tick = server.getTickCount();
+        long now = System.nanoTime();
         for (Region r : rs) {
             RegionData d = (RegionData) r.game;
-            d.random.setSeed(RandomState.regionSeed(seed, tick, r.id));
+            // A region stopped mid-tick keeps drawing the numbers it was seeded with at its last upkeep (reseeding it half way
+            // through a tick would change what the rest of that tick draws); it is reseeded at its next parked window.
+            if (parked(r)) {
+                d.random.setSeed(RandomState.regionSeed(seed, tick, r.id));
+                d.upkeepAt = now;
+            }
             live.add(d);
         }
+    }
+
+    /**
+     * End of a window held by the STOP: the regions stopped mid-tick that must join the next window parked (they stay asked to park
+     * after the release, end their current tick and wait at its end): those that keep queued land changes back (FreeLevel.landBlockers),
+     * and those without upkeep for longer than -Druby.free.owedParkMs.
+     */
+    private List<Region> owedParks() {
+        if (!stopWindow()) return List.of();
+        java.util.Set<Region> blockers = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        int deferred = 0;
+        for (ServerLevel level : server.getAllLevels()) {
+            FreeLevel fl = FreeLevel.of(level);
+            if (fl == null) continue;
+            blockers.addAll(fl.landBlockers());
+            deferred += fl.landPending();
+        }
+        long now = System.nanoTime();
+        List<Region> owed = new java.util.ArrayList<>();
+        for (Region r : stopped) {
+            if (r.retired() || !(r.game instanceof RegionData d)) continue;
+            if (blockers.contains(r) || now - d.upkeepAt > OWED_NS) owed.add(r);
+        }
+        s2Owed += owed.size();
+        s2Deferred += deferred;
+        s2DeferredMax = Math.max(s2DeferredMax, deferred);
+        return owed;
+    }
+
+    /** Volatile timing hints only. Gate still checks ownership and failures under its lock. */
+    private boolean stopHelps(long now) {
+        boolean found = false;
+        for (RegionData d : lastLive) {
+            long began = d.tickBegan;
+            if (began == 0) continue;
+            if (found || !stopRule.straggler(d.ownMean, began, now, Scheduler.PERIOD)) return false;
+            found = true;
+        }
+        return found;
+    }
+
+    /** Window STOP report: which path this window took. */
+    private void stage2Count(long t0, long t1, int midTick) {
+        if (!RegionReport.ON || Lockstep.on()) return;
+        if (stoppedList != null) {
+            s2Stop++;
+            if (midTick == 0) s2StopEmpty++;
+            long lat = t1 - stopAsk;
+            s2StopLatency += lat;
+            s2StopLatencyMax = Math.max(s2StopLatencyMax, lat);
+            s2Mid += midTick;
+            s2MidMax = Math.max(s2MidMax, midTick);
+        } else if (t1 - t0 < GRACE_NS) {
+            s2Grace++;
+        } else {
+            s2Full++;
+            s2ParkWhy.merge(parkWhy != null ? parkWhy : throttledNow ? "budget" : declinedNow ? "no isolated straggler" : "quick park", 1L, Long::sum);
+        }
+    }
+
+    /** Window STOP report line (RegionReport.window, every 30 s with -Druby.report=on); resets. */
+    String stage2Report() {
+        long now = System.nanoTime();
+        double secs = Math.max(1e-9, (now - s2Since) / 1e9);
+        long windows = s2Grace + s2Full + s2Stop;
+        long st = Math.max(1, s2Stop);
+        StringBuilder b = new StringBuilder(String.format(java.util.Locale.ROOT,
+            "[report] Stage 2 window (-Druby.free.window=%s, grace %d ms, budget %.0f%%, owed park %d ms): %d windows over %.0f s = %.1f Hz global tick; "
+                + "full park within the grace %d, full park after it %d, STOP %d (%d found every region parked); STOP latency mean %.2f ms, max %.1f ms; "
+                + "regions stopped mid-tick per STOP window %.2f (max %d); STOP window length mean %.2f ms; upgraded to a full park %d (%.1f ms; in a step, not upgraded, %d); "
+                + "owed parks %d; land changes left queued after STOP windows %d (max %d); STOP skipped for the budget %d (gap now %.1f ms, cost %.2f ms); "
+                + "STOP not needed (no isolated straggler, StopRule%s) %d; full park reasons:",
+            STOP_WINDOW ? "stop" : "park", GRACE_NS / 1_000_000L, STOP_SHARE * 100, OWED_NS / 1_000_000L, windows, secs, windows / secs,
+            s2Grace, s2Full, s2Stop, s2StopEmpty, s2StopLatency / 1e6 / st, s2StopLatencyMax / 1e6, s2Mid / (double) st, s2MidMax,
+            s2WindowNanos / 1e6 / st, s2Upgrades, s2UpgradeNanos / 1e6, s2Refused, s2Owed, s2Deferred, s2DeferredMax, budget.throttled,
+            budget.gap() == Long.MAX_VALUE ? -1.0 : budget.gap() / 1e6, budget.cost() / 1e6, STOP_RULE ? "" : " off", s2Declined));
+        if (s2ParkWhy.isEmpty()) b.append(" none");
+        s2ParkWhy.forEach((k, v) -> b.append(' ').append(k).append('=').append(v));
+        s2Grace = s2Full = s2Stop = s2StopEmpty = s2Upgrades = s2UpgradeNanos = s2Refused = s2StopLatency = s2StopLatencyMax = s2Mid = s2MidMax = 0;
+        s2Owed = s2Deferred = s2DeferredMax = s2WindowNanos = s2Declined = 0;
+        budget.throttled = 0;
+        s2ParkWhy.clear();
+        s2Since = now;
+        return b.toString();
     }
 
     /** Called inside ServerLevel.tick, so the server's own level iterator orders the batches. */
@@ -658,7 +1196,8 @@ public final class Global implements Units {
         inBatch = true;
         scheduler.publish(batch);
         leafServer += Threads.leafReleaseServer();
-        windowOpen = false;
+        globalOpen = false;
+        landOpen = false;
         gate.releaseWindow();
         long start = System.nanoTime();
         scheduler.windowEnded(start);
@@ -676,11 +1215,12 @@ public final class Global implements Units {
                 throwIfFailed();
                 if (System.nanoTime() - start > STOP_LIMIT_NS) {
                     logRegionThreads();
-                    throw new IllegalStateException("[free] 維度更新逾時，維度為 " + fl.level.dimension().location());
+                    throw new IllegalStateException("[free] Level tick timed out for " + fl.level.dimension().location());
                 }
                 LockSupport.parkNanos(this, 50_000L);
             });
-            windowOpen = true;
+            globalOpen = true;
+            landOpen = true;
             inBatch = false;
             throwIfFailed();
             // Apply queued ownership changes before callbacks can load more land.
@@ -700,7 +1240,7 @@ public final class Global implements Units {
         }
     }
 
-    // Item 12 (diagnosis): gate waits of the region threads by kind since the last report, and the Server thread's chunk steps.
+    // Gate waits of the region threads by kind since the last report, and the Server thread's chunk steps.
     private final long[] repWait = new long[Gate.Kind.values().length], repWaitServer = new long[Gate.Kind.values().length];
     private long repStepRuns, repStepNanos, repWaitAt;
     private final long[] repOwn = new long[5];
@@ -712,7 +1252,7 @@ public final class Global implements Units {
     private long repScoped;
 
     /**
-     * defaults-perf (work 9, item 18): the waits of every mod lane (scan check 5) since the last report, from the item 21 lane wait counts,
+     * The waits of every mod lane (scan check 5) since the last report, from the lane wait counts,
      * and the five longest; the whole time since start too, so a slow lane shows even in a quiet window.
      */
     private String modLaneWaits() {
@@ -776,7 +1316,7 @@ public final class Global implements Units {
         repCreateLanes = cl;
         repCreateCalls = cc;
         repCreateOverlaps = co;
-        // Item 23: lane waits by name (from the agy/item21-create diagnosis) and the short saved data lanes.
+        // Lane waits by name and the short saved data lanes.
         StringBuilder lb = new StringBuilder();
         for (java.util.Map.Entry<String, java.util.concurrent.atomic.AtomicLong> e : gate.laneWaitNs.entrySet()) {
             long cur = e.getValue().get();
@@ -804,7 +1344,7 @@ public final class Global implements Units {
             secs, b.length() == 0 ? " none" : b.toString(), runs, sn / 1e6));
     }
 
-    /** Item 10: the progress signature of the wait for the park (see {@link #PARK_LIMIT_NS}). */
+    /** The progress signature of the wait for the park (see {@link #PARK_LIMIT_NS}). */
     private long progress() {
         // only the work of regions the wait is still for (asked to park, still ticking), and the chunk steps served (what such a region
         // may wait for). Grants and steps of regions already parked, or of others still running, no longer hide a region that hangs.
@@ -814,7 +1354,7 @@ public final class Global implements Units {
     }
 
     /** While the Server thread waits for regions: the chunk steps and the chunk executor's tasks, which region threads may wait for. */
-    /** Item 12: chunk steps served while the Server thread waits for a saved data lane inside a step (Gate.serverLane). */
+    /** Chunk steps served while the Server thread waits for a saved data lane inside a step (Gate.serverLane). */
     void serveSteps() {
         stepsPolled += steps.poll(gate, null);
     }
@@ -828,7 +1368,7 @@ public final class Global implements Units {
 
     /**
      * -Druby.free.parkServe, "one" (default) or "batch" (the old {@link #serve} in the park).
-     * <p>The park of part 1e is a barrier: every region ends its tick and waits until the Server thread has run the window. While it
+     * <p>The park of free mode is a barrier: every region ends its tick and waits until the Server thread has run the window. While it
      * waited, the Server thread ran chunk work in batches (the steps, then up to 64 tasks per level and loop: 192 with three levels), and
      * only looked again whether all regions had parked after a whole batch. With a heavy chunk load (Prominence II: 210k to 230k chunk
      * tasks per 17 s) every region that had already parked waited for the rest of that batch: the window park grew to 60 to 95 ms per
@@ -837,7 +1377,7 @@ public final class Global implements Units {
     private static final boolean PARK_SERVE_ONE = !"batch".equals(System.getProperty(rustcore.RubyProperties.key("ruby.free.parkServe"), "one"));
 
     /**
-     * Item 14: chunk work in the park, one task at a time. Before each task (and after the steps) it looks whether every region has
+     * Chunk work in the park, one task at a time. Before each task (and after the steps) it looks whether every region has
      * parked; then it takes them all at once and returns true, and the window opens without waiting for more chunk work. The tasks
      * left over run where the original runs them, in waitUntilNextTick, while the regions tick: chunk work then overlaps the region
      * ticks instead of holding them. While a region still ticks, the work goes on as before (a region may wait for a chunk task, so
@@ -861,6 +1401,30 @@ public final class Global implements Units {
                 left--;
                 if (!all) all = gate.windowPark(false);
                 if (all && gate.tryTakeAll()) return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Chunk work while the window STOP is asked, one task at a time as {@link #serveInPark} does; before each task it looks whether
+     * the STOP can be taken (every region at a safe point or its tick end) and then returns true with {@link #stoppedList} set. A region may
+     * wait for a chunk task or step to reach its next safe point, so the work goes on until then.
+     */
+    private boolean serveInStop() {
+        stepsPolled += steps.poll(gate, null);
+        if ((stoppedList = gate.tryStopWindow()) != null) return true;
+        int left = 64 * 3;
+        boolean any = true;
+        while (any && left > 0) {
+            any = false;
+            for (ServerLevel level : server.getAllLevels()) {
+                if (!level.getChunkSource().pollTask()) continue;
+                serveRuns++;
+                parkTasks++;
+                any = true;
+                left--;
+                if ((stoppedList = gate.tryStopWindow()) != null) return true;
             }
         }
         return false;
@@ -924,7 +1488,7 @@ public final class Global implements Units {
         }
         boolean ended;
         if (taken) {
-            // Item 11: the regions are held; the level's own source continues the sequence where they left it.
+            // The regions are held; the level's own source continues the sequence where they left it.
             giveBackRandoms();
             gate.releaseWindow();
             ended = scheduler.join(5_000);
@@ -963,13 +1527,13 @@ public final class Global implements Units {
         }
     }
 
-    /** Item 10: how long the stop may take after region threads did not end, before the process is halted (0 = never). */
+    /** How long the stop may take after region threads did not end, before the process is halted (0 = never). */
     static final long STOP_HALT_MS = Long.getLong(rustcore.RubyProperties.key("ruby.free.stopHaltMs"), 90_000L);
 
     /**
-     * Item 10: a region thread that hangs keeps the chunks it uses busy, and the original stop then waits for them without end: its loop
+     * A region thread that hangs keeps the chunks it uses busy, and the original stop then waits for them without end: its loop
      * that waits for the chunk saves sets nextTickTime every round, so the original watchdog, which used to end such a server, never
-     * fires. Before item 10 the original watchdog ended the server at the same moment as the park timeout; now the hang is declared
+     * fires. Previously the original watchdog ended the server at the same moment as the park timeout; now the hang is declared
      * 10 s earlier than the watchdog would, the stop gets its chance to save, and if it does not finish within STOP_HALT_MS this does
      * what the original watchdog does: log the stacks and halt with status 1.
      */
@@ -1006,7 +1570,7 @@ public final class Global implements Units {
 
     /**
      * Lockstep keeps the original server queue and idle polling outside level batches.
-     * Otherwise server-bound tasks (packets, server.execute from other threads) run in the next window while the loop of part 1e runs. A thread that
+     * Otherwise server-bound tasks (packets, server.execute from other threads) run in the next window while the loop of free mode runs. A thread that
      * read looping as false just before the switch can still put its task into the server's own queue after the first drain; such a task
      * never runs outside the window ({@link #pollWindow} keeps the original pollTask from running it). It runs at the next window open
      * ({@link #tickFree}), and WindowQueue.run and runNext take the server's own queue again before each window task, so one that arrives
@@ -1024,7 +1588,7 @@ public final class Global implements Units {
 
     /**
      * Head of BlockableEventLoop.pollTask. In lockstep only a live batch blocks server polling.
-     * Otherwise -1: not the server of part 1e while its loop runs, the original goes on. Otherwise the original
+     * Otherwise -1: not the server of free mode while its loop runs, the original goes on. Otherwise the original
      * is never run (0: nothing ran, 1: a task ran). Inside the window the server's tasks wait in the window queue, so managedBlock on the
      * Server thread (for example reloadResources, which waits for work it posted to the server) takes them from there; first those that
      * still reached the server's own queue (see {@link #tellWindow}). Outside the window regions run, so no server task runs anywhere,
@@ -1036,7 +1600,7 @@ public final class Global implements Units {
         // Lockstep has no workers between ticks. Let the original idle loop handle
         // commands (including freeze) there, but never inside a parallel batch.
         if (Lockstep.on()) return g.inBatch || Thread.currentThread() != g.thread ? 0 : -1;
-        if (!g.windowOpen || Thread.currentThread() != g.thread) return 0;
+        if (!g.globalOpen || Thread.currentThread() != g.thread) return 0;
         return g.queue.runNext(g.server) ? 1 : 0;
     }
 
@@ -1045,7 +1609,7 @@ public final class Global implements Units {
      * at once when it comes from the Server thread outside a task, and region code was on the Server thread there. Queued for the window
      * instead, a caller that waits for it (executeBlocking, submit(...).join()) would never park, and the window would wait for it. So the
      * call runs here at once, with all other regions stopped. 0: not such a call, the original goes on. Otherwise the caller runs the task;
-     * the STOP lasts until the unit ends unless the caller then calls {@link #endHere} with the value (R5S).
+     * the STOP lasts until the unit ends unless the caller then calls {@link #endHere} with the value.
      */
     /** ServerTaskMixin.execute: the POI task of onBlockStateChange on the own region runs under LEAF only (Threads.poiHere). */
     /** Head of server.execute: a task that would queue itself again without end if run in place here (Threads.taskLoops). */
@@ -1075,7 +1639,7 @@ public final class Global implements Units {
         Threads.endTask(here);
     }
 
-    /** Sums of the A5/A6 counters of all pool threads at the last report. Scheduler.replace carries a replaced thread's counts into the fresh one; a change is still clamped at 0. */
+    /** Sums of the holder cache and LEAF depth counters of all pool threads at the last report. Scheduler.replace carries a replaced thread's counts into the fresh one; a change is still clamped at 0. */
     private long repCalls, repHits, repOuter, repNested, repWrong;
 
     private void report() {
@@ -1108,7 +1672,7 @@ public final class Global implements Units {
             for (java.util.Map.Entry<String, java.util.concurrent.atomic.AtomicLong> e : stopReasons.entrySet()) b.append(e.getKey()).append("=").append(e.getValue().getAndSet(0)).append(" ");
             long chunkWaits = 0, enters = 0, stops = 0, leaks = 0, calls = 0, hits = 0, outer = 0, nestedLeaf = 0;
             for (RegionThread t : scheduler.threads) {
-                // A5/A6 counters: plain fields of each thread, never reset (only the owner writes them); the report prints the change.
+                // Holder cache and LEAF depth counters: plain fields of each thread, never reset (only the owner writes them); the report prints the change.
                 calls += t.holders.calls;
                 hits += t.holders.hits;
                 outer += t.leaf.outer;
@@ -1119,13 +1683,19 @@ public final class Global implements Units {
                 leaks += t.leafLeaks;
                 t.chunkWaits = t.enters = t.stops = 0;
             }
-            LOG.info(String.format(java.util.Locale.ROOT, "[free] part 1e: %s; window park %.2f ms/tick (longest %.1f ms), served %d chunk tasks; region chunk waits %d, enters %d, stops %d (%s), LEAF leaks %d+%d; queue %d waiting, %d late to the server queue; long waits for the park %d (longest %.1f s); failed %s",
-                scheduler.report(), parkNanos / 1e6 / n, longestPark / 1e6, serveRuns, chunkWaits, enters, stops, b.toString().trim(), leaks, leafServer, queue.size(), slipped + queue.slipped, longParks, longestLongPark / 1e9, failure != null));
+            LOG.info(String.format(java.util.Locale.ROOT, "[free] part 1e: %s; window park %.2f ms/tick (longest %.1f ms), served %d chunk tasks; region chunk waits %d, enters %d, stops %d (%s), local commands %d, command blocks in the window %d (%d kept), LEAF leaks %d+%d; queue %d waiting, %d late to the server queue; long waits for the park %d (longest %.1f s); failed %s",
+                scheduler.report(), parkNanos / 1e6 / n, longestPark / 1e6, serveRuns, chunkWaits, enters, stops, b.toString().trim(), LocalCommands.local.getAndSet(0), LocalCommands.windowed.getAndSet(0), LocalCommands.kept.getAndSet(0), leaks, leafServer, queue.size(), slipped + queue.slipped, longParks, longestLongPark / 1e9, failure != null));
             longParks = longestLongPark = 0;
             LOG.info(String.format(java.util.Locale.ROOT, "[free] part 1e park split, per global tick: regions still ticking %.2f ms, all parked and waiting for the Server thread %.2f ms; serve in the park %.2f ms (longest call %.1f ms, %d chunk tasks, mode %s); window %.2f ms, chunk part %.2f ms",
                 parkRegionsNanos / 1e6 / n, parkLagNanos / 1e6 / n, parkServeNanos / 1e6 / n, longestServe / 1e6, parkTasks, PARK_SERVE_ONE ? "one" : "batch", windowNanos / 1e6 / n, chunkNanos / 1e6 / n));
             parkRegionsNanos = parkLagNanos = parkServeNanos = longestServe = parkTasks = 0;
             waitReport();
+            if (rustcore.mods.RailIndex.queries.get() + rustcore.mods.WireIndex.nets.get() > 0)
+                LOG.info("[free] mod indexes: rail queries {}, nodes given {} of {}, missed {}; wire networks ticked {} of {}, missed {}", rustcore.mods.RailIndex.queries.getAndSet(0),
+                    rustcore.mods.RailIndex.given.getAndSet(0), rustcore.mods.RailIndex.walked.getAndSet(0), rustcore.mods.RailIndex.missed,
+                    rustcore.mods.WireIndex.ticked.getAndSet(0), rustcore.mods.WireIndex.nets.getAndSet(0), rustcore.mods.WireIndex.missed);
+            if (LandWait.waits > 0) LOG.info("[free] teleports that waited for land while the regions went on: {}, longest {} ms", LandWait.waits, LandWait.longest / 1_000_000L);
+            if (rustcore.mods.LeafWait.waited.get() > 0) LOG.info("[free] leaves waiting for their land: {} aside, {} back", rustcore.mods.LeafWait.waited, rustcore.mods.LeafWait.back);
             long wrong = HolderCache.wrong();
             LOG.info(String.format(java.util.Locale.ROOT, "[free] part 1e calls, per global tick, all regions summed: chunk lookups %.1f (holder cache hits %.1f, wrong %d new, %d total), LEAF outer %.1f nested %.1f (A5 cache %s, A6 depth %s, region-ticks.csv %d columns)",
                 Math.max(0, calls - repCalls) / (double) n, Math.max(0, hits - repHits) / (double) n, wrong - repWrong, wrong, Math.max(0, outer - repOuter) / (double) n,
@@ -1144,7 +1714,7 @@ public final class Global implements Units {
         foreignWrites = 0;
     }
 
-    // Region ticks (in turn on the Server thread in part 1d).
+    // Region ticks (in turn on the Server thread in window mode).
 
     boolean beginTurn(Region r) {
         if (gate.beginTick(turn, r)) return true;
@@ -1176,21 +1746,21 @@ public final class Global implements Units {
 
     /**
      * fix (RegionTicks mailbox): may the calling thread, which is no region thread of a ticking region, write the tick maps of r now?
-     * Without region threads (part 1d, before the start, after the stop) yes, as before. The Server thread when it holds r (a step for
+     * Without region threads (window mode, before the start, after the stop) yes, as before. The Server thread when it holds r (a step for
      * it, the inline turn) or the STOP (the window). Any other thread no while region threads run. Cheap: the Server thread reads its own
      * held lists without the lock (Gate.serverHoldsUnlocked).
      */
     public static boolean mayWrite(Region r) {
         Global g = current;
         if (g == null || !THREADS) return true;
-        if (Thread.currentThread() == g.thread) return !g.regionsRun || g.windowOpen || g.gate.serverHoldsUnlocked(r, g.turn);
+        if (Thread.currentThread() == g.thread) return !g.regionsRun || g.globalOpen || g.gate.serverHoldsUnlocked(r, g.turn);
         return !g.regionsRun;
     }
 
     /** Is the calling thread the Server thread outside the window while region ticks may run (a chunk step, an inline turn)? */
     public static boolean stepOnServer() {
         Global g = current;
-        return g != null && THREADS && Thread.currentThread() == g.thread && g.regionsRun && !g.windowOpen && !Lockstep.on();
+        return g != null && THREADS && Thread.currentThread() == g.thread && g.regionsRun && !g.globalOpen && !Lockstep.on();
     }
 
     /** fix: a tick write went to a region mailbox; counted for the report, its call site logged once (INFO). */
@@ -1235,16 +1805,83 @@ public final class Global implements Units {
      */
     public static void checkServerWrite(Region target, String site) {
         Global g = current;
-        if (g == null || !THREADS || target == null || Thread.currentThread() != g.thread || !g.regionsRun || g.windowOpen) return;
+        if (g == null || !THREADS || target == null || Thread.currentThread() != g.thread || !g.regionsRun || g.globalOpen) return;
         if (g.gate.serverHoldsUnlocked(target, g.turn)) return;
         g.foreignWrites++;
+        if (RegionReport.ON) g.foreignSite(site, false);
         logSite(FOREIGN_SITES, site, target, true);
+    }
+
+    /**
+     * Shadow audit (-Druby.report=on only), Server thread in the window: a block write into a region whose tick was still running
+     * at this window's grace (RegionData.repShadowAsk). Under full park the window waits for that tick's end, so the write is safe; under window STOP the
+     * region is stopped mid-tick there, so these are the Server-thread touches to track, counted by site (tagged "window
+     * into mid-tick"). Lockstep never opens the shadow audit (windowAsk stays 0).
+     */
+    private void windowWrite(Object level, int blockX, int blockZ, String site) {
+        long ask = windowAsk;
+        if (ask == 0 || Lockstep.on()) return;
+        FreeLevel fl = FreeLevel.of(level);
+        if (fl == null) return;
+        RegionData d = fl.zoneAt(blockX, blockZ);
+        // In a window held by the STOP these writes really land in a region stopped mid-tick (the Lootr case).
+        if (stopWindow()) {
+            if (d == null || parked(d.region)) return;
+            windowMidTick++;
+            foreignSite(site, true);
+            return;
+        }
+        if (d == null || d.repShadowAsk != ask) return;
+        windowMidTick++;
+        foreignSite(site, true);
+    }
+
+    /**
+     * Server thread (-Druby.report=on only): foreign writes (outside the window) and window writes into regions mid-tick at the
+     * grace, counted by call site and its callers (rustcore frames left out, the next 6), at most {@link #FOREIGN_KEYS} distinct keys per
+     * report period (more are counted as "other").
+     */
+    private final java.util.HashMap<String, long[]> foreignBySite = new java.util.HashMap<>();
+    private long foreignOther, windowMidTick, foreignCounted;
+    private static final int FOREIGN_KEYS = 64;
+
+    private void foreignSite(String site, boolean window) {
+        if (!window) foreignCounted++;
+        String key = (window ? "[window into mid-tick] " : "") + site + " < " + StackWalker.getInstance().walk(fs -> fs
+            .filter(f -> !f.getClassName().startsWith("rustcore."))
+            .limit(6).map(f -> f.getClassName() + "." + f.getMethodName() + ":" + f.getLineNumber()).collect(java.util.stream.Collectors.joining(" < ")));
+        long[] c = foreignBySite.get(key);
+        if (c == null) {
+            if (foreignBySite.size() >= FOREIGN_KEYS) {
+                foreignOther++;
+                return;
+            }
+            foreignBySite.put(key, c = new long[1]);
+        }
+        c[0]++;
+    }
+
+    /** The report line of the foreign write sites since the last one (top 8 by count), or null when there were none; resets. */
+    String foreignSitesReport() {
+        if (foreignBySite.isEmpty() && foreignOther == 0) return null;
+        StringBuilder b = new StringBuilder(String.format(java.util.Locale.ROOT,
+            "[report] server foreign writes %d (outside the window); window writes into regions mid-tick at the grace (Stage 2 shadow) %d; at %d sites%s; top:",
+            foreignCounted, windowMidTick, foreignBySite.size(), foreignOther > 0 ? " (+" + foreignOther + " at further sites)" : ""));
+        foreignBySite.entrySet().stream().sorted((x, y) -> Long.compare(y.getValue()[0], x.getValue()[0])).limit(8)
+            .forEach(e -> b.append("\n[report]   ").append(e.getValue()[0]).append(" x ").append(e.getKey()));
+        foreignBySite.clear();
+        foreignOther = windowMidTick = foreignCounted = 0;
+        return b.toString();
     }
 
     /** As above, by block position, for hooks outside this package (LevelChunkMixin). The cheap Server-thread test comes first. */
     public static void checkServerWrite(Object level, int blockX, int blockZ, String site) {
         Global g = current;
-        if (g == null || !THREADS || Thread.currentThread() != g.thread || !g.regionsRun || g.windowOpen) return;
+        if (g == null || !THREADS || Thread.currentThread() != g.thread || !g.regionsRun) return;
+        if (g.globalOpen) {
+            if (RegionReport.ON) g.windowWrite(level, blockX, blockZ, site);
+            return;
+        }
         FreeLevel fl = FreeLevel.of(level);
         if (fl == null) return;
         checkServerWrite(fl.zoneAt(blockX, blockZ).region, site);
@@ -1287,7 +1924,7 @@ public final class Global implements Units {
     }
 
     /**
-     * protoChunkToFullChunk's body with ModernFix (COL1): wrap, and what the body's step hands to the ChunkMap's main thread executor
+     * protoChunkToFullChunk's body with ModernFix: wrap, and what the body's step hands to the ChunkMap's main thread executor
      * becomes a step of the same section too (StepCarryMixin). ModernFix's bugfix.chunk_deadlock redirects that thenApplyAsync to its
      * createSurrogateFuture: it waits with f.thenComposeAsync(identity, executor), which gets this step, and then runs the body with
      * thenApplyAsync on the main thread executor, submitted from inside the step when the wait completes; so the body runs as the step it is
@@ -1370,7 +2007,7 @@ public final class Global implements Units {
 
     /**
      * For a method that runs synchronously: true if it was handled here (ran as a step, which calls it again, or queued); false means
-     * the caller goes on with the original body now (already inside a step for this region, in the window, or not part 1d).
+     * the caller goes on with the original body now (already inside a step for this region, in the window, or not in window/free mode).
      */
     public static boolean asStep(ServerLevel level, int cx, int cz, Runnable again) {
         FreeLevel fl = windowLevel(level);
@@ -1383,7 +2020,7 @@ public final class Global implements Units {
     }
 
     /**
-     * ChunkMap.save (plan section 4, guard at the bottom): null means save now (the Server thread holds the owner); otherwise the result
+     * ChunkMap.save (guard at the bottom): null means save now (the Server thread holds the owner); otherwise the result
      * of the save run as a step, or false if it had to be queued.
      */
     public static Boolean saveStep(ServerLevel level, ChunkAccess chunk, BooleanSupplier again, boolean scan) {

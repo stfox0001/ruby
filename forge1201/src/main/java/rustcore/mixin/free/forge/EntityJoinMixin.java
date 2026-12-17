@@ -10,8 +10,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import rustcore.free.Threads;
 
 /**
- * EntityJoinLevelEvent 的監聽器可能在 ServerLevel.addEntity 檢查完區域後移動實體。
- * Forge 在事件通過後和略過事件時都從這裡寫入區段，寫入前依最後位置取得區域。
+ * EntityJoinLevelEvent listeners may move the entity after ServerLevel.addEntity checks the region.
+ * Forge writes to the section here both after the event passes and when skipped, so acquire the region for its final position first.
  */
 @Mixin(PersistentEntitySectionManager.class)
 abstract class EntityJoinMixin {

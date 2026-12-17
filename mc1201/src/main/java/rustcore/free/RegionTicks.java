@@ -18,14 +18,14 @@ import net.minecraft.world.ticks.ScheduledTick;
 import rustcore.mixin.free.LevelTicksAccess;
 
 /**
- * Stands in ServerLevel.blockTicks or fluidTicks (plan section 7). Each region keeps the containers of its chunks in a LevelTicks of
+ * Stands in ServerLevel.blockTicks or fluidTicks. Each region keeps the containers of its chunks in a LevelTicks of
  * its own, run on its private clock. In lockstep the inherited maps instead hold the whole level:
  * scheduled commands can observe other regions, so they need vanilla's single drain order and budget.
  *
  * <p>Outside lockstep schedule converts the trigger: the caller computed it from the game time it sees, the owner runs on its tick clock, so the delay
  * is kept: owner.tickTime + (trigger - visible). The original tick call only hands over the runner; the regions run it.
  *
- * <p>Tick mailbox (fix, 2026-12-14). A region's LevelTicks and the containers registered in it are written
+ * <p>Tick mailbox. A region's LevelTicks and the containers registered in it are written
  * only by a thread that holds the region: its own region thread inside a unit, a region thread that entered it (schedule), or the Server
  * thread holding it (a step for it, the inline turn, the window, the STOP) or while no region runs. Any other writer (the Server thread in
  * a chunk step that reaches a neighbour region, a ModernFix surrogate FULL step run from pollTask, a worker thread) posts the write to the
@@ -136,6 +136,24 @@ public final class RegionTicks<T> extends LevelTicks<T> {
             boolean any = false;
             for (RegionData d : fl.all()) {
                 if (d.tickMail.isEmpty()) continue;
+                any = true;
+                drainMail(d);
+            }
+            if (!any) return;
+        }
+    }
+
+    /**
+     * Server thread in a window held by the STOP: empties the mailboxes of the parked regions (and VOID) only. A region stopped in
+     * the middle of its tick keeps its mail until its next blockTicks or fluidTicks unit, or its next parked window. A write the drain passes
+     * on to a stopped region (its chunk changed owner) is applied there at once, as the Server thread holds the STOP (write: holds); that is
+     * safe because no region is ever stopped inside a LevelTicks run (scheduled ticks have no safe point).
+     */
+    static void drainParked(FreeLevel fl, java.util.function.Predicate<Region> parked) {
+        for (int pass = 0; pass < 8; pass++) {
+            boolean any = false;
+            for (RegionData d : fl.all()) {
+                if (d.tickMail.isEmpty() || !parked.test(d.region)) continue;
                 any = true;
                 drainMail(d);
             }
@@ -376,7 +394,7 @@ public final class RegionTicks<T> extends LevelTicks<T> {
         copyAreaFrom(this, box, offset);
     }
 
-    /** Collects the ticks of all source regions on the caller's visible time, sorted, then schedules them here (plan: sort first). */
+    /** Collects the ticks of all source regions on the caller's visible time, sorted, then schedules them here. */
     @Override
     public void copyAreaFrom(LevelTicks<T> source, BoundingBox box, Vec3i offset) {
         List<ScheduledTick<T>> list = new ArrayList<>();

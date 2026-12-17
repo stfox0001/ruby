@@ -12,12 +12,12 @@ import net.minecraft.world.level.chunk.LevelChunk;
 import rustcore.mixin.free.ChunkMapAccess;
 
 /**
- * What the hooks of part 1e do on a pool thread (plan sections 3, 4 and 6). On every other thread these methods do nothing, so the
+ * What the hooks of free mode do on a pool thread. On every other thread these methods do nothing, so the
  * hooks keep the original behaviour there.
  */
 public final class Threads {
     /**
-     * LEAF lock (plan section 3, lock order 4) around the POI storage maps: inside it no event, chunk access, callback or other wait.
+     * LEAF lock (lock order 4) around the POI storage maps: inside it no event, chunk access, callback or other wait.
      * A read/write lock: calls that only read POI data (decided at their entry, see leafRead) share the read lock; every other call takes
      * the write lock, which excludes all readers and writers as the single lock did before. A read lock is never upgraded; a thread that
      * holds the write lock takes it again for a nested read, so everything nested inside a writer stays exclusive.
@@ -32,7 +32,7 @@ public final class Threads {
     private static final org.slf4j.Logger LOG = com.mojang.logging.LogUtils.getLogger();
 
     /**
-     * A6: -Druby.free.leafDepth=off takes the lock again for every nested LEAF call on a region thread, as before. On (the default)
+     * -Druby.free.leafDepth=off takes the lock again for every nested LEAF call on a region thread, as before. On (the default)
      * a region thread counts its holds in its LeafDepth (core) and takes the lock only for the outer one; see LeafDepth for why every wait
      * and exclusion stays the same. Every other thread (the Server thread) keeps the code below.
      */
@@ -65,7 +65,7 @@ public final class Threads {
     }
 
     /**
-     * C2ME1: C2ME (fixes-general-threading-issues, asynccatchers.MixinThreadedAnvilChunkStorage) throws "Async entity load/unload" at
+     * C2ME (fixes-general-threading-issues, asynccatchers.MixinThreadedAnvilChunkStorage) throws "Async entity load/unload" at
      * the head of ChunkMap.addEntity / removeEntity when ChunkMap.mainThreadExecutor.isSameThread() is false. In free mode region code
      * adds and removes entities on region threads (an item dropped, a block falling), which the tracker map supports (SafeMaps), so the
      * assertion is wrong there: ServerChunkCache arms this right before it calls ChunkMap (C2meEntityMixin), C2ME's check is the next
@@ -76,7 +76,7 @@ public final class Threads {
         if (!C2meCheck.ON) return;
         RegionThread t = regionThread();
         if (t != null) t.sameThreadOnce = true;
-        // check4-c2me (work 10): the thread of start-up check 4 stands in for a region thread, so C2ME's check treats it the same way
+        // The thread of start-up check 4 stands in for a region thread, so C2ME's check treats it the same way
         // (before, the second run, with free regions installed, failed with "Async entity load" where a region thread passes).
         else if (Probe.isProbe(Thread.currentThread())) Probe.sameThreadOnce = true;
     }
@@ -119,7 +119,7 @@ public final class Threads {
 
     private static volatile boolean c2meMissLogged;
 
-    /** C2ME2: r is the level random RegionRandom lent the current region thread for this unit (C2meRandomMixin). */
+    /** r is the level random RegionRandom lent the current region thread for this unit (C2meRandomMixin). */
     public static boolean borrowsRandom(Object r) {
         return Thread.currentThread() instanceof RegionThread t && t.borrowedRandom == r;
     }
@@ -140,13 +140,13 @@ public final class Threads {
         }
     }
 
-    /** G1 (rustcore.mixin.free.optimod.GcaAutoFishMixin): GCA's planned actions are added under the list's lock. */
+    /** rustcore.mixin.free.optimod.GcaAutoFishMixin: GCA's planned actions are added under the list's lock. */
     public static final boolean GCA_AUTO_FISH = !FreeSwitches.OFF.equals(FreeSwitches.mode("ruby.free.gcaAutoFish", false));
 
     private static final boolean CARPET_PROFILER = !FreeSwitches.OFF.equals(FreeSwitches.mode("ruby.free.carpetProfiler", false));
 
     /**
-     * K4 (rustcore.mixin.free.optimod.CarpetProfilerMixin): Carpet's profiler does nothing on this thread, a region pool thread. Every
+     * rustcore.mixin.free.optimod.CarpetProfilerMixin: Carpet's profiler does nothing on this thread, a region pool thread. Every
      * other thread (the Server thread, the client Render thread of single player for ClientLevel) runs Carpet's code as without rustcore.
      */
     public static boolean carpetProfilerOff() {
@@ -157,7 +157,7 @@ public final class Threads {
         return regionThread() != null;
     }
 
-    /** Before a pool thread changes data of another region: it holds that region until its unit ends (ENTER, plan section 3). */
+    /** Before a pool thread changes data of another region: it holds that region until its unit ends (ENTER). */
     static void touch(RegionData target) {
         if (!(Thread.currentThread() instanceof RegionThread t)) return;
         RegionData own = t.data;
@@ -205,7 +205,7 @@ public final class Threads {
      */
     public static final boolean SAVED_DATA_LANE = !"false".equals(System.getProperty(rustcore.RubyProperties.key("ruby.free.savedDataLane")));
     /**
-     * Item 23: -Druby.free.savedDataShort (default true). A region thread holds a saved data lane only until the end of the entity,
+     * -Druby.free.savedDataShort (default true). A region thread holds a saved data lane only until the end of the entity,
      * block entity or scheduled tick that read the data ({@link #itemEnd}), no longer until its unit ends. On DeceasedCraft cable_facades
      * (read in block shape queries, millions of times per 10 s) and puffish_skills (one file for every dimension) held their lanes for
      * whole entity units, so the regions that read them ran one after another (322 s of lane waits in 180 s). false: held to the unit's end.
@@ -213,12 +213,17 @@ public final class Threads {
     public static final boolean SAVED_DATA_SHORT = !"false".equals(System.getProperty(rustcore.RubyProperties.key("ruby.free.savedDataShort")));
 
     /**
-     * Item 23: called by the region tick after each entity, block entity and scheduled block or fluid tick. Gives back the short lanes
+     * Called by the region tick after each entity, block entity and scheduled block or fluid tick. Gives back the short lanes
      * the thread holds when another region waits for one and the slice (-Druby.free.savedDataSliceUs, default 1000) is used up. What a mod keeps in a local of that one tick ends with it; a reference kept in a field was never covered
      * (the lane is taken by DimensionDataStorage.get), as before.
      */
-    /** the region tick calls itemEnd when either kind of short lane is on (saved data, item 23; mod lanes, item 18). */
-    public static final boolean ITEM_END = SAVED_DATA_SHORT || ModLanes.SHORT;
+    /** The region tick calls itemEnd when any kind of short lane is on (saved data, mod lanes, railway). */
+    public static final boolean ITEM_END;
+    private static final boolean CREATE_RAILWAY_SHORT = !"false".equals(System.getProperty(rustcore.RubyProperties.key("ruby.free.createRailwayShort")));
+
+    static {
+        ITEM_END = SAVED_DATA_SHORT || ModLanes.SHORT || CREATE_RAILWAY_SHORT;
+    }
 
     public static void itemEnd() {
         if (!(Thread.currentThread() instanceof RegionThread t)) return;
@@ -226,7 +231,7 @@ public final class Threads {
         if (Gate.shortDue(c, SAVED_DATA_SLICE_NS)) t.gate.releaseShort(c);
     }
 
-    /** Item 23: how long a region keeps a saved data lane that another region waits for before it hands it over at an entity's end. */
+    /** How long a region keeps a saved data lane that another region waits for before it hands it over at an entity's end. */
     static final long SAVED_DATA_SLICE_NS = Long.getLong(rustcore.RubyProperties.key("ruby.free.savedDataSliceUs"), 1000L) * 1000L;
 
     /** -Druby.free.safeSavedData=false disables the lane bypass for thread-safe mod SavedData (cable_facades, puffish_skills, adastra_planet_data). */
@@ -242,11 +247,11 @@ public final class Threads {
         if ("adastra_planet_data".equals(name)) return adAstraPlanetSafe;
         return false;
     }
-    /** Item 12: saved data reads from region threads that took a lane instead of a STOP, and Server thread reads outside the window while a region held that lane. */
+    /** Saved data reads from region threads that took a lane instead of a STOP, and Server thread reads outside the window while a region held that lane. */
     public static final java.util.concurrent.atomic.AtomicLong savedDataLanes = new java.util.concurrent.atomic.AtomicLong(), savedDataServerOverlaps = new java.util.concurrent.atomic.AtomicLong();
 
     /**
-     * Item 12: a read of saved data that is already in DimensionDataStorage's cache (a hit: the map is not changed). The region thread
+     * A read of saved data that is already in DimensionDataStorage's cache (a hit: the map is not changed). The region thread
      * holds the lane of that one file of that one storage until its unit ends, so two regions never use the same saved data object at
      * once, as with the STOP; but regions that do not use it, and the Server thread's chunk steps, go on. A miss (the file is loaded
      * and put into the map) and a write (set) still take the STOP. Before, every read took the STOP: Ad Astra reads its planet data
@@ -258,7 +263,7 @@ public final class Threads {
         RegionThread t = regionThread();
         if (t == null) {
             Global g = Global.current();
-            if (g == null || Thread.currentThread() != g.thread || g.windowOpen || !SAVED_DATA_LANE) return;
+            if (g == null || Thread.currentThread() != g.thread || g.globalOpen || !SAVED_DATA_LANE) return;
             // In a chunk step: wait until no running region uses this saved data, serving other steps meanwhile, and hold its lane
             // until the step ends (Gate.serverLane). Elsewhere outside the window only counted.
             if (!g.gate.serverLane(lane, laneServe(g, lane)) && g.gate.laneHeld(lane) && savedDataServerOverlaps.incrementAndGet() == 1)
@@ -298,8 +303,8 @@ public final class Threads {
         long t0 = System.nanoTime();
         return () -> {
             // a step served here may wait for a lane in turn and serve again; past LANE_DEPTH nested waits this one only
-            // waits, so a long queue behind a held lane no longer grows the stack step by step. (The order inside a section, S2 before
-            // S1, is the item-23 lane change: a region holds a lane only for the read or write itself.)
+            // waits, so a long queue behind a held lane no longer grows the stack step by step. (Short lanes avoid ordering
+            // conflicts inside a section: a region holds a lane only for the read or write itself.)
             if (laneDepth < LANE_DEPTH) {
                 laneDepth++;
                 try {
@@ -325,16 +330,21 @@ public final class Threads {
     }
 
     /**
-     * Item 21: -Druby.free.createRailwayLane=false falls back to a STOP for every Create railway network access from a region thread.
+     * -Druby.free.createRailwayLane=false falls back to a STOP for every Create railway network access from a region thread.
      */
     public static final boolean CREATE_RAILWAY_LANE = !"false".equals(System.getProperty(rustcore.RubyProperties.key("ruby.free.createRailwayLane")));
-    /** Item 21: single global Gate.Lane for Create's cross-dimension railway state (Create.RAILWAYS, TrackGraph, TrackGraphSync, signals, stations, trains). */
-    private static final Gate.Lane CREATE_RAILWAY = new Gate.Lane("create-railway");
-    /** Item 21: region-thread units that took the Create railway lane, total region-thread calls, and Server thread accesses outside a step while a region held it. */
+    /** Single global Gate.Lane for Create's cross-dimension railway state (Create.RAILWAYS, TrackGraph, TrackGraphSync, signals, stations, trains). */
+    /**
+     * -Druby.free.createRailwayShort (default true): a region holds the railway lane as it holds a saved data lane ({@link #itemEnd}),
+     * until the end of the block entity, entity or scheduled tick that used the railway once another region waits for it. false: until
+     * the unit's end; a region that loaded new chunks then kept a base with tracks waiting for seconds.
+     */
+    private static final Gate.Lane CREATE_RAILWAY = new Gate.Lane("create-railway", CREATE_RAILWAY_SHORT);
+    /** Region-thread units that took the Create railway lane, total region-thread calls, and Server thread accesses outside a step while a region held it. */
     public static final java.util.concurrent.atomic.AtomicLong createRailwayLanes = new java.util.concurrent.atomic.AtomicLong(), createRailwayCalls = new java.util.concurrent.atomic.AtomicLong(), createRailwayServerOverlaps = new java.util.concurrent.atomic.AtomicLong();
 
     /**
-     * Item 21: serializes all region-thread and Server-thread chunk-step accesses to Create's global railway network onto one Gate.Lane
+     * Serializes all region-thread and Server-thread chunk-step accesses to Create's global railway network onto one Gate.Lane
      * until the current unit (or step) ends. In the window (GlobalRailwayManager.tick, TrackGraphSync.serverTick, playerLogin) all
      * regions are parked and held by the Server thread already. Inside a cell or with -Druby.free.createRailwayLane=false, falls back
      * to a STOP. Without Create or outside free mode this is never called / returns at once.
@@ -343,7 +353,7 @@ public final class Threads {
         RegionThread t = regionThread();
         if (t == null) {
             Global g = Global.current();
-            if (g == null || Thread.currentThread() != g.thread || g.windowOpen || !CREATE_RAILWAY_LANE) return;
+            if (g == null || Thread.currentThread() != g.thread || g.globalOpen || !CREATE_RAILWAY_LANE) return;
             if (!g.gate.serverLane(CREATE_RAILWAY, laneServe(g, CREATE_RAILWAY)) && !CREATE_RAILWAY.holders.isEmpty() && createRailwayServerOverlaps.incrementAndGet() == 1)
                 LOG.info("[free] item 21: first Server thread access to Create railway outside a step while a region held its lane",
                     new Throwable("where (not an error)"));
@@ -505,8 +515,8 @@ public final class Threads {
     }
 
     /**
-     * After a task run by Global.runHere: a STOP taken for it alone is given back, so the other regions go on while this unit continues
-     * (R5S). A STOP that a stopAll inside the task wants until the unit ends (saved data, dimension, command) stays.
+     * After a task run by Global.runHere: a STOP taken for it alone is given back, so the other regions go on while this unit continues.
+     * A STOP that a stopAll inside the task wants until the unit ends (saved data, dimension, command) stays.
      */
     static void endTask(int here) {
         if (here != 2) return;
@@ -568,12 +578,12 @@ public final class Threads {
     private static final java.util.function.Function<ChunkAccess, ChunkAccess> LEFT = c -> c;
     private static final java.util.function.Function<ChunkHolder.ChunkLoadingFailure, ChunkAccess> NO_CHUNK = f -> null;
 
-    /** A5a: the chunk of a loaded result or null for a failure, the value e.left().orElse(null) gives, without allocating. */
+    /** The chunk of a loaded result or null for a failure, the value e.left().orElse(null) gives, without allocating. */
     private static ChunkAccess left(Either<ChunkAccess, ChunkHolder.ChunkLoadingFailure> e) {
         return NO_OPTIONAL ? e.map(LEFT, NO_CHUNK) : e.left().orElse(null);
     }
 
-    /** getVisibleChunkIfPresent, through the thread's holder cache (A5b, HolderCache). */
+    /** getVisibleChunkIfPresent, through the thread's holder cache (HolderCache). */
     private static ChunkHolder holder(RegionThread t, ChunkMapAccess map, long p) {
         HolderCache hc = t.holders;
         hc.calls++;
@@ -602,7 +612,7 @@ public final class Threads {
     }
 
     /**
-     * R11S: ChunkMap.move on a pool thread (a spectator's camera, every tick) runs updatePlayer only on the tracker entries of regions this
+     * ChunkMap.move on a pool thread (a spectator's camera, every tick) runs updatePlayer only on the tracker entries of regions this
      * thread holds now (its own, entered ones, all of them under a STOP); the player's own entry always stays. The entries of other
      * regions, whose threads may use their seenBy and entity right now, see the player in the window (RegionTracker.showMoved), as players
      * that changed section in a region tick do. Returns the list to walk.
@@ -626,7 +636,7 @@ public final class Threads {
     }
 
     /**
-     * The POI LEAF lock (PoiLeafMixin, PoiManagerMixin, ServerTaskMixin's POI path) in part 1e, taken already while the verdict is
+     * The POI LEAF lock (PoiLeafMixin, PoiManagerMixin, ServerTaskMixin's POI path) in free mode, taken already while the verdict is
      * pending (Global.mayStart): a mod thread that is inside a POI call off the Server thread (C2ME chunk IO, for example) when free
      * regions start then holds the lock, so no region thread enters POI data beside it. Taking a lock alone changes nothing a call does.
      * Once the verdict refused regions it is not taken any more; leafUnlock gives back only a lock this thread holds, so a call that

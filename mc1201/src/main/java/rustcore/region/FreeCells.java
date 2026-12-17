@@ -57,6 +57,13 @@ public final class FreeCells {
 
         /** A helper asks this between two cells: true when a region tick is due, so the helper should stop helping and take it. */
         boolean regionDue();
+
+        /**
+         * On the thread that opened the waves, after a wave ended (every cell done, none open) and
+         * before the next one is cut: a safe point where the region's unit may be given back to whoever wants the region. Positions are
+         * read again for the next wave's map, and the presence turns itself off when anything became visible meanwhile (Presence.CHANGES).
+         */
+        default void waveEnd() {}
     }
 
     /** Sums of one region until its report; written only by the region's own thread. */
@@ -217,7 +224,7 @@ public final class FreeCells {
 
     /**
      * On the region's own pool thread, inside the entity unit of its tick. todo are the entities of this tick in their order; tick is the
-     * consumer to run each with. Returns false, having ticked nothing, when the region is too small to cut or wave 0 gets no cut (C1); the caller then ticks the usual
+     * consumer to run each with. Returns false, having ticked nothing, when the region is too small to cut or wave 0 gets no cut; the caller then ticks the usual
      * way. visible: every loaded entity a search could find on this region (for the presence). nearBorder: entities to keep on this thread
      * because another free region is near. inside: whether a box lies on this region.
      */
@@ -234,7 +241,7 @@ public final class FreeCells {
         boolean alone;
         synchronized (LOCK) {
             maxCells = Math.min(Cells.MAX, Math.max(2, cap + 1));
-            // C8: a pool of 1-2 threads has no helper at all (cap 0): the cells would only run one after the other on this thread, with
+            // A pool of 1-2 threads has no helper at all (cap 0): the cells would only run one after the other on this thread, with
             // players first and the near-border split reordering the tick, so the caller ticks the list in order instead.
             alone = cap == 0;
         }
@@ -242,7 +249,7 @@ public final class FreeCells {
             tally.fallbacks++;
             return false;
         }
-        // C1: before anything is ticked, ask whether wave 0 gets a cut at all. If not, return false so that the caller ticks todo in its own
+        // Before anything is ticked, ask whether wave 0 gets a cut at all. If not, return false so that the caller ticks todo in its own
         // order; otherwise players-first and the near-border split would reorder the whole entity tick although no cell runs.
         Plan.Choice choice = Plan.choice();
         CellMap first;
@@ -323,6 +330,7 @@ public final class FreeCells {
             tally.threadsPerWave += wv.threads.size();
             tally.threads.addAll(wv.threads);
             wave = next;
+            me.waveEnd();
         }
         tally.band += wave.size();
         left.addAll(wave);
@@ -347,7 +355,7 @@ public final class FreeCells {
     }
 
     /** Root positions and measured cost (the usual cost where none is measured yet) of the entities, for CellMap.build. */
-    /** getRootVehicle, guarded as in Phase.cells (M9): a mod override that throws gives the entity itself; divideCells sends it serial. */
+    /** getRootVehicle, guarded as in Phase.cells: a mod override that throws gives the entity itself; divideCells sends it serial. */
     private static Entity rootOf(Entity e) {
         try {
             return e.getRootVehicle();
@@ -416,7 +424,7 @@ public final class FreeCells {
     public static void holdForFree(Why why) {
         Region r = Phase.region();
         if (r == null || r.thread == null || !r.cells()) return;
-        // C5: matters of the own region (the tick lists, POI, blocks) stop the other cells as the prototype's Phase.hold does: with the
+        // Matters of the own region (the tick lists, POI, blocks) stop the other cells as the prototype's Phase.hold does: with the
         // cell's own id as target, so the gate prefers them and marks nobody as touched, and not again when the cell has the stop already.
         // Another free region (FREE), loading and everything else keep ANY, as Phase.holdAll in the prototype.
         if (why == Why.LIST || why == Why.POI || why == Why.BLOCK) {

@@ -36,8 +36,17 @@ public final class Region extends Gate.Res {
     // Under the gate's lock.
     int serverWants, enterWants;
     boolean behind, ticking;
+    /** Its tick threw and has not ended yet (Gate.endUnitFailed, Gate.failing; cleared by endTick). */
+    boolean failing;
     /** Volatile so that the scheduler can skip a parked region without the gate lock (beginTick decides under the lock). */
     volatile boolean parkWanted;
+    /**
+     * Safe points inside units: who waits for this region now, as Gate.WANT_* bits (a STOP that
+     * parks it, an ENTER, a Server thread step that holds it back). Written only under the gate's lock (Gate.want, whenever stopWanted,
+     * enterWants, serverWants, parkWanted, ticking or behind change); read without it by the region's own thread at the end of each item,
+     * so a region nobody waits for pays one volatile read per item. A stale value only costs a lock: Gate.yieldUnit decides again under it.
+     */
+    volatile int wanted;
 
     Region(int id, boolean isVoid, Clock.Own clock) {
         super((isVoid ? "VOID" : "region ") + id);

@@ -36,7 +36,7 @@ processResources {
 jar { manifest.attributes 'MixinConfigs': 'rustcore.mixins.json,rustcore.cells.mixins.json,rustcore.ordered.mixins.json' }
 tasks.named('test') { enabled = false }
 
-// 使用建置時的 Forge 類別，離線核對快取和強制載入票，不啟動伺服器。
+// Use compile-time Forge classes to verify cache and force-load tickets offline without starting a server.
 sourceSets.test.compileClasspath += sourceSets.main.compileClasspath
 def parityTest = tasks.register('parityTest', JavaExec) {
     group = 'verification'

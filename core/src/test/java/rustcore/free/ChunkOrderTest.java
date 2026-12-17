@@ -19,7 +19,7 @@ final class ChunkOrderTest {
         long west = Land.key(-100, 0), east = Land.key(100, 0);
         land.add(west);
         land.add(east);
-        check(land.regions().size() == 2 && land.owner(west) != land.owner(east), "測試應有兩個獨立分區");
+        check(land.regions().size() == 2 && land.owner(west) != land.owner(east), "test should have two separate regions");
         List<Holder> holders = new ArrayList<>();
         for (int i = 0; i < 8; i++) {
             long section = i % 2 == 0 ? west : east;
@@ -30,7 +30,7 @@ final class ChunkOrderTest {
         TickRound round = new TickRound();
         for (int tick = 0; tick < 128; tick++) {
             round.awaitLevel(gate, () -> true, () -> { throw new AssertionError(); });
-            check(gate.holdsAll(), "洗牌時應已取得所有分區");
+            check(gate.holdsAll(), "should hold all regions during shuffle");
             Collections.rotate(holders, 1);
             List<Holder> visible = holders.subList(0, Math.min(tick, holders.size()));
             List<Holder> vanilla = new ArrayList<>();
@@ -39,7 +39,7 @@ final class ChunkOrderTest {
             Collections.shuffle(vanilla, reference);
             var shared = ChunkOrder.collect(visible, 0, h -> h.ticking ? h : null);
             ChunkOrder.shuffle(shared, level::nextInt);
-            check(vanilla.equals(shared), "全維度洗牌順序不同，tick " + tick);
+            check(vanilla.equals(shared), "level-wide shuffle order differs at tick " + tick);
             List<Position> positions = new ArrayList<>();
             for (Holder h : vanilla) {
                 if (!h.eligible) continue;
@@ -64,10 +64,10 @@ final class ChunkOrderTest {
                     if (level.nextInt(7) == 0) level.nextDouble();
                 }
             }
-            check(positions.equals(visited) && expected == actual, "隨機刻位置或 LCG 狀態不同，tick " + tick);
-            check(reference.nextLong() == level.nextLong(), "區塊階段結束時的亂數狀態不同，tick " + tick);
+            check(positions.equals(visited) && expected == actual, "random tick positions or LCG state differ at tick " + tick);
+            check(reference.nextLong() == level.nextLong(), "RNG state differs at end of chunk phase at tick " + tick);
             gate.releaseWindow();
         }
-        System.out.println("已檢查兩分區區塊洗牌、隨機刻位置及後續亂數");
+        System.out.println("Verified two-region chunk shuffle, random tick positions, and RNG state");
     }
 }
