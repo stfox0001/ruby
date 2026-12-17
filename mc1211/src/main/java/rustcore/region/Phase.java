@@ -1,5 +1,7 @@
 package rustcore.region;
 
+import net.minecraft.util.profiling.Profiler;
+
 import it.unimi.dsi.fastutil.longs.Long2IntMap;
 import java.io.IOException;
 import java.io.PrintWriter;
@@ -192,7 +194,7 @@ public final class Phase {
 
     /** The profiler and Forge's timings follow one entity at a time. */
     private static boolean watched(ServerLevel level) {
-        return level.getProfiler() != InactiveProfiler.INSTANCE || rustcore.Platform.get().entityTimingsOn();
+        return Profiler.get() != InactiveProfiler.INSTANCE || rustcore.Platform.get().entityTimingsOn();
     }
 
     private static void divided(ServerLevel level, EntityTickList list, Consumer<Entity> tick, Regions regions, long begin) {

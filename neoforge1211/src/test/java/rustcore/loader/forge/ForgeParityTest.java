@@ -1,6 +1,6 @@
 package rustcore.loader.forge;
 
-import java.io.File;
+
 import java.util.Map;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.server.level.TicketType;
@@ -25,18 +25,18 @@ public final class ForgeParityTest {
         var join = PersistentEntitySectionManager.class.getDeclaredMethod("addEntityWithoutEvent", EntityAccess.class, boolean.class);
         check(join.getReturnType() == boolean.class, "entity join method signature");
 
-        // NeoForge caches missing files as null, just like vanilla.
-        DimensionDataStorage storage = new DimensionDataStorage(new File("parity-empty"), null, (HolderLookup.Provider) null);
+        // NeoForge caches missing files as an empty Optional, just like vanilla.
+        DimensionDataStorage storage = new DimensionDataStorage(java.nio.file.Path.of("parity-empty"), null, (HolderLookup.Provider) null);
         var field = DimensionDataStorage.class.getDeclaredField("cache");
         field.setAccessible(true);
         @SuppressWarnings("unchecked")
-        Map<String, SavedData> cache = (Map<String, SavedData>) field.get(storage);
+        Map<String, java.util.Optional<SavedData>> cache = (Map<String, java.util.Optional<SavedData>>) field.get(storage);
         String key = "missing";
         SavedData.Factory<SavedData> factory = new SavedData.Factory<>(() -> null, (tag, registries) -> null);
         check(!platform.savedDataReadOnly(cache, key), "not loaded yet");
         check(storage.get(factory, key) == null, "missing file returns null");
-        check(cache.containsKey(key) && cache.get(key) == null && platform.savedDataReadOnly(cache, key), "cached null is read-only");
-        check(storage.get(factory, key) == null && cache.get(key) == null, "missing file still returns null");
+        check(cache.containsKey(key) && cache.get(key).isEmpty() && platform.savedDataReadOnly(cache, key), "cached null is read-only");
+        check(storage.get(factory, key) == null && cache.get(key).isEmpty(), "missing file still returns null");
         System.out.println("NeoForge cache, entity join and forced ticket checks passed");
     }
 

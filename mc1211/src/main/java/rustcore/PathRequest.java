@@ -77,7 +77,7 @@ public final class PathRequest {
         PathType rail = rail(evaluator, region, mob);
         if (rail == null) return "old path type in the cache";
         w.put(rail.ordinal());
-        w.put(level.getMinBuildHeight());
+        w.put(level.getMinY());
         w.put(level.getSectionsCount());
         w.put(firstX);
         w.put(firstZ);
@@ -204,7 +204,7 @@ public final class PathRequest {
             if (!(finder instanceof rustcore.mixin.ordered.PathSpecFinderAccess limits)) return 0;
             if (!PathGates.plainMob(mob) || PathGates.standsOnFluid(mob) || mob.getBoundingBox().getClass() != AABB.class) return 0;
             // PathNavigation.createPath(Set, 8, false, 1, followRange): its early returns.
-            if (mob.getY() < level.getMinBuildHeight()) return 0;
+            if (mob.getY() < level.getMinY()) return 0;
             if (!(mob.onGround() || mob.isInWaterOrBubble() || mob.isInLava() || mob.isPassenger())) return 0;
             float range = (float) mob.getAttributeValue(net.minecraft.world.entity.ai.attributes.Attributes.FOLLOW_RANGE);
             BlockPos from = mob.blockPosition();
@@ -212,7 +212,7 @@ public final class PathRequest {
             PathNavigationRegion region = new PathNavigationRegion(level, from.offset(-i, -i, -i), from.offset(i, i, i));
             // GroundPathNavigation.createPath(BlockPos, int) for the usual case: the target stands on something. Anything else is a miss.
             BlockPos at = entity.blockPosition();
-            if (!region.getBlockState(at).isAir() || region.getBlockState(at.below()).isAir() || at.getY() - 1 <= level.getMinBuildHeight()) return 0;
+            if (!region.getBlockState(at).isAir() || region.getBlockState(at.below()).isAir() || at.getY() - 1 <= level.getMinY()) return 0;
             net.minecraft.world.level.pathfinder.Path old = navigation.getPath();
             if (old != null && !old.isDone() && at.equals(navigation.getTargetPos())) return 0;
 

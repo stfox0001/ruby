@@ -152,6 +152,8 @@ public final class SpawnAudit {
             return null;
         }
         AbstractInsnNode a = real(test.getNext()), b = real(a == null ? null : a.getNext()), c = real(b == null ? null : b.getNext());
+        // A ternary may send the zero to a shared return rather than return it inline.
+        if (c instanceof org.objectweb.asm.tree.JumpInsnNode jump && c.getOpcode() == Opcodes.GOTO) c = real(jump.label);
         if (a == null || a.getOpcode() != Opcodes.IFNE || b == null || b.getOpcode() != Opcodes.ICONST_0 || c == null || c.getOpcode() != Opcodes.IRETURN) {
             problem("anyPlayerCloseEnoughForSpawning does not return false at once without players nearby");
             return null;

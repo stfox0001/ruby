@@ -1,5 +1,7 @@
 package rustcore;
 
+import net.minecraft.server.level.ServerLevel;
+
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -415,35 +417,35 @@ public final class Crowd {
         }
     }
 
-    /** EntityGetter.getNearestEntity: every candidate is tested in list order (shadow only replays the shortened search to compare). */
-    public static <T extends LivingEntity> T nearest(List<? extends T> list, TargetingConditions conditions, LivingEntity self, double x, double y, double z) {
-        if (mode == Mode.OFF || mode == Mode.SHADOW && Phase.worker()) return plainNearest(list, conditions, self, x, y, z);
+    /** ServerEntityGetter.getNearestEntity: every candidate is tested in list order (shadow only replays the shortened search to compare). */
+    public static <T extends LivingEntity> T nearest(ServerLevel level, List<? extends T> list, TargetingConditions conditions, LivingEntity self, double x, double y, double z) {
+        if (mode == Mode.OFF || mode == Mode.SHADOW && Phase.worker()) return plainNearest(level, list, conditions, self, x, y, z);
         if (mode == Mode.SHADOW) {
-            if (!NEAREST_BUDGET.allow()) return plainNearest(list, conditions, self, x, y, z);
+            if (!NEAREST_BUDGET.allow()) return plainNearest(level, list, conditions, self, x, y, z);
             long start = System.nanoTime();
             try {
-                return shadowNearest(list, conditions, self, x, y, z);
+                return shadowNearest(level, list, conditions, self, x, y, z);
             } finally {
                 NEAREST_BUDGET.spent(start);
             }
         }
-        // Modes rust/java still test every candidate in list order, like EntityGetter.getNearestEntity: the test can post
+        // Modes rust/java still test every candidate in list order, like ServerEntityGetter.getNearestEntity: the test can post
         // LivingVisibilityEvent, fill the mob's Sensing cache or call mod selectors, so skipping it would not play like pure Forge.
         counts().tests += list.size();
-        return plainNearest(list, conditions, self, x, y, z);
+        return plainNearest(level, list, conditions, self, x, y, z);
     }
 
     /**
      * Shadow: the original runs alone, so each candidate is tested once and in the original order (tests may post events or fill
      * sensing caches). The shortened search is then replayed on the recorded answers and only compared.
      */
-    private static <T extends LivingEntity> T shadowNearest(List<? extends T> list, TargetingConditions conditions, LivingEntity self, double x, double y, double z) {
+    private static <T extends LivingEntity> T shadowNearest(ServerLevel level, List<? extends T> list, TargetingConditions conditions, LivingEntity self, double x, double y, double z) {
         boolean[] passed = new boolean[list.size()];
         double bestDistance = -1;
         T original = null;
         int i = 0;
         for (T t : list) {
-            if (passed[i++] = conditions.test(self, t)) {
+            if (passed[i++] = conditions.test(level, self, t)) {
                 double distance = t.distanceToSqr(x, y, z);
                 if (bestDistance == -1 || distance < bestDistance) {
                     bestDistance = distance;
@@ -476,11 +478,11 @@ public final class Crowd {
     }
 
     /** The original. */
-    private static <T extends LivingEntity> T plainNearest(List<? extends T> list, TargetingConditions conditions, LivingEntity self, double x, double y, double z) {
+    private static <T extends LivingEntity> T plainNearest(ServerLevel level, List<? extends T> list, TargetingConditions conditions, LivingEntity self, double x, double y, double z) {
         double bestDistance = -1;
         T best = null;
         for (T t : list) {
-            if (conditions.test(self, t)) {
+            if (conditions.test(level, self, t)) {
                 double distance = t.distanceToSqr(x, y, z);
                 if (bestDistance == -1 || distance < bestDistance) {
                     bestDistance = distance;

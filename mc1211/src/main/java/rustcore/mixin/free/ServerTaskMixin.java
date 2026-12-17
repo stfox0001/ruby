@@ -21,7 +21,7 @@ import rustcore.free.Global;
  */
 @Mixin(BlockableEventLoop.class)
 abstract class ServerTaskMixin {
-    @Inject(method = "tell", at = @At("HEAD"), cancellable = true)
+    @Inject(method = "schedule(Ljava/lang/Runnable;)V", at = @At("HEAD"), cancellable = true)
     private void rustcore$toWindow(Runnable task, CallbackInfo ci) {
         if (Global.tellWindow(this, task)) ci.cancel();
     }
@@ -34,7 +34,7 @@ abstract class ServerTaskMixin {
      */
     @Inject(method = "execute", at = @At("HEAD"), cancellable = true)
     private void rustcore$executeHere(Runnable task, CallbackInfo ci) {
-        // A mod's task that waits for the Server thread would queue itself again here without end: the original queues it (tell, so the
+        // A mod's task that waits for the Server thread would queue itself again here without end: the original queues it (schedule, so the
         // next window), as it does for any thread but the Server thread.
         if (Global.loopsHere(this, task)) return;
         if (Global.poiHere(this, task)) {

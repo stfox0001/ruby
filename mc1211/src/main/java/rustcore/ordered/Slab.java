@@ -1,5 +1,7 @@
 package rustcore.ordered;
 
+import net.minecraft.util.profiling.Profiler;
+
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.Mth;
 import net.minecraft.util.profiling.InactiveProfiler;
@@ -183,7 +185,7 @@ public final class Slab {
     public static Slab of(Entity self, Level level) {
         if (off || !OrderedFlag.ON || level != self.level() || !open()) return null;
         Slab slab = Ordered.slabIfOn(self);
-        if (slab == null || level.isDebug() || level.getProfiler() != InactiveProfiler.INSTANCE) return null;
+        if (slab == null || level.isDebug() || Profiler.get() != InactiveProfiler.INSTANCE) return null;
         return slab;
     }
 

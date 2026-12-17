@@ -24,8 +24,8 @@ abstract class ShadowServerLevelMixin {
         SettledFluids.changed();
     }
 
-    @Inject(method = "updateNeighborsAt", at = @At("HEAD"))
-    private void rustcore$updateNeighbours(BlockPos pos, Block block, CallbackInfo ci) {
+    @Inject(method = "updateNeighborsAt(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/Block;Lnet/minecraft/world/level/redstone/Orientation;)V", at = @At("HEAD"))
+    private void rustcore$updateNeighbours(CallbackInfo ci) {
         SettledFluids.changed();
     }
 }

@@ -431,7 +431,7 @@ final class PathTable {
         }
 
         @Override
-        public int getMinBuildHeight() {
+        public int getMinY() {
             return this.<Integer>refuse();
         }
     }

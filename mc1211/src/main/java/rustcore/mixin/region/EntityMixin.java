@@ -89,20 +89,20 @@ abstract class EntityMixin implements Owned {
     }
 
 
-    /** Across levels this teleport does not call changeDimension (it creates the copy itself), so it holds here, as in 1.20.1. */
-    @Inject(method = "teleportTo(Lnet/minecraft/server/level/ServerLevel;DDDLjava/util/Set;FF)Z", at = @At("HEAD"))
+    /** Guard the command path before it builds a transition. */
+    @Inject(method = "teleportTo(Lnet/minecraft/server/level/ServerLevel;DDDLjava/util/Set;FFZ)Z", at = @At("HEAD"))
     private void rustcore$teleport(CallbackInfoReturnable<Boolean> cir) {
         Phase.holdAll(Why.DIMENSION);
     }
 
     /**
-     * 1.21: the portal destination is computed before changeDimension (Entity.handlePortal). The Nether portal searches and builds a portal
+     * 1.21: the portal destination is computed before teleport (Entity.handlePortal). The Nether portal searches and builds a portal
      * in the other level, the End portal places the obsidian platform there, the End gateway generates chunks and builds a gateway far
-     * away; all of it touches another level or region. So the hold of the dimension change (1.20.1: changeDimension at HEAD) comes before
-     * that search, and covers the changeDimension right after it.
+     * away; all of it touches another level or region. The hold therefore comes before
+     * that search, and covers the teleport right after it.
      */
     @Inject(method = "handlePortal", at = @At(value = "INVOKE",
-        target = "Lnet/minecraft/world/entity/PortalProcessor;getPortalDestination(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/Entity;)Lnet/minecraft/world/level/portal/DimensionTransition;"))
+        target = "Lnet/minecraft/world/entity/PortalProcessor;getPortalDestination(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/Entity;)Lnet/minecraft/world/level/portal/TeleportTransition;"))
     private void rustcore$portal(CallbackInfo ci) {
         Phase.holdAll(Why.DIMENSION);
     }

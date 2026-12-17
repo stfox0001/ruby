@@ -334,7 +334,7 @@ public final class Hooks {
                 if (!(m instanceof String s)) continue;
                 int p = s.indexOf('(');
                 String name = p < 0 ? s : s.substring(0, p);
-                String base = name.substring(name.lastIndexOf('$') + 1);
+                String base = name.equals("getPartEntities") ? "dragonParts" : name.substring(name.lastIndexOf('$') + 1); // NeoForge's name until 1.21.3
                 forms.merge(base, has(target, s) ? 1 : 0, Integer::sum);
             }
             int want = 0;

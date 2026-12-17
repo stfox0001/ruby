@@ -23,6 +23,8 @@ public final class Plugin implements IMixinConfigPlugin {
         // Hooks of the free regions exist in free mode (the default), and then the barrier hooks do not (Hooks.INSTALLED is false).
         // The adapters for optimisation mods (free.optimod, @Pseudo) target classes of other mods: they are expected like the other free
         // hooks, and an absent target is skipped only while the mod that owns it is not loaded (Hooks.PSEUDO_OWNERS).
+        // Searches walk the list of all dragon parts from 1.21.4 on; before, they ask each dragon and the method does not exist.
+        if (mixin.endsWith(".fabric.PartsMixin") && !hasDragonParts(target)) return false;
         if (mixin.contains(".mixin.free.")) {
             if (!rustcore.free.Free.ON) return false;
             if (mixin.contains(".optimod.") && !rustcore.mods.IndexTargets.allow(mixin)) return false;
@@ -36,6 +38,17 @@ public final class Plugin implements IMixinConfigPlugin {
         // ChunkStatus.generate at priority 1100 and Steps already leaves those steps to C2ME, so skip the mixin when C2ME is present.
         if (mixin.endsWith(".mixin.ChunkStatusMixin") && hasResource("com/ishland/c2me/threading/worldgen/mixin/MixinChunkStatus.class")) return false;
         return Hooks.use(mixin, target) && (Mode.CURRENT == Mode.SHADOW || !mixin.contains(".Shadow"));
+    }
+
+    /** Reads the original class: the game's version is not known yet when the first mixins are chosen. */
+    private static boolean hasDragonParts(String level) {
+        try {
+            for (var m : org.spongepowered.asm.service.MixinService.getService().getBytecodeProvider().getClassNode(level.replace('/', '.'), false).methods)
+                if (m.name.equals("dragonParts") || m.name.equals("method_65097")) return true;
+            return false;
+        } catch (java.io.IOException | ClassNotFoundException e) {
+            return true;
+        }
     }
 
     private static boolean hasResource(String resource) {
@@ -73,8 +86,10 @@ public final class Plugin implements IMixinConfigPlugin {
             int n = rustcore.free.IceAndSnowRewrite.rewrite(node);
             if (n > 0) org.slf4j.LoggerFactory.getLogger("ruby").info("[free] S2: ServerCore's ice-and-snow counter made per region ({} accesses in {})", n, target);
         }
-        if (mixin.endsWith(".mixin.free.IngredientMixin")) for (var m : node.methods)
-            if (m.desc.equals("()Lit/unimi/dsi/fastutil/ints/IntList;")) m.access |= org.objectweb.asm.Opcodes.ACC_SYNCHRONIZED;
+        // HolderSet.Direct caches only an immutable set. Match the erased type on both loaders.
+        if (mixin.endsWith(".IngredientMixin")) for (var field : node.fields)
+            if (field.desc.equals("Ljava/util/Set;") && (field.access & (org.objectweb.asm.Opcodes.ACC_STATIC
+                    | org.objectweb.asm.Opcodes.ACC_FINAL)) == 0) field.access |= org.objectweb.asm.Opcodes.ACC_VOLATILE;
         // A3: the finished classes of the spawn checks, for the pre-filter of FreeLevel.eligible.
         if (mixin.contains(".mixin.free.")) rustcore.free.SpawnAudit.applied(mixin, node);
     }

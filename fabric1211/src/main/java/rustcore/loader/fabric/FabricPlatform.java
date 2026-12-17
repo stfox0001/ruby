@@ -95,7 +95,7 @@ public final class FabricPlatform implements Platform {
         return entity instanceof net.minecraft.world.entity.boss.enderdragon.EnderDragon || MAY_HAVE_PARTS.get(entity.getClass());
     }
 
-    /** Vanilla Level.getEntities adds parts only for {@code instanceof EnderDragon}; Fabric changes nothing there. */
+    /** Level.getEntities consults the dragon-parts map separately, even for a distant parent. */
     @Override
     public boolean partsInEntitySearch(Entity entity) {
         return entity instanceof net.minecraft.world.entity.boss.enderdragon.EnderDragon;

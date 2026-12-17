@@ -32,20 +32,20 @@ import rustcore.free.Threads;
  */
 @Mixin(DimensionDataStorage.class)
 abstract class SavedDataMixin {
-    @Shadow @Final @Mutable private Map<String, SavedData> cache;
+    @Shadow @Final @Mutable private Map<String, java.util.Optional<SavedData>> cache;
 
     @Unique private final Map<String, Gate.Lane> rustcore$lanes = new ConcurrentHashMap<>();
 
     @Inject(method = "<init>", at = @At("TAIL"))
     private void rustcore$syncCache(CallbackInfo ci) {
-        // Null values stay allowed (vanilla remembers a missing file as null), so no ConcurrentHashMap.
+        // Include cached misses (Optional.empty) in the synchronized view.
         cache = Collections.synchronizedMap(cache);
     }
 
     @Inject(method = "get", at = @At("HEAD"))
     private void rustcore$read(net.minecraft.world.level.saveddata.SavedData.Factory<?> factory, String name, // 1.21: get(Factory, String)
             CallbackInfoReturnable<SavedData> cir) {
-        // Server chunk steps must still take the same lane, including cached null entries.
+        // Server chunk steps must still take the same lane, including cached misses.
         // The lane uses the short-hold model.
         if (Threads.SAVED_DATA_LANE && (Threads.onRegionThread()
                 ? Platform.get().savedDataReadOnly(cache, name) : cache.containsKey(name))) {

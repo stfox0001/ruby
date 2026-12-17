@@ -37,6 +37,15 @@ abstract class RegionChunkMixin {
     @Final
     public net.minecraft.server.level.ChunkMap chunkMap;
 
+    // Block updates and delayed light steps can enqueue different regions at once.
+    @Shadow @Final @org.spongepowered.asm.mixin.Mutable
+    private java.util.Set<ChunkHolder> chunkHoldersToBroadcast;
+
+    @Inject(method = "<init>", at = @At("TAIL"))
+    private void rustcore$broadcastSet(CallbackInfo ci) {
+        chunkHoldersToBroadcast = java.util.Collections.synchronizedSet(chunkHoldersToBroadcast);
+    }
+
     @Shadow private long lastInhabitedUpdate;
     @Shadow private void tickChunks() { throw new AssertionError(); }
 
@@ -80,7 +89,7 @@ abstract class RegionChunkMixin {
         ChunkMapAccess map = (ChunkMapAccess) chunkMap;
         Global.wrap(level, c, map.rustcore$mainExecutor()).execute(() -> {
             ChunkHolder h = map.rustcore$visible(c.toLong());
-            if (h != null) h.sectionLightChanged(layer, pos.y());
+            if (h != null && h.sectionLightChanged(layer, pos.y())) chunkHoldersToBroadcast.add(h);
         });
         ci.cancel();
     }

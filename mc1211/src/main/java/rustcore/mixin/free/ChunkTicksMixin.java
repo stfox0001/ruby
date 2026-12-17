@@ -27,7 +27,7 @@ abstract class ChunkTicksMixin<T> implements FreeTicks {
         return rustcore$fl;
     }
 
-    @ModifyVariable(method = "save", at = @At("HEAD"), argsOnly = true)
+    @ModifyVariable(method = "pack(J)Ljava/util/List;", at = @At("HEAD"), argsOnly = true)
     private long rustcore$saveTime(long time) {
         FreeLevel fl = rustcore$fl;
         return fl == null ? time : fl.tickTimeOf(rustcore$section);

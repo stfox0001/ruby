@@ -2,7 +2,6 @@ package rustcore.mixin.free;
 
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
-import java.util.function.Supplier;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.RegistryAccess;
@@ -46,8 +45,21 @@ abstract class ServerLevelMixin extends Level implements FreeHolder {
     @Unique
     private FreeLevel rustcore$free;
 
-    private ServerLevelMixin(WritableLevelData data, ResourceKey<Level> key, RegistryAccess access, Holder<DimensionType> type, Supplier<ProfilerFiller> profiler, boolean client, boolean debug, long seed, int updates) {
-        super(data, key, access, type, profiler, client, debug, seed, updates);
+    @Unique private final Object rustcore$positionLock = new Object();
+
+    // The weather and random-tick draws share a separate Level.randValue, not Level.random.
+    @com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation(method = "tickChunk",
+        at = @At(value = "INVOKE", target = "Lnet/minecraft/server/level/ServerLevel;getBlockRandomPos(IIII)Lnet/minecraft/core/BlockPos;"))
+    private BlockPos rustcore$blockDraw(ServerLevel level, int x, int y, int z, int mask,
+            com.llamalad7.mixinextras.injector.wrapoperation.Operation<BlockPos> original) {
+        if (rustcore$free == null || rustcore$free.synchronizedTicks()) return original.call(level, x, y, z, mask);
+        synchronized (rustcore$positionLock) {
+            return original.call(level, x, y, z, mask);
+        }
+    }
+
+    private ServerLevelMixin(WritableLevelData data, ResourceKey<Level> key, RegistryAccess access, Holder<DimensionType> type, boolean client, boolean debug, long seed, int updates) {
+        super(data, key, access, type, client, debug, seed, updates);
     }
 
     @Shadow
@@ -172,7 +184,7 @@ abstract class ServerLevelMixin extends Level implements FreeHolder {
                 return; // The shared pass already ran custom spawners.
             }
             // Independent regions keep only custom spawners in this window.
-            if (getGameRules().getBoolean(GameRules.RULE_DOMOBSPAWNING) && rustcore$free.runsNormally()) {
+            if (!isDebug() && ((ServerLevel) (Object) this).getGameRules().getBoolean(GameRules.RULE_DOMOBSPAWNING) && rustcore$free.runsNormally()) {
                 ChunkCacheAccess ca = (ChunkCacheAccess) cache;
                 ((ServerLevel) (Object) this).tickCustomSpawners(ca.rustcore$spawnEnemies(), ca.rustcore$spawnFriendlies());
             }
@@ -258,9 +270,10 @@ abstract class ServerLevelMixin extends Level implements FreeHolder {
         if (rustcore$free != null) rustcore$free.chunkUnloaded(chunk);
     }
 
-    @Redirect(method = "saveLevelData", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/storage/DimensionDataStorage;save()V"))
-    private void rustcore$saveFiles(DimensionDataStorage storage) {
-        if (AutosaveSpread.direct(false)) ((AutosaveSpread.Data) storage).rustcore$queueFiles();
-        else storage.save();
+    @Redirect(method = "saveLevelData", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/storage/DimensionDataStorage;scheduleSave()Ljava/util/concurrent/CompletableFuture;"))
+    private java.util.concurrent.CompletableFuture<?> rustcore$saveFiles(DimensionDataStorage storage) {
+        if (!AutosaveSpread.direct(false)) return storage.scheduleSave();
+        ((AutosaveSpread.Data) storage).rustcore$queueFiles();
+        return java.util.concurrent.CompletableFuture.completedFuture(null);
     }
 }

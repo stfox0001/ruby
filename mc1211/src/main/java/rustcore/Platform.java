@@ -112,8 +112,8 @@ public interface Platform {
     /** Pinning: whether a ticket of this type force-loads its chunk. Vanilla: /forceload. Forge: also ForgeChunkManager. */
     boolean forcingTicket(net.minecraft.server.level.TicketType<?> type);
 
-    /** Only entries whose read does not mutate the cache may be locked per file on region threads. Vanilla keeps null. */
-    default boolean savedDataReadOnly(Map<String, net.minecraft.world.level.saveddata.SavedData> cache, String name) {
+    /** Only entries whose read does not mutate the cache may be locked per file on region threads. Vanilla caches a missing file as Optional.empty(). */
+    default boolean savedDataReadOnly(Map<String, java.util.Optional<net.minecraft.world.level.saveddata.SavedData>> cache, String name) {
         return cache.containsKey(name);
     }
 
