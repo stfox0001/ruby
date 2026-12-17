@@ -104,7 +104,7 @@ const _: () = assert!(std::mem::size_of::<PathBody>() == 48);
 const _: () = assert!(std::mem::size_of::<SlabRead>() == 16);
 
 /// Runs one path item: what `NativeLib.path` returns for the same buffers.
-pub type PathFn<'a> = dyn FnMut(&path::Request, &path::World, &mut [[i32; path::OUT_INTS]], &mut [path::Read]) -> Result<path::Found, path::Stop> + 'a;
+pub type PathFn<'a> = dyn FnMut(path::Wire, &path::World, &mut [[i32; path::OUT_INTS]], &mut [path::Read]) -> Result<path::Found, path::Stop> + 'a;
 
 fn aligned(address: u64, to: u64) -> bool {
     address != 0 && address % to == 0
@@ -262,7 +262,7 @@ unsafe fn path_item(b: &mut PathBody, states: &[path::State], find: &mut PathFn)
     // SAFETY: the caller's promise, as for NativeLib.path.
     let (request, columns, out, count, reads) = unsafe {
         (
-            &*(b.request as *const path::Request),
+            path::Wire::at(b.request as *const u8),
             std::slice::from_raw_parts(b.columns as *const *const *const path::Section, b.columns_len as usize),
             std::slice::from_raw_parts_mut(b.out as *mut [i32; path::OUT_INTS], path::MAX_PATH),
             &mut *(b.reads as *mut u64),
@@ -517,7 +517,7 @@ mod tests {
         unsafe { (*(memory.as_ptr().add(word) as *const ItemHead)).status }
     }
 
-    fn no_path() -> impl FnMut(&Request, &path::World, &mut [[i32; path::OUT_INTS]], &mut [Read]) -> Result<path::Found, path::Stop> {
+    fn no_path() -> impl FnMut(path::Wire, &path::World, &mut [[i32; path::OUT_INTS]], &mut [Read]) -> Result<path::Found, path::Stop> {
         |_, _, _, _| panic!("no path item here")
     }
 
@@ -634,7 +634,7 @@ mod tests {
         let (mut out3, mut reads3) = (vec![[0i32; path::OUT_INTS]; path::MAX_PATH], vec![0u64; 1 + 2 * path::MAX_READS]);
         put(&mut memory, next, KIND_PATH, item(&mut q3, &mut out3, &mut reads3));
         let mut scratch = path::Scratch::new();
-        let mut find = |q: &Request, w: &path::World, o: &mut [[i32; path::OUT_INTS]], r: &mut [Read]| path::find(q, w, &mut scratch, o, r);
+        let mut find = |q: path::Wire, w: &path::World, o: &mut [[i32; path::OUT_INTS]], r: &mut [Read]| path::find_wire(q, w, &mut scratch, o, r);
         // SAFETY: all addresses point to the vectors above, alive here.
         unsafe {
             let mut h = header(&mut memory, 2);
