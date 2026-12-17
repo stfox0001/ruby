@@ -31,7 +31,7 @@ abstract class LevelMixin {
     private void rustcore$blockEntity(BlockPos pos, CallbackInfoReturnable<BlockEntity> cir) {
         Region r = Phase.region();
         Level level = (Level) (Object) this;
-        if (r == null || level.isClientSide || level.isOutsideBuildHeight(pos)) return;
+        if (r == null || level.isClientSide() || !level.isInValidBounds(pos)) return;
         r.blockEntity(level, pos);
         if (!r.observed() && !r.exclusive()) cir.setReturnValue(level.getChunkAt(pos).getBlockEntity(pos, LevelChunk.EntityCreationType.IMMEDIATE));
     }

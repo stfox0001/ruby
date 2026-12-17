@@ -80,7 +80,7 @@ final class LateStart {
         ChunkMapAccess map = (ChunkMapAccess) level.getChunkSource().chunkMap;
         LongOpenHashSet seen = new LongOpenHashSet();
         List<ChunkHolder> holders = new ArrayList<>();
-        map.rustcore$chunks().forEach(holders::add);
+        map.rustcore$visibleMap().values().forEach(holders::add);
         holders.addAll(map.rustcore$updating().values());
         holders.addAll(map.rustcore$pendingUnloads().values());
         for (ChunkHolder h : holders) {
@@ -138,6 +138,6 @@ final class LateStart {
 
     String counts() {
         return String.format(java.util.Locale.ROOT, "%s: %d chunks, %d tick containers (%d scheduled ticks), %d entities, %d tickers, %d fresh, %d block events, %d torch toggles",
-            level.dimension().location(), chunks.size(), blockContainers.size() + fluidContainers.size(), scheduled, entities.size(), tickers.size(), fresh.size(), events.size(), toggles.size());
+            level.dimension().identifier(), chunks.size(), blockContainers.size() + fluidContainers.size(), scheduled, entities.size(), tickers.size(), fresh.size(), events.size(), toggles.size());
     }
 }

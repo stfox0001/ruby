@@ -42,16 +42,16 @@ final class LithiumShared {
                 f.setAccessible(true);
                 Object now = f.get(level);
                 if (now == null) {
-                    LOG.warn("ruby: the Lithium-family data of {} is missing, left as is", level.dimension().location());
+                    LOG.warn("ruby: the Lithium-family data of {} is missing, left as is", level.dimension().identifier());
                     return;
                 }
                 Object safe = safe(now, level);
                 if (safe == now) return;
                 f.set(level, safe);
                 if (f.get(level) != safe) throw new IllegalStateException("the field kept its old value");
-                LOG.info("ruby: Lithium-family shared data of {} made safe for region threads", level.dimension().location());
+                LOG.info("ruby: Lithium-family shared data of {} made safe for region threads", level.dimension().identifier());
             } catch (ReflectiveOperationException | RuntimeException e) {
-                LOG.error("ruby: cannot make the Lithium-family shared data of {} safe for region threads", level.dimension().location(), e);
+                LOG.error("ruby: cannot make the Lithium-family shared data of {} safe for region threads", level.dimension().identifier(), e);
             }
             return;
         }
@@ -88,7 +88,7 @@ final class LithiumShared {
             return make.newInstance(values);
         }
         if (o instanceof java.util.Collection || o instanceof java.util.Map || c.getName().contains(".lithium."))
-            LOG.warn("ruby: Lithium-family shared data of {} has a part of type {}, left as is", level.dimension().location(), c.getName());
+            LOG.warn("ruby: Lithium-family shared data of {} has a part of type {}, left as is", level.dimension().identifier(), c.getName());
         return o;
     }
 
@@ -99,7 +99,7 @@ final class LithiumShared {
             Object now = f.get(interner);
             if (now instanceof Interned) continue;
             if (now != null && now.getClass() == ObjectOpenHashSet.class) f.set(interner, new Interned<>((ObjectOpenHashSet<?>) now));
-            else LOG.warn("ruby: a Lithium-family interner of {} holds {}, left as is", level.dimension().location(), now == null ? null : now.getClass().getName());
+            else LOG.warn("ruby: a Lithium-family interner of {} holds {}, left as is", level.dimension().identifier(), now == null ? null : now.getClass().getName());
         }
     }
 
@@ -113,9 +113,9 @@ final class LithiumShared {
                 Object now = f.get(poi);
                 if (now != null && now.getClass() == LongOpenHashSet.class) f.set(poi, new Longs((LongOpenHashSet) now));
                 else if (!(now instanceof Longs))
-                    LOG.warn("ruby: {} of {} is {}, left as is", f.getName(), level.dimension().location(), now == null ? null : now.getClass().getName());
+                    LOG.warn("ruby: {} of {} is {}, left as is", f.getName(), level.dimension().identifier(), now == null ? null : now.getClass().getName());
             } catch (ReflectiveOperationException | RuntimeException e) {
-                LOG.warn("ruby: cannot replace {} of {}", f.getName(), level.dimension().location(), e);
+                LOG.warn("ruby: cannot replace {} of {}", f.getName(), level.dimension().identifier(), e);
             }
         }
     }

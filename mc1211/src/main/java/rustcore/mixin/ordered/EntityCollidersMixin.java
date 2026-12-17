@@ -1,5 +1,7 @@
 package rustcore.mixin.ordered;
 
+import net.minecraft.util.profiling.Profiler;
+
 import java.util.List;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.Level;
@@ -30,7 +32,7 @@ public abstract class EntityCollidersMixin {
         // The count is the owner's PayModel's (one thread), not a static that every region thread would write.
         PayModel pay = Ordered.pay();
         int use = pay == null ? 1 : pay.use(Kind.COLLIDERS);
-        boolean sample = pay != null && (use & 63) == 0 && level.getProfiler() == InactiveProfiler.INSTANCE;
+        boolean sample = pay != null && (use & 63) == 0 && Profiler.get() == InactiveProfiler.INSTANCE;
         long t0 = sample ? System.nanoTime() : 0;
         boolean none = Colliders.noneNear(level, self, box);
         if (!none) {
@@ -57,7 +59,7 @@ public abstract class EntityCollidersMixin {
             if (!real.isEmpty()) Audit.collidersWrong(self.getClass().getName() + " at " + self.position() + " box " + box + ": " + real.size() + " shapes");
             return real;
         }
-        level.getProfiler().incrementCounter("getEntities");
+        Profiler.get().incrementCounter("getEntities");
         return List.of();
     }
 }

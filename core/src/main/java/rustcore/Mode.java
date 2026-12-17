@@ -77,19 +77,18 @@ public enum Mode {
     private static final String DEFAULT_FILE = "# off, java or rust (rust is the fastest)\nmode=rust\n";
 
     /**
-     * The game folder, read when the mixin plugin loads this (no game or loader class may be named here): Forge FMLPaths.GAMEDIR, Fabric
+     * The game folder, read when the mixin plugin loads this (no game or loader class may be named here): NeoForge FMLLoader, Fabric
      * FabricLoader.getGameDir, through reflection. A client launcher may start the game in another working directory than its game folder.
      * Falls back to the working directory, as before, when neither answers.
      */
     static Path gameDir() {
         ClassLoader l = Mode.class.getClassLoader();
         try {
-            Class<?> c = Class.forName("net.minecraftforge.fml.loading.FMLPaths", true, l);
-            for (Object e : c.getEnumConstants()) {
-                if (((Enum<?>) e).name().equals("GAMEDIR") && c.getMethod("get").invoke(e) instanceof Path p) return p;
-            }
+            Class<?> c = Class.forName("net.neoforged.fml.loading.FMLLoader", true, l);
+            Object current = c.getMethod("getCurrent").invoke(null);
+            if (c.getMethod("getGameDir").invoke(current) instanceof Path p) return p;
         } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
-            // not Forge
+            // not NeoForge
         }
         try {
             Class<?> c = Class.forName("net.fabricmc.loader.api.FabricLoader", true, l);

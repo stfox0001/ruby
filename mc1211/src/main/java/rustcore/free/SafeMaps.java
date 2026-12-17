@@ -98,7 +98,7 @@ public final class SafeMaps {
     @SuppressWarnings({"unchecked", "rawtypes"})
     static java.util.Set<?> broadcastSet(ServerLevel level) {
         if (!BROADCAST_SET) return null;
-        return broadcastSet(level.getChunkSource(), level.dimension().location());
+        return broadcastSet(level.getChunkSource(), level.dimension().identifier());
     }
 
     /** A7 without the level (rustcore.free.CompatTest): the replacement on this chunk cache; where names the level in the log. */

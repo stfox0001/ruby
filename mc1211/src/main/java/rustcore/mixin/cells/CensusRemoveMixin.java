@@ -22,6 +22,6 @@ abstract class CensusRemoveMixin {
 
     @Inject(method = "setRemoved", at = @At("HEAD"))
     private void rustcore$census(Entity.RemovalReason reason, CallbackInfo ci) {
-        if (!isRemoved() && levelCallback != net.minecraft.world.level.entity.EntityInLevelCallback.NULL && !level().isClientSide) Census.removed(reason);
+        if (!isRemoved() && levelCallback != net.minecraft.world.level.entity.EntityInLevelCallback.NULL && !level().isClientSide()) Census.removed(reason);
     }
 }

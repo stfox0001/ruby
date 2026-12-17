@@ -35,7 +35,7 @@ abstract class PoiTypeOrderMixin {
         if (!(byType instanceof Reference2ReferenceOpenHashMap)) return;
         // Filled in key order: an open hash map places colliding keys by the order they come in, and the old map gives them in identity order.
         List<Map.Entry<Holder<PoiType>, Set<PoiRecord>>> entries = new java.util.ArrayList<>(byType.entrySet());
-        entries.sort(java.util.Comparator.comparing(e -> e.getKey().unwrapKey().map(k -> k.location().toString()).orElse("")));
+        entries.sort(java.util.Comparator.comparing(e -> e.getKey().unwrapKey().map(k -> k.identifier().toString()).orElse("")));
         Map<Holder<PoiType>, Set<PoiRecord>> map = new Object2ObjectOpenHashMap<>();
         for (Map.Entry<Holder<PoiType>, Set<PoiRecord>> e : entries) map.put(e.getKey(), e.getValue());
         byType = map;

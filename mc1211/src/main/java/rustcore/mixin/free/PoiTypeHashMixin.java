@@ -27,7 +27,7 @@ abstract class PoiTypeHashMixin<T> {
     @Override
     public int hashCode() {
         ResourceKey<T> k = key;
-        if (k != null && k.isFor(Registries.POINT_OF_INTEREST_TYPE)) return k.location().hashCode() * 31 + 0x504F49;
+        if (k != null && k.isFor(Registries.POINT_OF_INTEREST_TYPE)) return k.identifier().hashCode() * 31 + 0x504F49;
         return System.identityHashCode(this);
     }
 }

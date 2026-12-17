@@ -8,15 +8,21 @@ The mod is installed on the server only. Players do not need it.
 
 | Minecraft | Loaders | Java | Branch |
 |---|---|---|---|
-| 1.21.1 | NeoForge, Fabric | 21 | [`1.21.1`](https://github.com/stfox0001/ruby/tree/1.21.1) |
-| 1.20.4 | Forge, Fabric | 17 | [`1.20.4`](https://github.com/stfox0001/ruby/tree/1.20.4) |
-| 1.20.3 | Fabric | 17 | [`1.20.4`](https://github.com/stfox0001/ruby/tree/1.20.4) |
+| 1.21.11 | NeoForge, Fabric | 21 | [`1.21.11`](https://github.com/stfox0001/ruby/tree/1.21.11) |
+| 1.21.9, 1.21.10 | NeoForge, Fabric | 21 | [`1.21.10`](https://github.com/stfox0001/ruby/tree/1.21.10) |
+| 1.21.6 to 1.21.8 | NeoForge, Fabric | 21 | [`1.21.8`](https://github.com/stfox0001/ruby/tree/1.21.8) |
+| 1.21.5 | NeoForge, Fabric | 21 | [`1.21.5`](https://github.com/stfox0001/ruby/tree/1.21.5) |
+| 1.21.2 to 1.21.4 | NeoForge, Fabric | 21 | [`1.21.4`](https://github.com/stfox0001/ruby/tree/1.21.4) |
+| 1.21, 1.21.1 | NeoForge, Fabric | 21 | [`1.21.1`](https://github.com/stfox0001/ruby/tree/1.21.1) |
+| 1.20.6 | Forge, Fabric | 21 | [`1.20.6`](https://github.com/stfox0001/ruby/tree/1.20.6) |
+| 1.20.5 | Fabric | 21 | [`1.20.6`](https://github.com/stfox0001/ruby/tree/1.20.6) |
+| 1.20.3, 1.20.4 | Forge, Fabric | 17 | [`1.20.4`](https://github.com/stfox0001/ruby/tree/1.20.4) |
 | 1.20.2 | Forge, Fabric | 17 | [`1.20.2`](https://github.com/stfox0001/ruby/tree/1.20.2) |
-| 1.20.1 | Forge, Fabric | 17 | [`1.20.1`](https://github.com/stfox0001/ruby/tree/1.20.1) |
+| 1.20, 1.20.1 | Forge, Fabric | 17 | [`1.20.1`](https://github.com/stfox0001/ruby/tree/1.20.1) |
 
-One jar covers 1.20.1 to 1.20.4. Branch [`1.20.x`](https://github.com/stfox0001/ruby/tree/1.20.x) puts it together from the jars of the three 1.20 branches.
+There is one jar for each series: branch [`1.20.x`](https://github.com/stfox0001/ruby/tree/1.20.x) puts the 1.20 jars together, and branch [`1.21.x`](https://github.com/stfox0001/ruby/tree/1.21.x) the 1.21 jars. The server loads only the part for its own version.
 
-This branch is for Minecraft 1.21.1.
+This branch is for Minecraft 1.21.11.
 
 ## Building
 

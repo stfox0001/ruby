@@ -33,7 +33,7 @@ public abstract class SlabCollisionsMixin {
     @Unique
     private Slab rustcore$slab;
 
-    @Inject(method = "<init>", at = @At("RETURN"))
+    @Inject(method = "<init>(Lnet/minecraft/world/level/CollisionGetter;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/phys/AABB;ZLjava/util/function/BiFunction;)V", at = @At("RETURN"))
     private void rustcore$slab(CollisionGetter getter, Entity entity, AABB box, boolean onlySuffocating, BiFunction<BlockPos.MutableBlockPos, VoxelShape, ?> result, CallbackInfo ci) {
         if (entity == null || onlySuffocating || !(getter instanceof Level level)) return;
         Slab slab = Slab.of(entity, level);

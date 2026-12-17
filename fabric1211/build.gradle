@@ -1,4 +1,4 @@
-// Fabric 1.21.1, Fabric Loader only (no Fabric API). Same layout as fabric1201: core/ + mc1211/ + fabric1211/, Mojang names in the
+// Fabric 1.21.11, Fabric Loader only (no Fabric API). Same layout as fabric1201: core/ + mc1211/ + fabric1211/, Mojang names in the
 // source, intermediary names in the jar (Loom).
 plugins {
     id 'fabric-loom' version '1.17.21'
@@ -15,7 +15,7 @@ sourceSets {
 }
 loom { accessWidenerPath = file('src/main/resources/rustcore.accesswidener') }
 dependencies {
-    minecraft 'com.mojang:minecraft:1.21.1'
+    minecraft 'com.mojang:minecraft:1.21.11'
     mappings loom.officialMojangMappings()
     modImplementation 'net.fabricmc:fabric-loader:0.20.1'
 }

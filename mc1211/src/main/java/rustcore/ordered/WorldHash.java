@@ -63,7 +63,7 @@ public final class WorldHash {
                 n++;
             }
             h = mix(h ^ random(level.random instanceof HashedRandom r ? r.hashed() : level.random));
-            out.write(level.getGameTime() + " " + level.dimension().location() + " n=" + n + " h=" + Long.toHexString(h));
+            out.write(level.getGameTime() + " " + level.dimension().identifier() + " n=" + n + " h=" + Long.toHexString(h));
             out.newLine();
             if (detail != null) {
                 for (String s : detail) {

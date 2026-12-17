@@ -242,9 +242,9 @@ public final class Carpet {
                 Object now = f.get(level);
                 if (now instanceof RegionMap || !(now instanceof java.util.Map<?, ?> base)) return;
                 f.set(level, new RegionMap(level, (java.util.Map<Object, Object>) base));
-                LOG.info("[free] Carpet: precookedMobs of {} kept per region", level.dimension().location());
+                LOG.info("[free] Carpet: precookedMobs of {} kept per region", level.dimension().identifier());
             } catch (ReflectiveOperationException | RuntimeException e) {
-                LOG.warn("[free] Carpet: cannot make precookedMobs of {} per region ({})", level.dimension().location(), e.toString());
+                LOG.warn("[free] Carpet: cannot make precookedMobs of {} per region ({})", level.dimension().identifier(), e.toString());
             }
             return;
         }

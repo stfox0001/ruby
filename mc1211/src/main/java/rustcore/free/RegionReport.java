@@ -97,19 +97,19 @@ final class RegionReport {
                 double used = d.repNanos / 1e9 / secs;
                 cores += used;
                 LOG.info(String.format(Locale.ROOT, "[ruby report] %s region %d: %d sections, %d chunks, %d entities, %.1f ticks/s, threads used %.2f (busy %.0f ms/s), on %d threads",
-                    level.dimension().location(), r.id, r.sections().size(), d.lastChunks, d.ents.size(), d.repTicks / secs, used, d.repNanos / 1e6 / secs,
+                    level.dimension().identifier(), r.id, r.sections().size(), d.lastChunks, d.ents.size(), d.repTicks / secs, used, d.repNanos / 1e6 / secs,
                     Long.bitCount(d.repThreads)));
                 if (CPU_OK && d.repCpuWall > 0)
                     LOG.info(String.format(Locale.ROOT, "[ruby report] %s region %d: thread CPU %.0f ms/s, CPU/wall %.2f (summed over the window; per tick quantised on Windows)",
-                        level.dimension().location(), r.id, d.repCpu / 1e6 / secs, d.repCpu / (double) d.repCpuWall));
+                        level.dimension().identifier(), r.id, d.repCpu / 1e6 / secs, d.repCpu / (double) d.repCpuWall));
                 rustcore.region.FreeCells.Tally c = d.cellTally;
                 if (c != null) {
                     // Cores: busy time of the region thread without its wait at the barriers, plus the time of all cells on all threads.
                     double coresUsed = (d.repNanos - c.wavesNanos + c.sumNanos) / 1e9 / secs;
-                    LOG.info(String.format(Locale.ROOT, "[ruby report] %s region %d: cores used %.2f, %s", level.dimension().location(), r.id, coresUsed, c.text()));
+                    LOG.info(String.format(Locale.ROOT, "[ruby report] %s region %d: cores used %.2f, %s", level.dimension().identifier(), r.id, coresUsed, c.text()));
                     c.reset();
                 }
-                dump.add(new Object[] {level.dimension().location().toString(), r.id, Arrays.copyOf(d.repLog, d.repLogN)});
+                dump.add(new Object[] {level.dimension().identifier().toString(), r.id, Arrays.copyOf(d.repLog, d.repLogN)});
                 d.repLogN = 0;
                 d.repTicks = 0;
                 d.repNanos = 0;

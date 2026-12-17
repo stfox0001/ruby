@@ -62,7 +62,7 @@ final class RegionCheck {
     }
 
     static String test(ServerLevel level) {
-        BlockPos pos = level.players().isEmpty() ? level.getSharedSpawnPos() : level.players().get(0).blockPosition();
+        BlockPos pos = level.players().isEmpty() ? level.getRespawnData().pos() : level.players().get(0).blockPosition();
         int x = pos.getX() >> 4, z = pos.getZ() >> 4;
         ServerChunkCache source = level.getChunkSource();
         LevelChunk chunk = level.getChunk(x, z);

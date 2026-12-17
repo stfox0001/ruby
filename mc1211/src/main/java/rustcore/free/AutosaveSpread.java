@@ -46,6 +46,7 @@ public final class AutosaveSpread {
     }
 
     static void data(MinecraftServer server) {
+        if (net.minecraft.SharedConstants.DEBUG_DONT_SAVE_WORLD) return;
         for (ServerLevel level : server.getAllLevels()) if (!level.noSave) ((Data) level.getDataStorage()).rustcore$saveOne();
     }
 

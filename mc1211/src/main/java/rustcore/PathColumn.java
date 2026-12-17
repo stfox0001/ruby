@@ -316,7 +316,7 @@ public final class PathColumn {
     /** Whether every way to change a block is noticed here. Another mod may have replaced the methods. */
     static boolean changesAreSeen() {
         BlockState air = Blocks.AIR.defaultBlockState(), stone = Blocks.STONE.defaultBlockState(), dirt = Blocks.DIRT.defaultBlockState();
-        PalettedContainer<BlockState> blocks = new PalettedContainer<>(Block.BLOCK_STATE_REGISTRY, air, PalettedContainer.Strategy.SECTION_STATES);
+        PalettedContainer<BlockState> blocks = new PalettedContainer<>(air, net.minecraft.world.level.chunk.Strategy.createForBlockStates(Block.BLOCK_STATE_REGISTRY));
         if (!((Object) blocks instanceof OfContainer known)) return false;
         Copy copy = new Copy(new PathColumn(1), blocks);
         known.rustcore$copy(copy);

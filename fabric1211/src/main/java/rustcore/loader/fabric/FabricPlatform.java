@@ -20,7 +20,7 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.level.WorldGenRegion;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.boss.EnderDragonPart;
+import net.minecraft.world.entity.boss.enderdragon.EnderDragonPart;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LevelAccessor;
@@ -71,7 +71,7 @@ public final class FabricPlatform implements Platform {
 
     /** Fabric API has no chunk forcing of its own; mods force through ServerLevel.setChunkForced, as /forceload does. */
     @Override
-    public boolean forcingTicket(net.minecraft.server.level.TicketType<?> type) {
+    public boolean forcingTicket(net.minecraft.server.level.TicketType type) {
         return type == net.minecraft.server.level.TicketType.FORCED;
     }
 
@@ -95,7 +95,7 @@ public final class FabricPlatform implements Platform {
         return entity instanceof net.minecraft.world.entity.boss.enderdragon.EnderDragon || MAY_HAVE_PARTS.get(entity.getClass());
     }
 
-    /** Vanilla Level.getEntities adds parts only for {@code instanceof EnderDragon}; Fabric changes nothing there. */
+    /** Level.getEntities consults the dragon-parts map separately, even for a distant parent. */
     @Override
     public boolean partsInEntitySearch(Entity entity) {
         return entity instanceof net.minecraft.world.entity.boss.enderdragon.EnderDragon;

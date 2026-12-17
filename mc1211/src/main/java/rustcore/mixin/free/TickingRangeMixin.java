@@ -26,6 +26,21 @@ abstract class TickingRangeMixin implements TickingRangeSnap {
         rustcore$tickingSnap = snap;
     }
 
+    @Unique private volatile it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<net.minecraft.util.TriState> rustcore$nearby;
+
+    @Override
+    public void rustcore$setNearbySnap(it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<net.minecraft.util.TriState> snap) {
+        rustcore$nearby = snap;
+    }
+
+    // Fire, lava and per-player caps must not run updates on the server's live distance graph.
+    @Inject(method = "hasPlayersNearby", at = @At("HEAD"), cancellable = true)
+    private void rustcore$nearbySnap(long chunk, CallbackInfoReturnable<net.minecraft.util.TriState> cir) {
+        if (!Threads.onRegionThread()) return;
+        var view = rustcore$nearby;
+        if (view != null) cir.setReturnValue(view.get(chunk));
+    }
+
     @Inject(method = "inBlockTickingRange", at = @At("HEAD"), cancellable = true)
     private void rustcore$inBlockTickingRange(long chunkPos, CallbackInfoReturnable<Boolean> cir) {
         if (!Threads.onRegionThread()) return;

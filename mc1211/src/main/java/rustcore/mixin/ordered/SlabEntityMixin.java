@@ -20,7 +20,8 @@ import rustcore.ordered.Slab;
  */
 @Mixin(Entity.class)
 public abstract class SlabEntityMixin {
-    @Redirect(method = "checkInsideBlocks", at = @At(value = "INVOKE",
+    // The cell visitor is a lambda. Match it by name only: its parameters differ between 1.21.9 and 1.21.10.
+    @Redirect(method = "/^(?:lambda[$]checkInsideBlocks[$][0-9]+|method_67632)$/", require = 1, at = @At(value = "INVOKE",
         target = "Lnet/minecraft/world/level/Level;getBlockState(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/level/block/state/BlockState;"))
     private BlockState rustcore$inside(Level level, BlockPos pos) {
         return Slab.read((Entity) (Object) this, level, pos, "checkInsideBlocks");

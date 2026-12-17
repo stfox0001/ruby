@@ -2,7 +2,7 @@ package rustcore.mixin.free;
 
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import net.minecraft.resources.ResourceLocation;
+import net.minecraft.resources.Identifier;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.RandomSequence;
 import net.minecraft.world.RandomSequences;
@@ -27,7 +27,7 @@ abstract class RandomSequencesMixin implements rustcore.free.SafeSequences {
     @Shadow
     @Final
     @Mutable
-    private Map<ResourceLocation, RandomSequence> sequences;
+    private Map<Identifier, RandomSequence> sequences;
 
     @Unique
     private Map<RandomSequence, RandomSource> rustcore$locked;

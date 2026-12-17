@@ -22,7 +22,10 @@ final class RegionTracker {
 
     static void bucket(FreeLevel fl) {
         for (RegionData d : fl.all()) d.tracked.clear();
-        Int2ObjectMap<?> map = ((ChunkMapAccess) fl.level.getChunkSource().chunkMap).rustcore$entityMap();
+        ChunkMapAccess chunks = (ChunkMapAccess) fl.level.getChunkSource().chunkMap;
+        // Stationary players can change view distance. Refresh once while all workers are parked.
+        for (ServerPlayer player : chunks.rustcore$playerMap().getAllPlayers()) chunks.rustcore$updateChunkTracking(player);
+        Int2ObjectMap<?> map = chunks.rustcore$entityMap();
         for (Object o : map.values()) owner(fl, ((TrackedAccess) o).rustcore$entity()).tracked.add(o);
     }
 
@@ -76,7 +79,7 @@ final class RegionTracker {
                 }
                 t.rustcore$lastSectionPos(now);
             }
-            if (changed || dm.inEntityTickingRange(now.chunk().toLong())) t.rustcore$serverEntity().sendChanges();
+            if (changed || e.needsSync || dm.inEntityTickingRange(now.chunk().toLong())) t.rustcore$serverEntity().sendChanges();
         }
         if (Threads.onRegionThread()) {
             // Part 1e: the entries stay until the window buckets them again (a region may tick more than once between windows), and

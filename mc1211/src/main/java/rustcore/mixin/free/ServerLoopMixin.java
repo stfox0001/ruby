@@ -10,7 +10,7 @@ import org.spongepowered.asm.mixin.injection.Redirect;
 import rustcore.free.Global;
 import rustcore.free.ServerTimes;
 
-/** Part 1d (plan section 2, loop of the Server thread): runServer calls Global.tick instead of tickServer. */
+/** Part 1d (plan section 2, loop of the Server thread): processPacketsAndTick hands tickServer to Global.tick. */
 @Mixin(MinecraftServer.class)
 abstract class ServerLoopMixin implements ServerTimes {
     @Shadow
@@ -27,11 +27,18 @@ abstract class ServerLoopMixin implements ServerTimes {
     @Shadow
     private long nextTickTimeNanos;
 
+    // The game now drains network work separately from BlockableEventLoop tasks.
+    @Redirect(method = "processPacketsAndTick", at = @At(value = "INVOKE",
+        target = "Lnet/minecraft/network/PacketProcessor;processQueuedPackets()V"), require = 1)
+    private void rustcore$packets(net.minecraft.network.PacketProcessor packets) {
+        if (!Global.deferPackets((MinecraftServer) (Object) this)) packets.processQueuedPackets();
+    }
+
     /** Server thread only: inside Global.tick, whose own tickServer call (the window) must run the original. */
     @org.spongepowered.asm.mixin.Unique
     private static boolean rustcore$inGlobal;
 
-    @Redirect(method = "runServer", at = @At(value = "INVOKE", target = "Lnet/minecraft/server/MinecraftServer;tickServer(Ljava/util/function/BooleanSupplier;)V"))
+    @Redirect(method = "processPacketsAndTick", at = @At(value = "INVOKE", target = "Lnet/minecraft/server/MinecraftServer;tickServer(Ljava/util/function/BooleanSupplier;)V"), require = 1)
     private void rustcore$globalTick(MinecraftServer self, BooleanSupplier haveTime) {
         // Between two ticks: free regions start here once the mod scan passed (late install); the rest of this tick runs with them.
         Global.activateIfReady(self);
@@ -99,7 +106,7 @@ abstract class ServerLoopMixin implements ServerTimes {
 
     @Override
     public void rustcore$keepAlive(long behindMs) {
-        long floor = net.minecraft.Util.getNanos() - behindMs * 1_000_000L;
+        long floor = net.minecraft.util.Util.getNanos() - behindMs * 1_000_000L;
         if (nextTickTimeNanos < floor) nextTickTimeNanos = floor;
     }
 

@@ -10,7 +10,7 @@ import java.util.concurrent.locks.LockSupport;
 import net.minecraft.CrashReport;
 import net.minecraft.CrashReportCategory;
 import net.minecraft.ReportedException;
-import net.minecraft.Util;
+import net.minecraft.util.Util;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
@@ -100,7 +100,7 @@ public final class Isolate {
     static void failed(RegionData d, Throwable t, RegionThread thread) {
         String phase = RegionWatchdog.ON ? RegionWatchdog.phaseOf(d) : null;
         Object at = RegionWatchdog.ON ? RegionWatchdog.atOf(d) : null;
-        LOG.error("[free] isolate: the tick of {} threw on {}; that region is frozen, the other regions run on. Crash report, disconnects and save follow in the next window", d + " of " + d.fl.level.dimension().location(), thread.getName(), t);
+        LOG.error("[free] isolate: the tick of {} threw on {}; that region is frozen, the other regions run on. Crash report, disconnects and save follow in the next window", d + " of " + d.fl.level.dimension().identifier(), thread.getName(), t);
         pending.add(new Failed(d, t, thread, phase, at));
         LockSupport.unpark(thread.scheduler.global.thread);
     }
@@ -127,7 +127,7 @@ public final class Isolate {
         String file = null;
         try {
             server.fillSystemReport(report.getSystemReport());
-            String level = d.fl.level.dimension().location().toString().replaceAll("[^A-Za-z0-9_.-]", "_");
+            String level = d.fl.level.dimension().identifier().toString().replaceAll("[^A-Za-z0-9_.-]", "_");
             java.nio.file.Path out = server.getServerDirectory().resolve("crash-reports").resolve("crash-" + Util.getFilenameFormattedDateTime() + "-server-" + level + "-region-" + d.region.id + ".txt");
             if (report.saveToFile(out, net.minecraft.ReportType.CRASH)) {
                 file = out.getFileName().toString();
@@ -143,8 +143,8 @@ public final class Isolate {
         ServerLevel level = d.fl.level;
         // As the original autosave (saveAllChunks: level.save(null, false, noSave)); the window holds every region, so the saves of the
         // frozen region's chunks run at once.
-        level.save(null, false, level.noSave);
-        LOG.warn("[free] isolate: {} saved after {} froze", level.dimension().location(), d);
+        level.save(null, false, level.noSave || net.minecraft.SharedConstants.DEBUG_DONT_SAVE_WORLD);
+        LOG.warn("[free] isolate: {} saved after {} froze", level.dimension().identifier(), d);
         g.scheduler.replace(f.thread);
     }
 
@@ -159,9 +159,9 @@ public final class Isolate {
             RegionData at = fl.zoneOf(p), listed = ((FreeEntity) p).rustcore$zone();
             RegionData frozen = at.region.frozen() ? at : listed != null && listed.region.frozen() ? listed : null;
             if (frozen == null || p.connection == null) continue;
-            String where = frozen.region + " of " + fl.level.dimension().location();
+            String where = frozen.region + " of " + fl.level.dimension().identifier();
             String file = files.get(frozen.region);
-            LOG.warn("[free] isolate: disconnecting {} from frozen {}", p.getGameProfile().getName(), where);
+            LOG.warn("[free] isolate: disconnecting {} from frozen {}", p.getGameProfile().name(), where);
             p.connection.disconnect(Component.literal("This area (" + where + ") stopped after an error and is frozen until its chunks unload or the server restarts. "
                 + "The rest of the server keeps running." + (file == null ? "" : " Crash report: " + file)));
         }

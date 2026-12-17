@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Stream;
 import net.minecraft.world.level.chunk.storage.SectionStorage;
+import com.llamalad7.mixinextras.sugar.Local;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -20,7 +21,8 @@ import rustcore.free.Threads;
  * inside the lock and returned as a list in the same order (getInChunkColumn's lazy Iterable, getWithinChunkColumn's Stream). The lock
  * does nothing outside free mode (Threads.leafLock), and the methods only exist with one of the mods. Priority 1500: applied after the
  * mods' mixins add them. For 1.21.1 Lithium (Fabric and NeoForge 0.15.x) and Radium 0.13.x name them lithium$getWithinChunkColumn and
- * lithium$getInChunkColumn (same column index `columns`, same readers); the old names stay for older forks.
+ * lithium$getInChunkColumn (same column index `columns`, same readers); the old names stay for older forks. Lithium 0.21 (1.21.11)
+ * replaced the Stream reader by lithium$getFirstInRangeInChunkColumn.
  *
  * <p>With the column in the index the readers only read (getNonEmptyPOISections reads a missing column with readColumn, a change): they
  * share the read lock then, decided at their start under that lock; otherwise they take the write lock.
@@ -59,5 +61,18 @@ abstract class PoiColumnsMixin {
         } finally {
             Threads.leafUnlock();
         }
+    }
+
+    /** Lithium 0.21 replaced getWithinChunkColumn by this reader; it returns a finished result, so only the lock is needed. */
+    @Inject(method = "lithium$getFirstInRangeInChunkColumn", at = @At("HEAD"), require = 0, remap = false)
+    private void rustcore$lockFirst(CallbackInfoReturnable<Object> cir, @Local(ordinal = 0, argsOnly = true) int x,
+            @Local(ordinal = 1, argsOnly = true) int z) {
+        Threads.leafRead();
+        if (Global.THREADS && !Threads.columnLoaded(this, x, z)) Threads.leafReadToWrite();
+    }
+
+    @Inject(method = "lithium$getFirstInRangeInChunkColumn", at = @At("RETURN"), require = 0, remap = false)
+    private void rustcore$unlockFirst(CallbackInfoReturnable<Object> cir) {
+        Threads.leafUnlock();
     }
 }

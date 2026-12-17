@@ -28,8 +28,8 @@ abstract class LevelMixin {
     private void rustcore$blockEntity(net.minecraft.core.BlockPos pos, org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable<BlockEntity> cir) {
         if (!rustcore.free.Threads.onRegionThread()) return;
         Level self = (Level) (Object) this;
-        if (self.isClientSide) return;
-        cir.setReturnValue(self.isOutsideBuildHeight(pos) ? null : self.getChunkAt(pos).getBlockEntity(pos, net.minecraft.world.level.chunk.LevelChunk.EntityCreationType.IMMEDIATE));
+        if (self.isClientSide()) return;
+        cir.setReturnValue(!self.isInValidBounds(pos) ? null : self.getChunkAt(pos).getBlockEntity(pos, net.minecraft.world.level.chunk.LevelChunk.EntityCreationType.IMMEDIATE));
     }
 
     /** The original subTickCount++, made atomic: region threads of one level schedule ticks at once. Same sequence on one thread. */

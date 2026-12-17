@@ -107,7 +107,7 @@ public final class Ordered {
         synchronized (CELLS) {
             return CELLS.computeIfAbsent(level, l -> {
                 // Only the name: a key that reached its level would keep the level (and this entry) alive for ever.
-                String name = "cells " + (l instanceof ServerLevel s ? s.dimension().location() : l);
+                String name = "cells " + (l instanceof ServerLevel s ? s.dimension().identifier() : l);
                 return new Object() {
                     @Override
                     public String toString() {

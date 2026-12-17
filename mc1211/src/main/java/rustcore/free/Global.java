@@ -1,5 +1,7 @@
 package rustcore.free;
 
+import net.minecraft.util.profiling.Profiler;
+
 import com.mojang.logging.LogUtils;
 import java.util.List;
 import java.util.concurrent.Executor;
@@ -14,7 +16,7 @@ import org.slf4j.Logger;
 
 /**
  * The Server thread's loop (plan sections 2 to 4, part 1d). With mode {@code window} (the default with -Druby.regions=free) the call
- * of tickServer in runServer comes here, and one global tick is:
+ * of tickServer in processPacketsAndTick comes here, and one global tick is:
  * <ol>
  * <li>STOP: all regions park at their next safe point. While it waits, the Server thread keeps serving chunk steps.
  * <li>Window, with all regions stopped: the window queue, then the original tickServer. In there each level keeps only its global
@@ -84,6 +86,15 @@ public final class Global implements Units {
     volatile boolean regionsRun;
     /** Server thread only: inside the window of part 1e, with all regions held. Land changes are applied only then. */
     boolean windowOpen;
+    private boolean packetsDue;
+
+    /** Leave the original FIFO intact. Only independent workers run between server ticks. */
+    public static boolean deferPackets(MinecraftServer server) {
+        Global g = current;
+        if (g == null || g.server != server || !g.looping || g.windowOpen || Lockstep.on()) return false;
+        g.packetsDue = true;
+        return true;
+    }
     private volatile Throwable failure;
     private volatile String failedIn;
     private final java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicLong> stopReasons = new java.util.concurrent.ConcurrentHashMap<>();
@@ -284,7 +295,7 @@ public final class Global implements Units {
         if (v == Verdict.YES && ACTIVATE_AT > 0) v = Verdict.PENDING;
         madeAs = v;
         madeAt = System.nanoTime();
-        if (v == Verdict.YES) LOG.info("[free] {}: the verdict is known, the levels get regions as they are made", level.dimension().location());
+        if (v == Verdict.YES) LOG.info("[free] {}: the verdict is known, the levels get regions as they are made", level.dimension().identifier());
         else if (v == Verdict.PENDING) LOG.info("[free] the levels start without regions; free regions start between two ticks once the mod scan{} passes{}",
             THREADS ? " and start-up check 4" : "", ACTIVATE_AT > 0 ? ", not before tick " + ACTIVATE_AT + " (-Druby.free.activateAt)" : "");
         else if (v == Verdict.LAN) LOG.info("[free] singleplayer world: no free regions until it is opened to LAN");
@@ -388,7 +399,7 @@ public final class Global implements Units {
         }
     }
 
-    /** Instead of tickServer in runServer. */
+    /** Instead of tickServer in processPacketsAndTick. */
     public void tick(MinecraftServer server, BooleanSupplier haveTime) {
         if (THREADS) {
             tickFree(server, haveTime);
@@ -410,12 +421,14 @@ public final class Global implements Units {
         long t1 = System.nanoTime();
         try {
             queue.run(server, 5_000_000L, false);
+            int beforeTick = server.getTickCount();
             server.tickServer(haveTime);
+            if (server.getTickCount() == beforeTick) return;
         } finally {
             gate.releaseServer();
         }
         long t2 = System.nanoTime();
-        ProfilerFiller p = server.getProfiler();
+        ProfilerFiller p = Profiler.get();
         p.push("rustcore-regions");
         for (ServerLevel level : server.getAllLevels()) {
             FreeLevel fl = FreeLevel.of(level);
@@ -574,6 +587,16 @@ public final class Global implements Units {
             if (!Lockstep.on()) {
                 LandWait.queue(true);
                 try {
+                    if (packetsDue) {
+                        packetsDue = false;
+                        ProfilerFiller profiler = Profiler.get();
+                        profiler.push("scheduledPacketProcessing");
+                        try {
+                            server.packetProcessor().processQueuedPackets();
+                        } finally {
+                            profiler.pop();
+                        }
+                    }
                     queue.run(server, QUEUE_BUDGET_NS, true);
                 } finally {
                     LandWait.queue(false);
@@ -582,7 +605,15 @@ public final class Global implements Units {
                 round.begin();
                 lastLive = new java.util.ArrayList<>();
             }
+            int beforeTick = server.getTickCount();
             server.tickServer(haveTime);
+            if (server.getTickCount() == beforeTick) {
+                // Empty-server pause ticks only connections. Rebase deadlines when play resumes.
+                for (RegionData d : lastLive) d.known = false;
+                lastLive = List.of();
+                scheduler.publish(lastLive);
+                return;
+            }
             if (!Lockstep.on() && gate.holdsAll()) AutosaveSpread.data(server);
             if (Lockstep.on()) {
                 // Includes server-side commands after a level has already ticked.
@@ -607,7 +638,7 @@ public final class Global implements Units {
             scheduler.wake();
         }
         long t2 = System.nanoTime();
-        ProfilerFiller p = server.getProfiler();
+        ProfilerFiller p = Profiler.get();
         p.push("rustcore-chunks");
         for (ServerLevel level : server.getAllLevels()) {
             FreeLevel fl = FreeLevel.of(level);
@@ -744,7 +775,7 @@ public final class Global implements Units {
                 throwIfFailed();
                 if (System.nanoTime() - start > STOP_LIMIT_NS) {
                     logRegionThreads();
-                    throw new IllegalStateException("[free] Level tick timed out for " + fl.level.dimension().location());
+                    throw new IllegalStateException("[free] Level tick timed out for " + fl.level.dimension().identifier());
                 }
                 LockSupport.parkNanos(this, 50_000L);
             });
@@ -1461,9 +1492,8 @@ public final class Global implements Units {
      * of the save run as a step, or false if it had to be queued.
      */
     public static Boolean saveStep(ServerLevel level, ChunkAccess chunk, BooleanSupplier again, boolean scan) {
-        // A clean chunk only flushes its POI column (LEAF data, not the region's) and returns false. processUnloads asks this of
-        // every loaded chunk every tick, so it does not become a step (the cheap field first).
-        if (!chunk.isUnsaved()) return null;
+        // A clean check here would race tryMarkSaved after a new dirty edge on another thread.
+        // The eager scanner already excludes clean chunks before calling save.
         FreeLevel fl = windowLevel(level);
         if (fl == null) return null;
         ChunkPos pos = chunk.getPos();

@@ -37,7 +37,7 @@ public final class RustCore {
 
     /** Forge: RegisterCommandsEvent. Switches the mob search and the path search while the server runs, so that both can be compared on the same mobs. */
     public static void commands(CommandDispatcher<CommandSourceStack> dispatcher) {
-        var root = Commands.literal("ruby").requires(s -> s.hasPermission(4));
+        var root = Commands.literal("ruby").requires(Commands.hasPermission(Commands.LEVEL_OWNERS));
         for (Mode mode : Mode.values()) {
             root.then(Commands.literal("crowd").then(Commands.literal(mode.name().toLowerCase(Locale.ROOT)).executes(c -> Crowd.use(mode))));
             if (mode != Mode.JAVA) root.then(Commands.literal("path").then(Commands.literal(mode.name().toLowerCase(Locale.ROOT)).executes(c -> PathSearch.use(mode))));
@@ -65,7 +65,7 @@ public final class RustCore {
         root.then(Commands.literal("report").executes(c -> rustcore.free.RuntimeDetect.zipReportsCommand(c.getSource())));
         var ruby = dispatcher.register(root);
         // The old name stays as an alias, so scripts and test harnesses that send /rustcore keep working.
-        dispatcher.register(Commands.literal("rustcore").requires(s -> s.hasPermission(4)).redirect(ruby));
+        dispatcher.register(Commands.literal("rustcore").requires(Commands.hasPermission(Commands.LEVEL_OWNERS)).redirect(ruby));
     }
 
     private static int census(net.minecraft.commands.CommandSourceStack source, String name, boolean compare) {

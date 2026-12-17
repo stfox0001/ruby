@@ -77,12 +77,12 @@ public final class LookBatch {
         if (x == null || z == null) return refuse();
         int y0 = Mth.floor(box.minY - 1), y1 = Mth.floor(box.maxY + 1);
         ServerLevel level = (ServerLevel) e.level();
-        if (y1 - y0 + 1 > Slab.MAX_EDGE || y0 < level.getMinBuildHeight() || y1 >= level.getMaxBuildHeight()) return refuse();
+        if (y1 - y0 + 1 > Slab.MAX_EDGE || y0 < level.getMinY() || y1 > level.getMaxY()) return refuse();
         if (!slab.prepare(x[0], y0, z[0], x[1] - x[0] + 1, y1 - y0 + 1, z[1] - z[0] + 1)) return refuse();
         long out = slab.states();
         if (out == 0) return refuse();
         int cx0 = x[0] >> 4, cz0 = z[0] >> 4, width = (x[1] >> 4) - cx0 + 1, depth = (z[1] >> 4) - cz0 + 1;
-        int sections = level.getSectionsCount(), min = level.getMinBuildHeight();
+        int sections = level.getSectionsCount(), min = level.getMinY();
         int low = (y0 - min) >> 4, high = (y1 - min) >> 4;
         if (size == 0) begin();
         if (kept + width * depth > keep.length) return refuse();

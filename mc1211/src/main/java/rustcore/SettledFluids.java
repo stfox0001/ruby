@@ -105,12 +105,14 @@ public final class SettledFluids {
     public static Scan begin(LevelChunk chunk) {
         Scan scan = new Scan();
         if (Thread.currentThread() != serverThread || mode == Mode.OFF || !(chunk.getLevel() instanceof ServerLevel level)) return scan;
+        // The debug flags change which faces admit spread, including across the half-world boundary.
+        if (net.minecraft.SharedConstants.DEBUG_DISABLE_LIQUID_SPREADING || net.minecraft.SharedConstants.DEBUG_ONLY_GENERATE_HALF_THE_WORLD) return scan;
         scan.allowed = tagsOk && !level.isDebug() && Gates.nobodyListens();
         if (mode == Mode.SHADOW && !(scan.shadowed = BUDGET.allow())) return scan;
         if (buffer != 0 && mode != Mode.JAVA && (scan.allowed || mode == Mode.SHADOW)) {
             long t = System.nanoTime();
             scan.changesAtScan = changes;
-            scan.minY = level.getMinBuildHeight();
+            scan.minY = level.getMinY();
             scan.settled = scan(level, chunk);
             scan.verify = scans++ % VERIFY_EVERY == 0;
             scanNanos += System.nanoTime() - t;
@@ -126,22 +128,22 @@ public final class SettledFluids {
     }
 
     /** Replaces the FluidState.tick call of LevelChunk.postProcessGeneration. */
-    public static void tick(Scan scan, FluidState state, Level level, BlockPos pos) {
+    public static void tick(Scan scan, FluidState state, ServerLevel level, BlockPos pos, BlockState block) {
         if (Thread.currentThread() != serverThread) {
-            state.tick(level, pos);
+            state.tick(level, pos, block);
             return;
         }
         positions++;
         if (mode == Mode.SHADOW && (scan == null || scan.shadowed)) {
-            shadow(scan, state, level, pos);
+            shadow(scan, state, level, pos, block);
         } else if (mode == Mode.SHADOW) {
             original++;
-            state.tick(level, pos);
+            state.tick(level, pos, block);
         } else if (mode != Mode.OFF && scan != null && scan.allowed && isSettled(scan, level, pos)) {
             skipped++;
         } else {
             original++;
-            state.tick(level, pos);
+            state.tick(level, pos, block);
         }
     }
 
@@ -161,7 +163,7 @@ public final class SettledFluids {
         return answer;
     }
 
-    private static void shadow(Scan scan, FluidState state, Level level, BlockPos pos) {
+    private static void shadow(Scan scan, FluidState state, ServerLevel level, BlockPos pos, BlockState block) {
         boolean live = live(level, pos);
         if (scan != null && scan.settled != null) {
             if (scan.changesAtScan != changes) rechecked++;
@@ -169,7 +171,7 @@ public final class SettledFluids {
             else if (bit(scan, pos) != live) rustUnknown++;
         }
         long before = changes;
-        state.tick(level, pos);
+        state.tick(level, pos, block);
         if (live) {
             skipped++;
             if (changes != before) mismatch("a settled tick changed the world", level, pos);
@@ -184,7 +186,7 @@ public final class SettledFluids {
 
     private static void mismatch(String what, Level level, BlockPos pos) {
         if (mismatches++ < 20) {
-            RustCore.LOG.error("[ruby] MISMATCH {} at {} in {}: {} below {} sides {} {} {} {}", what, pos, level.dimension().location(),
+            RustCore.LOG.error("[ruby] MISMATCH {} at {} in {}: {} below {} sides {} {} {} {}", what, pos, level.dimension().identifier(),
                 peek(level, pos), peek(level, pos.below()), peek(level, pos.west()),
                 peek(level, pos.east()), peek(level, pos.north()), peek(level, pos.south()));
         }
@@ -207,7 +209,7 @@ public final class SettledFluids {
         int x = pos.getX();
         int y = pos.getY();
         int z = pos.getZ();
-        if (y <= level.getMinBuildHeight()) return false;
+        if (y <= level.getMinY()) return false;
         BlockPos.MutableBlockPos p = new BlockPos.MutableBlockPos();
         return (flags(level, p.set(x, y - 1, z)) & below) != 0
             && (flags(level, p.set(x - 1, y, z)) & side) != 0

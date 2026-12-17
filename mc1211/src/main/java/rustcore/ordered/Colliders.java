@@ -26,7 +26,7 @@ import rustcore.RustCore;
  * 1e-7 gives List.of() at once; otherwise Level.getEntities(self, box.inflate(1e-7), NO_SPECTATORS.and(self::canCollideWith)) counts
  * "getEntities" in the profiler, walks the accessible non-empty entity sections from (minX-2, minY-4, minZ-2) to (maxX+2, maxY,
  * maxZ+2) in section coordinates, tests every entity whose box touches, the dragon's parts with their dragon (vanilla) or all part
- * entities of the level (Forge), and returns List.of() when nothing passed. canCollideWith(o) is o.canBeCollidedWith() &&
+ * entities of the level (Forge), and returns List.of() when nothing passed. canCollideWith(o) is o.canBeCollidedWith(this) &&
  * !isPassengerOfSameVehicle(o), and Entity.canBeCollidedWith is false.
  *
  * <p>Why the skip is exact: a candidate can only pass when its class overrides canBeCollidedWith (counted here, on every
@@ -62,14 +62,14 @@ public final class Colliders {
     private static final String[] GET_ENTITY_COLLISIONS = {"getEntityCollisions", "m_183134_", "method_20743"};
     /** Level and EntityGetter: getEntities(Entity, AABB, Predicate) and its overloads, getEntities() (the getter). */
     private static final String[] GET_ENTITIES = {"getEntities", "m_6249_", "m_45933_", "m_142425_", "m_261153_", "m_260826_", "m_142646_", "method_8333", "method_18023", "method_8335",
-        "method_31592", "getEntityLookup", "method_47574", "method_47575", "getPartEntities",
+        "method_31592", "getEntityLookup", "method_47574", "method_47575", "getPartEntities", "dragonParts", "method_65097",
         "getOtherEntities", "getEntitiesByClass", "getEntitiesByType", "getNonSpectatingEntities", "collectEntitiesByType"};
-    private static final String[] SECTION = {"add", "remove", "getEntities", "m_188346_", "m_188355_", "m_188348_", "m_260830_", "method_31764", "method_31767", "method_31762", "method_31766", "forEach", "stream"};
+    private static final String[] SECTION = {"add", "remove", "getEntities", "m_188346_", "m_188355_", "m_188348_", "m_260830_", "method_31764", "method_31767", "method_31762", "method_31765", "method_31766", "forEach", "stream"};
     private static final String[] STORAGE = {"getEntities", "forEachAccessibleNonEmptySection", "m_188362_", "m_261111_", "m_261191_", "method_31777", "method_31773", "method_31783", "forEachInBox", "forEachIntersects"};
     /** LevelEntityGetter.get(AABB, Consumer) and get(EntityTypeTest, AABB, AbortableIterationConsumer): mojmap, SRG, intermediary, yarn. */
     private static final String[] GETTER = {"get", "m_142232_", "m_142137_", "method_31807", "method_31805", "forEachIntersects"};
 
-    private static final Method CAN_BE_METHOD = find(CAN_BE);
+    private static final Method CAN_BE_METHOD = find(CAN_BE, Entity.class);
     private static final Method CAN_COLLIDE_METHOD = find(CAN_COLLIDE, Entity.class);
     private static final ClassValue<Boolean> COLLIDABLE = new ClassValue<>() {
         @Override
@@ -303,8 +303,8 @@ public final class Colliders {
 
     private static Class<?> serverLevel() {
         try {
-            return Class.forName("net.minecraft.server.level.ServerLevel", false, Level.class.getClassLoader());
-        } catch (ClassNotFoundException | LinkageError e) {
+            return net.minecraft.server.level.ServerLevel.class;
+        } catch (LinkageError e) {
             return null;
         }
     }

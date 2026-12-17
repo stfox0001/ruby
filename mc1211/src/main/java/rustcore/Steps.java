@@ -9,7 +9,7 @@ import java.util.concurrent.Semaphore;
 import java.util.function.Supplier;
 import net.minecraft.CrashReport;
 import net.minecraft.ReportedException;
-import net.minecraft.Util;
+import net.minecraft.util.Util;
 import net.minecraft.core.Holder;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
@@ -17,7 +17,6 @@ import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
-import net.minecraft.world.level.levelgen.GenerationStep;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.world.level.levelgen.SurfaceSystem;
 import net.minecraft.world.level.levelgen.carver.ConfiguredWorldCarver;
@@ -36,7 +35,7 @@ public final class Steps {
      * leave that queue, so only as many as the workers can run move at once; the others run where the original runs them,
      * which holds the queue back as the original does (T4: without this, unfinished chunks filled the heap while players explored).
      */
-    private static final Semaphore RUNNING = new Semaphore(Math.max(1, Util.backgroundExecutor() instanceof ForkJoinPool pool ? pool.getParallelism() : Runtime.getRuntime().availableProcessors() - 1));
+    private static final Semaphore RUNNING = new Semaphore(Math.max(1, Util.backgroundExecutor().service() instanceof ForkJoinPool pool ? pool.getParallelism() : Runtime.getRuntime().availableProcessors() - 1));
     /** Blender.of looks at old chunks up to 7 chunks away; one more to be safe. */
     private static final int OLD_RADIUS = 8;
 
@@ -67,7 +66,7 @@ public final class Steps {
     /** Carvers of mods may keep things between blocks that two threads must not share. */
     private static boolean originalCarvers(ChunkGenerator generator) {
         for (Holder<Biome> biome : generator.getBiomeSource().possibleBiomes()) {
-            for (Holder<ConfiguredWorldCarver<?>> carver : generator.getBiomeGenerationSettings(biome).getCarvers(GenerationStep.Carving.AIR)) {
+            for (Holder<ConfiguredWorldCarver<?>> carver : generator.getBiomeGenerationSettings(biome).getCarvers()) {
                 Class<?> type = carver.value().worldCarver().getClass();
                 if (!type.getName().startsWith("net.minecraft.") && Scan.problem(type.getName()) != null || Foreign.unsafe(type, false)) return false;
             }
@@ -81,7 +80,7 @@ public final class Steps {
         plan = new Plan(generator);
         Plan old = PLANS.putIfAbsent(generator, plan);
         if (old != null) return old;
-        RustCore.LOG.info("[ruby] {}: surfaces {}, caves {}", level.dimension().location(), plan.surface ? "on all workers" : "one at a time", plan.carvers ? "on all workers" : "one at a time");
+        RustCore.LOG.info("[ruby] {}: surfaces {}, caves {}", level.dimension().identifier(), plan.surface ? "on all workers" : "one at a time", plan.carvers ? "on all workers" : "one at a time");
         return plan;
     }
 

@@ -48,12 +48,6 @@ abstract class EntitySectionMixin implements Crowd.Section {
         if (rustcore$table != null && cir.getReturnValueZ()) Crowd.removed(this, entity);
     }
 
-    @Redirect(method = "getEntities(Lnet/minecraft/world/phys/AABB;Lnet/minecraft/util/AbortableIterationConsumer;)Lnet/minecraft/util/AbortableIterationConsumer$Continuation;",
-        at = @At(value = "INVOKE", target = "Lnet/minecraft/util/ClassInstanceMultiMap;iterator()Ljava/util/Iterator;"))
-    private Iterator<EntityAccess> rustcore$all(ClassInstanceMultiMap<EntityAccess> all, AABB box, AbortableIterationConsumer<EntityAccess> consumer) {
-        return Crowd.near(this, all, all, null, box);
-    }
-
     @Redirect(method = "getEntities(Lnet/minecraft/world/level/entity/EntityTypeTest;Lnet/minecraft/world/phys/AABB;Lnet/minecraft/util/AbortableIterationConsumer;)Lnet/minecraft/util/AbortableIterationConsumer$Continuation;",
         at = @At(value = "INVOKE", target = "Ljava/util/Collection;iterator()Ljava/util/Iterator;"))
     private Iterator<EntityAccess> rustcore$typed(Collection<EntityAccess> list, EntityTypeTest<EntityAccess, EntityAccess> test, AABB box, AbortableIterationConsumer<EntityAccess> consumer) {

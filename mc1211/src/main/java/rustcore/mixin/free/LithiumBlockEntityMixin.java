@@ -26,8 +26,8 @@ abstract class LithiumBlockEntityMixin {
     private void rustcore$loadedExisting(BlockPos pos, CallbackInfoReturnable<BlockEntity> cir) {
         if (!rustcore.free.Threads.onRegionThread()) return;
         Level self = (Level) (Object) this;
-        if (self.isClientSide) return;
-        if (self.isOutsideBuildHeight(pos)) { cir.setReturnValue(null); return; }
+        if (self.isClientSide()) return;
+        if (!self.isInValidBounds(pos)) { cir.setReturnValue(null); return; }
         ChunkAccess c = self.getChunk(SectionPos.blockToSectionCoord(pos.getX()), SectionPos.blockToSectionCoord(pos.getZ()), ChunkStatus.FULL, false);
         cir.setReturnValue(c == null ? null : c.getBlockEntity(pos));
     }

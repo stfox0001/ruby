@@ -1,6 +1,5 @@
 package rustcore.free;
 
-import java.util.Comparator;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.level.TicketType;
@@ -17,7 +16,7 @@ public final class LandWait {
     private static final boolean ON = !"false".equals(System.getProperty(rustcore.RubyProperties.key("ruby.free.teleportPause")));
     private static final long LIMIT = 30_000_000_000L;
     /** Holds the land for the teleport that follows at once; a few seconds, as it may be refused. */
-    private static final TicketType<ChunkPos> TICKET = TicketType.create("ruby_teleport", Comparator.comparingLong(ChunkPos::toLong), 60);
+    private static final TicketType TICKET = new TicketType(60L, TicketType.FLAG_LOADING | TicketType.FLAG_SIMULATION | TicketType.FLAG_KEEP_DIMENSION_ACTIVE);
 
     private static boolean queue, waiting;
     private static int commands;
@@ -41,7 +40,7 @@ public final class LandWait {
         if (!Double.isFinite(x) || !Double.isFinite(z) || Math.abs(x) > 3.0e7 || Math.abs(z) > 3.0e7 || FreeLevel.of(level) == null) return;
         int x0 = Mth.floor(x - 1.5) >> 4, x1 = Mth.floor(x + 1.5) >> 4, z0 = Mth.floor(z - 1.5) >> 4, z1 = Mth.floor(z + 1.5) >> 4;
         if (ready(level, x0, x1, z0, z1)) return;
-        level.getChunkSource().addRegionTicket(TICKET, new ChunkPos(Mth.floor(x) >> 4, Mth.floor(z) >> 4), 1, new ChunkPos(Mth.floor(x) >> 4, Mth.floor(z) >> 4));
+        level.getChunkSource().addTicketWithRadius(TICKET, new ChunkPos(Mth.floor(x) >> 4, Mth.floor(z) >> 4), 1);
         long t = System.nanoTime();
         waiting = true;
         // Inside the tick the original holds back every packet sent on the Server thread until the tick ends, and region threads count as

@@ -1,10 +1,8 @@
 package rustcore.mixin;
 
-import net.minecraft.server.level.ColumnPos;
 import net.minecraft.world.level.levelgen.DensityFunction;
 import net.minecraft.world.level.levelgen.NoiseChunk;
 import net.minecraft.world.level.levelgen.NoiseRouter;
-import net.minecraft.world.level.levelgen.NoiseSettings;
 import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.levelgen.blending.Blender;
 import org.spongepowered.asm.mixin.Final;
@@ -27,9 +25,6 @@ abstract class NoiseChunkMixin implements Terrain.Timed {
     @Shadow @Final int firstNoiseX;
     @Shadow @Final int firstNoiseZ;
     @Shadow @Final private Blender blender;
-    @Shadow @Final NoiseSettings noiseSettings;
-    @Shadow @Final int cellHeight;
-    @Shadow @Final private DensityFunction initialDensityNoJaggedness;
 
     @Unique
     private NoiseRouter rustcore$original, rustcore$used;
@@ -67,27 +62,10 @@ abstract class NoiseChunkMixin implements Terrain.Timed {
         return router == rustcore$original ? rustcore$used : router;
     }
 
-    /** Starts the search of the original where it will end, so that code of other mods in it still runs. */
-    @ModifyVariable(method = "computePreliminarySurfaceLevel", at = @At(value = "STORE", ordinal = 0), ordinal = 3)
-    private int rustcore$surface(int top, long column) {
-        if (!(initialDensityNoJaggedness instanceof RustDensity r) || !r.quick()) return top;
-        int bottom = noiseSettings.minY(), y = r.highest(ColumnPos.getX(column), ColumnPos.getZ(column), top, bottom, cellHeight, 0.390625);
-        if (y == Integer.MIN_VALUE) return top; // Rust error: the original searches the whole column itself
-        return y == Integer.MAX_VALUE ? bottom - 1 : y;
-    }
-
     @Inject(method = "stopInterpolation", at = @At("RETURN"))
     private void rustcore$finished(CallbackInfo ci) {
         // Others are single columns, for the heights of structures.
         if (noiseSizeXZ == 4) Terrain.finished(rustcore$used);
-    }
-
-    @Inject(method = "computePreliminarySurfaceLevel", at = @At("RETURN"))
-    private void rustcore$checkSurface(long column, CallbackInfoReturnable<Integer> cir) {
-        if (!(initialDensityNoJaggedness instanceof RustDensity r) || r.quick()) return;
-        int bottom = noiseSettings.minY(), x = ColumnPos.getX(column), z = ColumnPos.getZ(column);
-        int y = r.highest(x, z, bottom + noiseSettings.height(), bottom, cellHeight, 0.390625);
-        if (y != Integer.MIN_VALUE) r.compare(y, cir.getReturnValue(), x, z); // after a Rust error only the original counts
     }
 
     @Inject(method = "wrapNew", at = @At("HEAD"), cancellable = true)

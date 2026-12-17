@@ -7,14 +7,14 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.AreaEffectCloud;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.EntityReference;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.OwnableEntity;
 import net.minecraft.world.entity.TraceableEntity;
 import net.minecraft.world.entity.projectile.EvokerFangs;
 import net.minecraft.world.entity.projectile.Projectile;
 import net.minecraft.world.entity.raid.Raider;
-import net.minecraft.world.entity.vehicle.MinecartCommandBlock;
+import net.minecraft.world.entity.vehicle.minecart.MinecartCommandBlock;
 import rustcore.cells.CellMap;
 import rustcore.mixin.region.AreaEffectCloudAccess;
 import rustcore.mixin.region.EvokerFangsAccess;
@@ -260,37 +260,31 @@ final class Regions {
         if (entity instanceof MinecartCommandBlock || rustcore.Platform.get().isMultipartEntity(entity) || entity instanceof Raider raider && raider.getCurrentRaid() != null) return Serial.SPECIAL;
         if (entity instanceof Mob mob && (elsewhere(mob.getTarget(), region) || elsewhere(mob.getLeashHolder(), region))) return Serial.LINKED;
         if (entity instanceof TraceableEntity made && elsewhere(madeBy(made), region)) return Serial.LINKED;
-        if (entity instanceof OwnableEntity pet && pet.getOwnerUUID() != null && elsewhere(pet.getOwner(), region)) return Serial.LINKED;
+        if (entity instanceof OwnableEntity pet && elsewhere(petOwner(pet), region)) return Serial.LINKED;
         return null;
     }
 
-    /** getOwner of these fills a cache that vanilla fills only in their own tick, where the owner may have left or died meanwhile: put it back. */
+    private static Entity petOwner(OwnableEntity pet) {
+        return probeOwner(pet.getOwnerReference(), pet::getOwner);
+    }
+
     private static Entity madeBy(TraceableEntity made) {
-        if (made instanceof Projectile projectile) {
-            Entity was = ((ProjectileAccess) projectile).rustcore$cachedOwner();
-            try {
-                return made.getOwner();
-            } finally {
-                ((ProjectileAccess) projectile).rustcore$cachedOwner(was);
-            }
-        }
-        if (made instanceof EvokerFangs fangs) {
-            LivingEntity was = ((EvokerFangsAccess) fangs).rustcore$owner();
-            try {
-                return made.getOwner();
-            } finally {
-                ((EvokerFangsAccess) fangs).rustcore$owner(was);
-            }
-        }
-        if (made instanceof AreaEffectCloud cloud) {
-            LivingEntity was = ((AreaEffectCloudAccess) cloud).rustcore$owner();
-            try {
-                return made.getOwner();
-            } finally {
-                ((AreaEffectCloudAccess) cloud).rustcore$owner(was);
-            }
-        }
+        if (made instanceof Projectile p) return probeOwner(((ProjectileAccess) p).rustcore$owner(), made::getOwner);
+        if (made instanceof EvokerFangs f) return probeOwner(((EvokerFangsAccess) f).rustcore$owner(), made::getOwner);
+        if (made instanceof AreaEffectCloud c) return probeOwner(((AreaEffectCloudAccess) c).rustcore$owner(), made::getOwner);
         return made.getOwner();
+    }
+
+    // A probe must not resolve or invalidate the reference before the entity's own tick.
+    private static Entity probeOwner(EntityReference<?> ref, java.util.function.Supplier<Entity> lookup) {
+        if (ref == null) return lookup.get();
+        var cache = (rustcore.mixin.region.EntityReferenceAccess) (Object) ref;
+        var before = cache.rustcore$entity();
+        try {
+            return lookup.get();
+        } finally {
+            cache.rustcore$entity(before);
+        }
     }
 
     private boolean elsewhere(Entity other, int region) {

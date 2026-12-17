@@ -117,7 +117,7 @@ final class FreeCheck {
         if (doubles != lastDoubles) bad.add((doubles - lastDoubles) + " entities ticked twice in one server tick, last " + fl.lastDouble);
         lastDoubles = doubles;
         long remounts = fl.remounts.sum();
-        if (remounts != lastRemounts && LOG.isDebugEnabled()) LOG.debug("[free] {}: {} entities ticked twice in one tick with a mount or dismount between, as the original does", fl.level.dimension().location(), remounts - lastRemounts);
+        if (remounts != lastRemounts && LOG.isDebugEnabled()) LOG.debug("[free] {}: {} entities ticked twice in one tick with a mount or dismount between, as the original does", fl.level.dimension().identifier(), remounts - lastRemounts);
         lastRemounts = remounts;
         // Block entity tickers and block events in their owner's lists, once.
         Set<TickingBlockEntity> tickers = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -161,12 +161,12 @@ final class FreeCheck {
             if (containers != loaded) bad.add(containers + " " + (blocks ? "block" : "fluid") + " tick containers for " + loaded + " loaded chunks");
         }
         // Every ticking chunk lies on land, so some region ticks it.
-        for (ChunkHolder h : ((ChunkMapAccess) fl.level.getChunkSource().chunkMap).rustcore$chunks()) {
+        for (ChunkHolder h : ((ChunkMapAccess) fl.level.getChunkSource().chunkMap).rustcore$visibleMap().values()) {
             if (h.getTickingChunk() != null && !fl.loaded(h.getPos().toLong())) bad.add("ticking chunk " + h.getPos() + " without land");
         }
         if (bad.isEmpty()) return;
         errors += bad.size();
-        LOG.error("[free] AUDIT {} tick {}: {} problems", fl.level.dimension().location(), fl.stamp, bad.size());
+        LOG.error("[free] AUDIT {} tick {}: {} problems", fl.level.dimension().identifier(), fl.stamp, bad.size());
         for (int i = 0; i < Math.min(20, bad.size()); i++) LOG.error("[free] AUDIT   {}", bad.get(i));
     }
 
@@ -176,7 +176,7 @@ final class FreeCheck {
         reportAt = now;
         List<RegionData> all = fl.all();
         StringBuilder b = new StringBuilder();
-        b.append("[free] ").append(fl.level.dimension().location()).append(" tick ").append(fl.stamp).append(": regions ").append(all.size() - 1)
+        b.append("[free] ").append(fl.level.dimension().identifier()).append(" tick ").append(fl.stamp).append(": regions ").append(all.size() - 1)
             .append(", chunks loaded ").append(fl.chunkLoads).append(" unloaded ").append(fl.chunkUnloads).append(" setLoaded(false) ").append(fl.falseLoads).append(", land ops ").append(fl.landOps).append(" (deferred ").append(fl.deferredOps).append("), merges ").append(fl.land.merges)
             .append(", splits ").append(fl.land.splits).append(", transfers ").append(fl.transfers).append(", converted ticks ")
             .append(fl.blockTicks.converted + fl.fluidTicks.converted).append(String.format(", phase %.2f ms/tick", fl.phases == 0 ? 0 : fl.phaseNanos / 1e6 / fl.phases))

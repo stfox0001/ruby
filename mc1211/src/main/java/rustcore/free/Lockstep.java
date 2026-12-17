@@ -8,7 +8,7 @@ import java.util.TreeSet;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
-import net.minecraft.resources.ResourceLocation;
+import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -108,9 +108,9 @@ public final class Lockstep {
         check(out, "fluids", BuiltInRegistries.FLUID);
         check(out, "mob effects", BuiltInRegistries.MOB_EFFECT);
         try {
-            check(out, "enchantments", server.registryAccess().registryOrThrow(Registries.ENCHANTMENT)); // 1.21: data driven
-            check(out, "biomes", server.registryAccess().registryOrThrow(Registries.BIOME));
-            check(out, "dimensions", server.registryAccess().registryOrThrow(Registries.LEVEL_STEM));
+            check(out, "enchantments", server.registryAccess().lookupOrThrow(Registries.ENCHANTMENT)); // 1.21: data driven
+            check(out, "biomes", server.registryAccess().lookupOrThrow(Registries.BIOME));
+            check(out, "dimensions", server.registryAccess().lookupOrThrow(Registries.LEVEL_STEM));
         } catch (RuntimeException e) {
             out.add("biomes/dimensions unreadable (" + e + ")");
         }
@@ -119,7 +119,7 @@ public final class Lockstep {
 
     private static void check(List<String> out, String what, Registry<?> reg) {
         TreeSet<String> ns = new TreeSet<>();
-        for (ResourceLocation k : reg.keySet()) if (!"minecraft".equals(k.getNamespace())) ns.add(k.getNamespace());
+        for (Identifier k : reg.keySet()) if (!"minecraft".equals(k.getNamespace())) ns.add(k.getNamespace());
         if (ns.isEmpty()) return;
         List<String> first = new ArrayList<>(ns);
         String list = first.size() > 5 ? String.join(" ", first.subList(0, 5)) + " +" + (first.size() - 5) : String.join(" ", first);

@@ -1,5 +1,7 @@
 package rustcore.free;
 
+import net.minecraft.util.profiling.Profiler;
+
 import com.mojang.logging.LogUtils;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
@@ -22,13 +24,13 @@ import net.minecraft.util.profiling.ProfilerFiller;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.BlockEventData;
 import net.minecraft.world.level.ChunkPos;
-import net.minecraft.world.level.GameRules;
+import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.TickingBlockEntity;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.material.Fluid;
-import net.minecraft.world.level.redstone.NeighborUpdater;
+import net.minecraft.world.level.redstone.CollectingNeighborUpdater;
 import net.minecraft.world.ticks.LevelChunkTicks;
 import net.minecraft.world.ticks.LevelTicks;
 import net.minecraft.world.ticks.ScheduledTick;
@@ -107,6 +109,8 @@ public final class FreeLevel implements Land.Moves {
     /** Part 1e: double-buffered ticking range snapshot published to DistanceManager in each window. */
     private it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap tickingSnapActive;
     private it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap tickingSnapSpare;
+    private final it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<net.minecraft.util.TriState> nearbyView =
+        new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<>();
     /** The TickingRangeSnap.Version of the last snapshot, and whether the loaded chunks changed since. */
     private long tickingSnapVersion = -1;
     private boolean tickingSnapKeysChanged = true;
@@ -147,7 +151,7 @@ public final class FreeLevel implements Land.Moves {
     long transfers;
     int transfersThisPhase;
 
-    public FreeLevel(ServerLevel level, LongPredicate tickCheck, NeighborUpdater originalNeighbors) {
+    public FreeLevel(ServerLevel level, LongPredicate tickCheck, CollectingNeighborUpdater originalNeighbors) {
         this.level = level;
         this.server = level.getServer();
         this.tickCheck = tickCheck;
@@ -163,14 +167,14 @@ public final class FreeLevel implements Land.Moves {
         land.moves = this;
         // Lockstep: the level keeps one region, so its ticks walk the original order (Land.single, Lockstep.oneRegion).
         land.single = Lockstep.oneRegion();
-        blockTicks = new RegionTicks<>(this, true, tickCheck, level.getProfilerSupplier());
-        fluidTicks = new RegionTicks<>(this, false, tickCheck, level.getProfilerSupplier());
+        blockTicks = new RegionTicks<>(this, true, tickCheck);
+        fluidTicks = new RegionTicks<>(this, false, tickCheck);
         tickList = new RegionTickList(this);
         // A level made while the verdict was pending got the passthrough ones already (passthrough); they are kept, not wrapped twice.
         random = level.random instanceof RegionRandom r && r.level == level ? r : new RegionRandom(level.random, level);
         neighbors = originalNeighbors instanceof RegionNeighbors n && n.level == level ? n : new RegionNeighbors(originalNeighbors, level);
         check = new FreeCheck(this);
-        LOG.info("[free] {}: regions in mode {}", level.dimension().location(), Free.MODE);
+        LOG.info("[free] {}: regions in mode {}", level.dimension().identifier(), Free.MODE);
     }
 
     /**
@@ -189,7 +193,7 @@ public final class FreeLevel implements Land.Moves {
     public static void passthrough(ServerLevel level) {
         rustcore.mixin.free.FreeLevelAccess a = (rustcore.mixin.free.FreeLevelAccess) level;
         if (!(level.random instanceof RegionRandom)) a.rustcore$setRandom(new RegionRandom(level.random, level));
-        NeighborUpdater n = a.rustcore$neighbors();
+        CollectingNeighborUpdater n = a.rustcore$neighbors();
         if (!(n instanceof RegionNeighbors)) a.rustcore$setNeighbors(new RegionNeighbors(n, level));
     }
 
@@ -216,11 +220,20 @@ public final class FreeLevel implements Land.Moves {
     void publishTickingRange() {
         net.minecraft.server.level.DistanceManager dm = ((ChunkCacheAccess) level.getChunkSource()).rustcore$distanceManager();
         if (!(dm instanceof TickingRangeSnap target)) return;
+        // All readers are parked. Player motion can change proximity without changing simulation levels.
+        nearbyView.clear();
+        nearbyView.defaultReturnValue(net.minecraft.util.TriState.FALSE);
+        var near = dm.getSpawnCandidateChunks();
+        while (near.hasNext()) {
+            long key = near.nextLong();
+            nearbyView.put(key, dm.hasPlayersNearby(key));
+        }
+        target.rustcore$setNearbySnap(nearbyView);
         // Rebuild only when a ticking level or the loaded chunks changed since the last snapshot. The version covers the trackers whose
-        // writes are known (vanilla TickingTracker, C2ME's NoOPTickingMap through the chunk holders); any other tracker rebuilds every window.
+        // writes are known (vanilla SimulationChunkTracker, C2ME's NoOPTickingMap through the chunk holders); any other tracker rebuilds every window.
         long version = TickingRangeSnap.Version.value;
         Class<?> tracker = ((rustcore.mixin.free.DistanceAccess) dm).rustcore$tickingTracker().getClass();
-        boolean known = tracker == net.minecraft.server.level.TickingTracker.class || tracker.getName().equals("com.ishland.c2me.notickvd.common.NoOPTickingMap");
+        boolean known = tracker == net.minecraft.server.level.SimulationChunkTracker.class || tracker.getName().equals("com.ishland.c2me.notickvd.common.NoOPTickingMap");
         if (known && tickingSnapActive != null && !tickingSnapKeysChanged && version == tickingSnapVersion) return;
         tickingSnapKeysChanged = false;
         tickingSnapVersion = version;
@@ -301,7 +314,7 @@ public final class FreeLevel implements Land.Moves {
         return sectionOfBlock(e.getBlockX(), e.getBlockZ());
     }
 
-    /** For LevelChunkTicks.save and unpack: the owner's tick clock instead of the passed game time. */
+    /** For LevelChunkTicks.pack and unpack: the owner's tick clock instead of the passed game time. */
     public long tickTimeOf(long section) {
         return zoneOfSection(section).region.clock().tickTime();
     }
@@ -677,7 +690,17 @@ public final class FreeLevel implements Land.Moves {
     }
 
     /** First in the window: the land changes since the last window, then new pinned areas. */
+    private void pruneBroadcasts() {
+        if (synchronizedTicks()) return;
+        var cache = level.getChunkSource();
+        var map = (rustcore.mixin.free.ChunkMapAccess) cache.chunkMap;
+        ((ChunkCacheAccess) cache).rustcore$changed().removeIf(h ->
+            map.rustcore$visible(h.getPos().toLong()) != h ||
+            h.getTickingChunk() == null && (!NoTickCompat.BROADCAST || NoTickCompat.accessible(h) == null));
+    }
+
     void windowBegin() {
+        pruneBroadcasts();
         if (!synchronizedTicks() && SPAWN_STATE_TOTAL) spawnStateTotal();
         // fix: all regions are held: posted tick writes go into their maps before land changes move them (RegionTicks mailbox).
         RegionTicks.drainAll(this);
@@ -696,7 +719,7 @@ public final class FreeLevel implements Land.Moves {
         pinsLooked = true;
         pinsAt = now;
         net.minecraft.server.level.DistanceManager dm = ((ChunkCacheAccess) level.getChunkSource()).rustcore$distanceManager();
-        List<int[]> boxes = rustcore.Pinned.sectionBoxes(level, ((rustcore.mixin.free.DistanceAccess) dm).rustcore$tickets());
+        List<int[]> boxes = rustcore.Pinned.sectionBoxes(level, ((rustcore.mixin.TicketAccess) ((rustcore.mixin.free.DistanceAccess) dm).rustcore$storage()).rustcore$pinTickets());
         long[] sig = Pins.signature(boxes);
         boolean same = java.util.Arrays.equals(sig, pinSignature);
         if (!same) pinsNow = Pins.of(boxes);
@@ -709,7 +732,7 @@ public final class FreeLevel implements Land.Moves {
         land.setPins(p);
         publishOwners();
         landOps++;
-        LOG.info("[free] {}: pinned {} sections in {} groups ({} boxes); land: {} merges, {} splits, {} regions", level.dimension().location(),
+        LOG.info("[free] {}: pinned {} sections in {} groups ({} boxes); land: {} merges, {} splits, {} regions", level.dimension().identifier(),
             p.size(), p.groups(), boxes.size(), land.merges - merges, land.splits - splits, land.regions().size());
     }
 
@@ -718,7 +741,7 @@ public final class FreeLevel implements Land.Moves {
      * the mob cap counts, which chunks may tick, the chunk lists), the tracker of VOID and the audit.
      */
     void windowEnd() {
-        ProfilerFiller p = level.getProfiler();
+        ProfilerFiller p = Profiler.get();
         p.push("rustcore-window");
         if (!synchronizedTicks()) ((rustcore.mixin.free.FreeServerLevelAccess) level).rustcore$entityManager().tick();
         else finishTransfers();
@@ -735,6 +758,34 @@ public final class FreeLevel implements Land.Moves {
         check.afterPhase(windowEntities);
     }
 
+    // A snapshot, never the distance manager's live iterator on a region thread.
+    private final it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap spawnOrder =
+        new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap();
+
+    private final it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap blockOrder =
+        new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap();
+
+    private void rememberSpawnOrder() {
+        spawnOrder.clear();
+        spawnOrder.defaultReturnValue(Integer.MAX_VALUE);
+        blockOrder.clear();
+        blockOrder.defaultReturnValue(Integer.MAX_VALUE);
+        if (!runsNormally() || level.isDebug()) return;
+        var dm = ((ChunkCacheAccess) level.getChunkSource()).rustcore$distanceManager();
+        var map = (rustcore.mixin.free.ChunkMapAccess) level.getChunkSource().chunkMap;
+        map.rustcore$forEachBlock(chunk -> blockOrder.put(chunk.getPos().toLong(), blockOrder.size()));
+        var candidates = dm.getSpawnCandidateChunks();
+        for (int rank = 0; candidates.hasNext(); rank++) spawnOrder.put(candidates.nextLong(), rank);
+    }
+
+    int blockRank(long pos) {
+        return blockOrder.get(pos);
+    }
+
+    int spawnRank(long pos) {
+        return spawnOrder.get(pos);
+    }
+
     private void prepareRegionChunks() {
         // Lockstep already counted the level for spawning and never runs per-region cells.
         RegionTracker.bucket(this);
@@ -745,6 +796,7 @@ public final class FreeLevel implements Land.Moves {
             for (Long2ObjectMap.Entry<LongArrayList> e : chunks.long2ObjectEntrySet()) view.put(e.getLongKey(), e.getValue().toLongArray());
             chunksView = view;
         }
+        rememberSpawnOrder();
         eligible();
         // K2: Carpet's /spawn tracking cycle of this level (needs the chunk counts of eligible()).
         if (Carpet.SPAWN_TRACKING) Carpet.spawnWindow(this, runsNormally());
@@ -752,11 +804,7 @@ public final class FreeLevel implements Land.Moves {
         RegionTracker.showMoved(this);
     }
 
-    /**
-     * A3 (-Druby.free.prefilter=off for the old path, =check to compute both and count differences): a chunk without players nearby
-     * (DistanceManager.hasPlayersNearby false) skips isNaturalSpawningAllowed and anyPlayerCloseEnoughForSpawning, which then gives false
-     * at once; only while rustcore.free.SpawnAudit finds all three the original methods.
-     */
+    /** A3: only an audited, definitive proximity result may skip the exact distance test. */
     static final String PREFILTER = FreeSwitches.mode("ruby.free.prefilter", true);
     /** A4 (-Druby.free.eligibleReuse=off for the old path): the eligible sets of a region are two kept sets, swapped as ChunkSnap. */
     static final boolean ELIGIBLE_REUSE = !FreeSwitches.OFF.equals(FreeSwitches.mode("ruby.free.eligibleReuse", false));
@@ -764,7 +812,7 @@ public final class FreeLevel implements Land.Moves {
     private static volatile Boolean prefilterOk;
     /** A3: the decision with its reason, for the Global report line ("not decided" until the first window). */
     private static volatile String prefilterState = "not decided";
-    /** A3: once a level of another class than ServerLevel was refused (a subclass may override isNaturalSpawningAllowed; the call is virtual). */
+    /** A3: once a level of another class than ServerLevel was refused (a subclass may override canSpawnEntitiesInChunk; the call is virtual). */
     private static volatile boolean subclassLogged;
     /** A3 check mode: positions where the pre-filter and the old path disagreed (should stay 0). */
     static final java.util.concurrent.atomic.AtomicLong prefilterMisses = new java.util.concurrent.atomic.AtomicLong();
@@ -805,11 +853,10 @@ public final class FreeLevel implements Land.Moves {
         long t0 = System.nanoTime();
         rustcore.mixin.free.ChunkMapAccess map = (rustcore.mixin.free.ChunkMapAccess) level.getChunkSource().chunkMap;
         net.minecraft.server.level.DistanceManager dm = ((ChunkCacheAccess) level.getChunkSource()).rustcore$distanceManager();
-        rustcore.mixin.free.DistanceAccess dmA = (rustcore.mixin.free.DistanceAccess) dm;
         rustcore.Platform platform = rustcore.Platform.get();
         boolean pre = prefilter();
         if (pre && level.getClass() != ServerLevel.class) {
-            // A3: the audit saw only ServerLevel.isNaturalSpawningAllowed; a subclass's own override was not audited, so the old path.
+            // A3: the audit saw only ServerLevel.canSpawnEntitiesInChunk; a subclass's own override was not audited, so the old path.
             pre = false;
             if (!subclassLogged) {
                 subclassLogged = true;
@@ -842,16 +889,17 @@ public final class FreeLevel implements Land.Moves {
                     if (c != null) {
                         // The chunk's own ChunkPos, as ServerChunkCache.tickChunks passes it (no new one per chunk); the same position.
                         ChunkPos cp = c.getPos();
-                        if (pre && !dmA.rustcore$hasPlayersNearby(pos)) {
-                            // A3: anyPlayerCloseEnoughForSpawning returns false at its first test, so n is false: only the forced ticks remain.
-                            e = platform.shouldForceTicks(dm, pos);
-                            if (check) {
-                                boolean old = level.isNaturalSpawningAllowed(cp) && map.rustcore$playerCloseForSpawning(cp) || platform.shouldForceTicks(dm, pos);
-                                if (old != e && prefilterMisses.incrementAndGet() <= 10) LOG.warn("[free] eligible pre-filter differs at {}: old {}, new {}", cp, old, e);
+                        if (spawnOrder.containsKey(pos)) {
+                            var nearby = pre ? nearbyView.getOrDefault(pos, net.minecraft.util.TriState.DEFAULT) : net.minecraft.util.TriState.DEFAULT;
+                            boolean certain = nearby != net.minecraft.util.TriState.DEFAULT;
+                            boolean close = certain ? nearby == net.minecraft.util.TriState.TRUE : map.rustcore$closeInternal(cp);
+                            if (check && certain) {
+                                boolean exact = map.rustcore$closeInternal(cp);
+                                if (exact != close && prefilterMisses.incrementAndGet() <= 10)
+                                    LOG.warn("[free] spawn distance mismatch at {}: exact {}, pre-filter {}", cp, exact, close);
+                                close = exact;
                             }
-                        } else {
-                            boolean n = level.isNaturalSpawningAllowed(cp) && map.rustcore$playerCloseForSpawning(cp);
-                            e = n || platform.shouldForceTicks(dm, pos);
+                            e = close || platform.shouldForceTicks(dm, pos);
                         }
                         if (e) set.add(pos);
                     }
@@ -914,7 +962,7 @@ public final class FreeLevel implements Land.Moves {
 
     /** After the window, without the regions: the chunk system (tickChunks is skipped by false). Entity management ran in the window. */
     void chunkPartFree(java.util.function.BooleanSupplier haveTime) {
-        ProfilerFiller p = level.getProfiler();
+        ProfilerFiller p = Profiler.get();
         p.push("chunkSource");
         level.getChunkSource().tick(haveTime, false);
         p.pop();
@@ -947,7 +995,7 @@ public final class FreeLevel implements Land.Moves {
 
     /** Part 1d, after the region ticks, without STOP: the chunk system (tickChunks is skipped by false) and entity management. */
     void chunkPart(java.util.function.BooleanSupplier haveTime) {
-        ProfilerFiller p = level.getProfiler();
+        ProfilerFiller p = Profiler.get();
         p.push("chunkSource");
         level.getChunkSource().tick(haveTime, false);
         p.popPush("entityManagement");
@@ -956,8 +1004,9 @@ public final class FreeLevel implements Land.Moves {
     }
 
     private void runPhase(Consumer<Entity> entityTick, boolean entities, boolean spawners, Global g) {
+        pruneBroadcasts();
         long begin = System.nanoTime();
-        ProfilerFiller p = level.getProfiler();
+        ProfilerFiller p = Profiler.get();
         p.push("rustcore-regions");
         stamp = server.getTickCount();
         tickNow = stamp;
@@ -965,13 +1014,9 @@ public final class FreeLevel implements Land.Moves {
         clock.sync(level.getGameTime(), stamp);
         drain();
         pins();
-        // K1: Carpet's frozen tickChunks runs no custom spawners.
-        if (spawners && level.getGameRules().getBoolean(GameRules.RULE_DOMOBSPAWNING) && Carpet.runsNormally(server)) {
-            ChunkCacheAccess ca = (ChunkCacheAccess) level.getChunkSource();
-            level.tickCustomSpawners(ca.rustcore$spawnEnemies(), ca.rustcore$spawnFriendlies());
-        }
         RegionTracker.bucket(this);
         countEntities();
+        rememberSpawnOrder();
         spawnChunks();
         if (Carpet.SPAWN_TRACKING) Carpet.spawnWindow(this, runsNormally());
         for (Region r : land.regions()) tickRegion((RegionData) r.game, entityTick, entities, g);
@@ -988,6 +1033,11 @@ public final class FreeLevel implements Land.Moves {
                     else d.phase = stamp;
                 }
             }
+        }
+        // K1: Carpet's frozen tickChunks runs no custom spawners.
+        if (spawners && !level.isDebug() && level.getGameRules().get(GameRules.SPAWN_MOBS) && Carpet.runsNormally(server)) {
+            ChunkCacheAccess ca = (ChunkCacheAccess) level.getChunkSource();
+            level.tickCustomSpawners(ca.rustcore$spawnEnemies());
         }
         if (SPAWN_STATE_TOTAL) spawnStateTotal();
         // R19: land changes held back by drainInPhase (a merge of regions on different ticks), now that the phase has run.

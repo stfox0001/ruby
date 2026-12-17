@@ -43,7 +43,7 @@ final class RegionRandom implements RandomSource, rustcore.ordered.HashedRandom 
         RandomSource c = RandomState.copy(before);
         if (c == null) {
             unknown = true;
-            LOG.warn("[free] level random of {} is a {}: its state cannot be copied, so with one region that region draws it on its own thread", level.dimension().location(), before.getClass().getName());
+            LOG.warn("[free] level random of {} is a {}: its state cannot be copied, so with one region that region draws it on its own thread", level.dimension().identifier(), before.getClass().getName());
             return;
         }
         // a copy that drew other numbers than the level's own is not used.
@@ -85,7 +85,7 @@ final class RegionRandom implements RandomSource, rustcore.ordered.HashedRandom 
         }
         RandomSource again = RandomState.copy(before);
         boolean restored = back && again.nextLong() == keep.nextLong() && RandomState.seed(again) == RandomState.seed(keep);
-        LOG.info("[free] random check {}: {} ({}), state written back {}", level.dimension().location(), bad < 0 ? "PASS, 256 draws of the copy equal the level's own" : "FAIL at draw " + bad + "; the copy is not used", before.getClass().getName(), restored);
+        LOG.info("[free] random check {}: {} ({}), state written back {}", level.dimension().identifier(), bad < 0 ? "PASS, 256 draws of the copy equal the level's own" : "FAIL at draw " + bad + "; the copy is not used", before.getClass().getName(), restored);
         return bad < 0 && restored;
     }
 

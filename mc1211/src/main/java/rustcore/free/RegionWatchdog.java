@@ -172,7 +172,7 @@ public final class RegionWatchdog extends Thread {
     /** Region id, level, number of sections and the block bounds of its land. Land changes only in the window, which waits for this tick. */
     static String region(RegionData d) {
         StringBuilder b = new StringBuilder();
-        b.append(d.region).append(" of ").append(d.fl.level.dimension().location());
+        b.append(d.region).append(" of ").append(d.fl.level.dimension().identifier());
         try {
             int minX = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE, maxX = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE, n = 0;
             for (long s : d.region.sections()) {

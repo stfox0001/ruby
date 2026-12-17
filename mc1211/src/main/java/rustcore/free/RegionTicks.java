@@ -6,10 +6,8 @@ import java.util.List;
 import java.util.LongSummaryStatistics;
 import java.util.function.BiConsumer;
 import java.util.function.LongPredicate;
-import java.util.function.Supplier;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Vec3i;
-import net.minecraft.util.profiling.ProfilerFiller;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.minecraft.world.ticks.LevelChunkTicks;
@@ -43,9 +41,9 @@ public final class RegionTicks<T> extends LevelTicks<T> {
     public long converted;
 
     @SuppressWarnings("unchecked")
-    RegionTicks(FreeLevel fl, boolean blocks, LongPredicate check, Supplier<ProfilerFiller> profiler) {
+    RegionTicks(FreeLevel fl, boolean blocks, LongPredicate check) {
         super(pos -> check.test(pos) && (!fl.synchronizedTicks()
-            || !fl.zoneOfChunk(ChunkPos.getX(pos), ChunkPos.getZ(pos)).region.frozen()), profiler);
+            || !fl.zoneOfChunk(ChunkPos.getX(pos), ChunkPos.getZ(pos)).region.frozen()));
         this.fl = fl;
         this.blocks = blocks;
         shared = fl.synchronizedTicks();

@@ -37,7 +37,7 @@ public final class Optimod {
             Set<Mob> safe = ConcurrentHashMap.newKeySet();
             safe.addAll(mobs);
             sl.rustcore$setNavigatingMobs(safe);
-            LOG.info("ruby: navigatingMobs of {} was replaced by another mod ({}); made concurrent again", level.dimension().location(), mobs.getClass().getName());
+            LOG.info("ruby: navigatingMobs of {} was replaced by another mod ({}); made concurrent again", level.dimension().identifier(), mobs.getClass().getName());
         }
         lithiumFamily(level);
         movementTrackers(level);
@@ -50,13 +50,13 @@ public final class Optimod {
             Object now = f.get(level);
             if (now instanceof SyncRefSet) return;
             if (!(now instanceof ReferenceOpenHashSet<?> set)) {
-                LOG.warn("ruby: activeNavigations of {} is {}, left as is", level.dimension().location(), now == null ? null : now.getClass().getName());
+                LOG.warn("ruby: activeNavigations of {} is {}, left as is", level.dimension().identifier(), now == null ? null : now.getClass().getName());
                 return;
             }
             f.set(level, new SyncRefSet<>(set));
-            LOG.info("ruby: Lithium-family activeNavigations of {} made safe for region threads", level.dimension().location());
+            LOG.info("ruby: Lithium-family activeNavigations of {} made safe for region threads", level.dimension().identifier());
         } catch (IllegalAccessException e) {
-            LOG.warn("ruby: cannot replace activeNavigations of {}", level.dimension().location(), e);
+            LOG.warn("ruby: cannot replace activeNavigations of {}", level.dimension().identifier(), e);
         }
     }
 
@@ -106,13 +106,13 @@ public final class Optimod {
             Object now = f.get(storage);
             if (now instanceof SyncObject2RefMap) return;
             if (!(now instanceof it.unimi.dsi.fastutil.objects.Object2ReferenceOpenHashMap<?, ?> map)) {
-                LOG.warn("ruby: sectionEntityMovementTrackers of {} is {}, left as is", level.dimension().location(), now == null ? null : now.getClass().getName());
+                LOG.warn("ruby: sectionEntityMovementTrackers of {} is {}, left as is", level.dimension().identifier(), now == null ? null : now.getClass().getName());
                 return;
             }
             f.set(storage, new SyncObject2RefMap<>(map));
-            LOG.info("ruby: Lithium entity movement trackers of {} made safe for region threads", level.dimension().location());
+            LOG.info("ruby: Lithium entity movement trackers of {} made safe for region threads", level.dimension().identifier());
         } catch (ReflectiveOperationException | RuntimeException e) {
-            LOG.warn("ruby: cannot adapt Lithium's entity movement trackers of {}", level.dimension().location(), e);
+            LOG.warn("ruby: cannot adapt Lithium's entity movement trackers of {}", level.dimension().identifier(), e);
         }
     }
 
@@ -133,9 +133,9 @@ public final class Optimod {
                     Object now = f.get(level);
                     if (now instanceof ThreadPos || !(now instanceof net.minecraft.core.BlockPos.MutableBlockPos pos)) continue;
                     f.set(level, new ThreadPos(pos));
-                    LOG.info("ruby: {} of {} made per thread for region threads", f.getName(), level.dimension().location());
+                    LOG.info("ruby: {} of {} made per thread for region threads", f.getName(), level.dimension().identifier());
                 } catch (ReflectiveOperationException | RuntimeException e) {
-                    LOG.warn("ruby: cannot make {} of {} per thread", f.getName(), level.dimension().location(), e);
+                    LOG.warn("ruby: cannot make {} of {} per thread", f.getName(), level.dimension().identifier(), e);
                 }
             }
         }
@@ -175,11 +175,11 @@ public final class Optimod {
                     }
                 }
             } catch (ReflectiveOperationException | RuntimeException e) {
-                LOG.warn("ruby: cannot read ServerChunkCache.mainThread of {}", level.dimension().location(), e);
+                LOG.warn("ruby: cannot read ServerChunkCache.mainThread of {}", level.dimension().identifier(), e);
             }
             Thread server = level.getServer().getRunningThread();
             if (main != null && main != server) {
-                throw new IllegalStateException("ruby regions detected ServerChunkCache.mainThread of " + level.dimension().location() + " is " + main.getName()
+                throw new IllegalStateException("ruby regions detected ServerChunkCache.mainThread of " + level.dimension().identifier() + " is " + main.getName()
                         + ", which differs from the server thread and would share Lithium's chunk_access cache across threads. "
                         + "Start with -Druby.regions=off or remove the mod that changes mainThread.");
             }

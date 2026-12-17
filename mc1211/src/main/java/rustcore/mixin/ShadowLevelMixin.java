@@ -15,7 +15,7 @@ abstract class ShadowLevelMixin {
     private void rustcore$setBlock(BlockPos pos, BlockState state, int flags, int depth, CallbackInfoReturnable<Boolean> cir) {
         Level level = (Level) (Object) this;
         // Vanilla returns false here before it reads any chunk; reading the block would load or generate one.
-        if (level.isOutsideBuildHeight(pos) || !level.isClientSide && level.isDebug()) return;
+        if (!level.isInValidBounds(pos) || !level.isClientSide() && level.isDebug()) return;
         // The chunk loop sets many blocks to what they already are. That changes nothing.
         if (level.getBlockState(pos) != state) SettledFluids.changed();
     }

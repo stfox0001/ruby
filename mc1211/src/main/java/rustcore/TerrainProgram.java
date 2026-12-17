@@ -97,6 +97,8 @@ final class TerrainProgram {
 
     private int translate(DensityFunction f, Use use) {
         if (f instanceof RustDensity r) return r.node;
+        // Retain the dynamic bound and fallback in Java; rebuild the two input graphs separately.
+        if (f instanceof DensityFunctions.FindTopSurface) return NO;
         if (f instanceof DensityFunctions.HolderHolder h) return node(h.function().value(), use);
         if (Foreign.in(f.getClass())) return NO;
         if (f instanceof DensityFunctions.Constant c) return constant(c.value());
@@ -153,6 +155,8 @@ final class TerrainProgram {
             };
         }
         if (f instanceof DensityFunctions.Mapped m) {
+            // Only the upper bound of the surface search divides; the shared library has no such step, so it stays in Java.
+            if (m.type() == DensityFunctions.Mapped.Type.INVERT) return NO;
             int a = node(m.input(), use);
             int kind = switch (m.type()) {
                 case ABS -> 0;
@@ -161,6 +165,7 @@ final class TerrainProgram {
                 case HALF_NEGATIVE -> 3;
                 case QUARTER_NEGATIVE -> 4;
                 case SQUEEZE -> 5;
+                case INVERT -> throw new IllegalStateException();
             };
             return a == NO ? NO : node(33, info(a).tall, info(a).flat, info(a).heavy, kind, a);
         }

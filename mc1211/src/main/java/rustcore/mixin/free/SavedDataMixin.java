@@ -4,6 +4,7 @@ import java.util.Collections;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.world.level.saveddata.SavedData;
+import net.minecraft.world.level.saveddata.SavedDataType;
 import net.minecraft.world.level.storage.DimensionDataStorage;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
@@ -32,23 +33,29 @@ import rustcore.free.Threads;
  */
 @Mixin(DimensionDataStorage.class)
 abstract class SavedDataMixin {
-    @Shadow @Final @Mutable private Map<String, SavedData> cache;
+    @Shadow @Final @Mutable private Map<SavedDataType<?>, java.util.Optional<SavedData>> cache;
 
     @Unique private final Map<String, Gate.Lane> rustcore$lanes = new ConcurrentHashMap<>();
 
     @Inject(method = "<init>", at = @At("TAIL"))
     private void rustcore$syncCache(CallbackInfo ci) {
-        // Null values stay allowed (vanilla remembers a missing file as null), so no ConcurrentHashMap.
+        // Include cached misses (Optional.empty) in the synchronized view.
         cache = Collections.synchronizedMap(cache);
     }
 
     @Inject(method = "get", at = @At("HEAD"))
-    private void rustcore$read(net.minecraft.world.level.saveddata.SavedData.Factory<?> factory, String name, // 1.21: get(Factory, String)
+    private void rustcore$read(SavedDataType<?> type,
             CallbackInfoReturnable<SavedData> cir) {
-        // Server chunk steps must still take the same lane, including cached null entries.
+        // NeoForge's forced-ticket trackers mutate both saved data and live distance graphs.
+        if (type.equals(net.minecraft.world.level.TicketStorage.TYPE)) {
+            Threads.stopAll("ticket storage");
+            return;
+        }
+        String name = type.id();
+        // Server chunk steps must still take the same lane, including cached misses.
         // The lane uses the short-hold model.
         if (Threads.SAVED_DATA_LANE && (Threads.onRegionThread()
-                ? Platform.get().savedDataReadOnly(cache, name) : cache.containsKey(name))) {
+                ? Platform.get().savedDataReadOnly(cache, type) : cache.containsKey(type))) {
             // Mod saved data backed by thread-safe maps (cable_facades, puffish_skills) skip the lane on cache hits;
             // -Druby.free.safeSavedData=false disables this bypass and relies on short-hold lanes only.
             if (Threads.savedDataFree(name)) return;

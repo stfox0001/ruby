@@ -1,5 +1,7 @@
 package rustcore.ordered;
 
+import net.minecraft.util.profiling.Profiler;
+
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.Mth;
 import net.minecraft.util.profiling.InactiveProfiler;
@@ -183,7 +185,7 @@ public final class Slab {
     public static Slab of(Entity self, Level level) {
         if (off || !OrderedFlag.ON || level != self.level() || !open()) return null;
         Slab slab = Ordered.slabIfOn(self);
-        if (slab == null || level.isDebug() || level.getProfiler() != InactiveProfiler.INSTANCE) return null;
+        if (slab == null || level.isDebug() || Profiler.get() != InactiveProfiler.INSTANCE) return null;
         return slab;
     }
 
@@ -206,8 +208,8 @@ public final class Slab {
                     java.util.Set<String> foreign = Audit.foreign(new Class<?>[] {net.minecraft.world.level.BlockCollisions.class}, "computeNext", "getChunk", "m_186411_", "method_29283", "<init>");
                     foreign.addAll(Audit.foreign(new Class<?>[] {net.minecraft.world.level.chunk.LevelChunk.class, Level.class}, READS));
                     try {
-                        foreign.addAll(Audit.foreign(new Class<?>[] {Class.forName("net.minecraft.server.level.ServerLevel", false, Level.class.getClassLoader())}, READS));
-                    } catch (ClassNotFoundException | LinkageError e) {
+                        foreign.addAll(Audit.foreign(new Class<?>[] {net.minecraft.server.level.ServerLevel.class}, READS));
+                    } catch (LinkageError e) {
                         // Client only.
                     }
                     gate = g = foreign.isEmpty() ? "" : "changed by " + foreign;
@@ -279,7 +281,7 @@ public final class Slab {
     /** level.getBlockState(pos), from the slab when it can answer. */
     public static BlockState read(Entity self, Level level, BlockPos pos, String where) {
         Slab slab = of(self, level);
-        if (slab != null && !level.isOutsideBuildHeight(pos)) {
+        if (slab != null && level.isInValidBounds(pos)) {
             // First, as the original does; a second lookup of the same chunk (a miss below, an audit) hits the cache.
             touch(level, pos);
             BlockState state = slab.state(pos.getX(), pos.getY(), pos.getZ());
@@ -296,7 +298,7 @@ public final class Slab {
     /** level.getFluidState(pos), from the slab when it can answer (the block's own fluid state, as LevelChunk.getFluidState). */
     public static FluidState readFluid(Entity self, Level level, BlockPos pos, String where) {
         Slab slab = of(self, level);
-        if (slab != null && !level.isOutsideBuildHeight(pos)) {
+        if (slab != null && level.isInValidBounds(pos)) {
             // First, as the original does; a second lookup of the same chunk (a miss below, an audit) hits the cache.
             touch(level, pos);
             FluidState fluid = slab.fluid(pos.getX(), pos.getY(), pos.getZ());

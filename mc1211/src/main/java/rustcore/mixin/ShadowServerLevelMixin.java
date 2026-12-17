@@ -3,7 +3,6 @@ package rustcore.mixin;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.block.Block;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -15,7 +14,7 @@ import rustcore.SettledFluids;
 @Mixin(ServerLevel.class)
 abstract class ShadowServerLevelMixin {
     @Inject(method = "levelEvent", at = @At("HEAD"))
-    private void rustcore$levelEvent(Player player, int type, BlockPos pos, int data, CallbackInfo ci) {
+    private void rustcore$levelEvent(Entity source, int type, BlockPos pos, int data, CallbackInfo ci) {
         SettledFluids.changed();
     }
 
@@ -24,8 +23,8 @@ abstract class ShadowServerLevelMixin {
         SettledFluids.changed();
     }
 
-    @Inject(method = "updateNeighborsAt", at = @At("HEAD"))
-    private void rustcore$updateNeighbours(BlockPos pos, Block block, CallbackInfo ci) {
+    @Inject(method = "updateNeighborsAt(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/Block;Lnet/minecraft/world/level/redstone/Orientation;)V", at = @At("HEAD"))
+    private void rustcore$updateNeighbours(CallbackInfo ci) {
         SettledFluids.changed();
     }
 }

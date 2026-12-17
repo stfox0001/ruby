@@ -4,7 +4,7 @@ import java.util.Set;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.RelativeMovement;
+import net.minecraft.world.entity.Relative;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -21,20 +21,21 @@ abstract class PlayerMixin {
         Phase.holdAll(Why.PLAYER);
     }
 
-    /** 1.21: across levels this calls changeDimension(DimensionTransition) (ServerPlayer.java:1661-1668); the hold comes first, as in 1.20.1. */
-    @Inject(method = "teleportTo(Lnet/minecraft/server/level/ServerLevel;DDDFF)V", at = @At("HEAD"))
-    private void rustcore$playerTeleports(CallbackInfo ci) {
+    /** A transfer may wake the player or detach its camera before teleport(). */
+    @Inject(method = "teleportTo(Lnet/minecraft/server/level/ServerLevel;DDDLjava/util/Set;FFZ)Z", at = @At("HEAD"))
+    private void rustcore$playerTeleportsAcross(ServerLevel level, double x, double y, double z, Set<Relative> relative, float yRot,
+                                                float xRot, boolean resetCamera, CallbackInfoReturnable<Boolean> cir) {
+        if (level != ((ServerPlayer) (Object) this).level()) Phase.holdAll(Why.DIMENSION);
+    }
+
+    // Registration precedes the ticket refresh and resetEmptyTime; a pearl can be in another region.
+    @Inject(method = {"registerEnderPearl", "deregisterEnderPearl", "saveEnderPearls"}, at = @At("HEAD"))
+    private void rustcore$pearlChange(CallbackInfo ci) {
         Phase.holdAll(Why.PLAYER);
     }
 
-    /**
-     * The override of Entity.teleportTo with relative movements (/tp, the spectator camera in another level): it adds a POST_TELEPORT
-     * ticket in the target level before it calls the teleport above, so across levels the hold comes at its HEAD. In the player's own level
-     * it only teleports through the connection, a move inside the level (Phase.move).
-     */
-    @Inject(method = "teleportTo(Lnet/minecraft/server/level/ServerLevel;DDDLjava/util/Set;FF)Z", at = @At("HEAD"))
-    private void rustcore$playerTeleportsAcross(ServerLevel level, double x, double y, double z, Set<RelativeMovement> relative, float yRot,
-                                                float xRot, CallbackInfoReturnable<Boolean> cir) {
-        if (level != ((ServerPlayer) (Object) this).level()) Phase.holdAll(Why.DIMENSION);
+    @Inject(method = "getEnderPearls", at = @At("HEAD"))
+    private void rustcore$pearlWalk(CallbackInfoReturnable<Set<net.minecraft.world.entity.projectile.throwableitemprojectile.ThrownEnderpearl>> cir) {
+        Phase.holdAll(Why.PLAYER);
     }
 }

@@ -199,6 +199,9 @@ public final class Hooks {
                 // one of them loaded the class was renamed or moved, and the hook is missing. A class that is there but fails to load is
                 // always reported.
                 if (e instanceof ClassNotFoundException && pseudo(hook.mixin)) {
+                    // Current Fabric builds fuels via events, without the old mutable times cache.
+                    if (hook.target.equals("net.fabricmc.fabric.impl.content.registry.FuelRegistryImpl")
+                            && Hooks.class.getClassLoader().getResource("net/fabricmc/fabric/api/registry/FuelRegistryEvents.class") != null) continue;
                     List<String> owners = PSEUDO_OWNERS.get(hook.target);
                     if (owners != null && !anyLoaded(owners)) {
                         // A fork of the mod under another mod id with the class moved too would also land here: DEBUG, once per target.
@@ -249,6 +252,8 @@ public final class Hooks {
         boolean remapOff = remapOff(mixinNode);
         StringBuilder owned = new StringBuilder();
         boolean ownedByMods = ADDED_BY.containsKey(simple(self));
+        boolean anyHooked = false;
+        java.util.List<String> absent = new java.util.ArrayList<>();
         for (MethodNode handler : mixinNode.methods) {
             Want want = wanted(handler, node, remapOff);
             if (want.count == 0) continue;
@@ -259,11 +264,15 @@ public final class Hooks {
                         && self.equals(mergedFrom.getOrDefault(call.name, self))) calls++;
                 }
             }
+            if (calls > 0) anyHooked = true;
             if (calls >= want.count) continue;
-            // None of the methods is in the target, and other mods add them (ADDED_BY): reported only once one of those mods is loaded.
-            StringBuilder to = want.none && ownedByMods ? owned : problem;
-            to.append(handler.name).append(" is called ").append(calls).append(" times instead of ").append(want.count).append("; ");
+            String line = handler.name + " is called " + calls + " times instead of " + want.count + "; ";
+            // None of the methods is in the target, and other mods add them (ADDED_BY): reported only once one of those mods is loaded,
+            // and not when another handler of this mixin hooked the mod's current methods (the absent ones belong to another version).
+            if (want.none && ownedByMods) absent.add(line);
+            else problem.append(line);
         }
+        if (!anyHooked) for (String line : absent) owned.append(line);
         SEEN.put(hook, problem.toString());
         if (owned.isEmpty()) OWNED.remove(hook);
         else OWNED.put(hook, owned.toString());
@@ -318,12 +327,15 @@ public final class Hooks {
             if (!a.desc.endsWith("/injection/Inject;") && !a.desc.endsWith("/injection/Redirect;")) continue;
             List<?> methods = null;
             boolean remapOff = mixinRemapOff;
+            int require = -1;
             for (int i = 0; i + 1 < a.values.size(); i += 2) {
                 if (a.values.get(i).equals("method") && a.values.get(i + 1) instanceof List<?> l) methods = l;
                 if (a.values.get(i).equals("remap") && Boolean.FALSE.equals(a.values.get(i + 1))) remapOff = true;
+                if (a.values.get(i).equals("require") && a.values.get(i + 1) instanceof Integer r) require = r;
             }
             if (methods == null) return new Want(1, false);
-            if (!remapOff) return new Want(methods.size(), false);
+            // A lower require lists methods of which only some exist in a given version (ServerLoopMixin on 1.21.9).
+            if (!remapOff) return new Want(require > 0 ? Math.min(require, methods.size()) : methods.size(), false);
             int present = 0;
             for (Object m : methods) if (m instanceof String s && has(target, s)) present++;
             if (namingGroup(methods) && present > 0) return new Want(present, false);
@@ -338,7 +350,8 @@ public final class Hooks {
                 forms.merge(base, has(target, s) ? 1 : 0, Integer::sum);
             }
             int want = 0;
-            for (int n : forms.values()) want += Math.max(1, n);
+            // A method of another generation of the mod (present elsewhere in the list) is not required.
+            for (int n : forms.values()) want += n > 0 || present == 0 ? Math.max(1, n) : 0;
             return new Want(want, present == 0);
         }
         return new Want(0, false);
