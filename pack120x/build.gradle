@@ -1,0 +1,677 @@
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+import org.objectweb.asm.AnnotationVisitor
+import org.objectweb.asm.ClassReader
+import org.objectweb.asm.ClassVisitor
+import org.objectweb.asm.ClassWriter
+import org.objectweb.asm.FieldVisitor
+import org.objectweb.asm.MethodVisitor
+import org.objectweb.asm.Opcodes
+import org.objectweb.asm.commons.ClassRemapper
+import org.objectweb.asm.commons.Remapper
+
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
+import java.util.jar.Manifest
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
+
+buildscript {
+    repositories { mavenCentral() }
+    dependencies { classpath 'org.ow2.asm:asm-commons:9.7.1' }
+}
+plugins { id 'java' }
+repositories {
+    mavenCentral()
+    maven { url = 'https://repo.spongepowered.org/repository/maven-public/' }
+    maven { url = 'https://maven.minecraftforge.net/' }
+}
+dependencies {
+    compileOnly 'org.ow2.asm:asm-tree:9.7.1'
+    compileOnly('org.spongepowered:mixin:0.8.5') { transitive = false }
+    compileOnly('net.minecraftforge:javafmllanguage:1.20.1-47.4.0') { transitive = false }
+}
+tasks.withType(JavaCompile).configureEach {
+    options.release = 17
+    options.encoding = 'UTF-8'
+    options.compilerArgs.add('-proc:none')
+}
+
+class RubyNames extends Remapper {
+    String from
+    String to
+    Set<String> packageRoots
+    String className
+
+    RubyNames(String from, String to, Collection<String> classes) {
+        this.from = from
+        this.to = to
+        this.packageRoots = classes.collect {
+            String tail = it.substring(from.length())
+            int slash = tail.indexOf('/')
+            slash < 0 ? tail : tail.substring(0, slash)
+        } as Set
+        this.packageRoots.add('loader')
+    }
+
+    @Override String map(String name) {
+        if (name == 'rustcore/NativeLib') return name
+        if (name.startsWith(from)) {
+            String tail = name.substring(from.length())
+            if (!(tail ==~ /(?:forge|fabric|neoforge)[0-9]+\/.*/)) return to + tail
+        }
+        return name
+    }
+
+    String text(String value) {
+        // Broad property and stack-family prefixes are not class names.
+        if (value == 'rustcore.') {
+            if (className != 'rustcore/RubyProperties' && className != 'rustcore/detect/ReportStore' &&
+                className != (from + 'RubyProperties') && className != (from + 'detect/ReportStore')) {
+                return to.replace('/', '.')
+            }
+            return value
+        }
+        String changed = symbols(value, from, to, '/')
+        changed = symbols(changed, from.replace('/', '.'), to.replace('/', '.'), '.')
+        // The baseline Fabric pack only relocated selected string owners.
+        if (from != 'rustcore/') {
+            changed = symbols(changed, 'rustcore/', to, '/')
+            changed = symbols(changed, 'rustcore.', to.replace('/', '.'), '.')
+        }
+        return changed
+    }
+
+    private String symbols(String value, String source, String destination, String sep) {
+        String boundary = sep == '.' ? '(?<![\\w$.])' : '(?:(?<![\\w$/])|(?<=L))'
+        def match = java.util.regex.Pattern.compile(boundary + java.util.regex.Pattern.quote(source) +
+                '([A-Za-z_$][\\w$]*)').matcher(value)
+        StringBuffer out = new StringBuffer()
+        while (match.find()) {
+            String first = match.group(1)
+            boolean known = packageRoots.contains(first) && first != 'NativeLib'
+            String repl = known ? destination + first : match.group()
+            match.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(repl))
+        }
+        match.appendTail(out)
+        return out.toString()
+    }
+
+    @Override Object mapValue(Object value) {
+        return value instanceof String ? text((String) value) : super.mapValue(value)
+    }
+}
+
+class RubyPack {
+    static final String MOD = 'Lnet/minecraftforge/fml/common/Mod;'
+    static final String SUBSCRIBER = 'Lnet/minecraftforge/fml/common/Mod$EventBusSubscriber;'
+    static final String BUILTIN_FABRIC = 'rustcore/fabric1201/'
+    static final String NATIVE = 'rustcore/NativeLib.class'
+    static final String DLL = 'rustcore/rustcore.dll'
+    static final String SO = 'rustcore/linux-x86_64/librustcore.so'
+    static final String AT = 'META-INF/accesstransformer.cfg'
+    static final String META = 'META-INF/mods.toml'
+    static final String MAN = 'META-INF/MANIFEST.MF'
+    static final String FAB = 'fabric.mod.json'
+    static final String AW = 'rustcore.accesswidener'
+    static final String REFMAP = 'rustcore.refmap.json'
+    static final String ENTRY = 'ruby/pack120x/ForgeEntry.class'
+    static final String GATE = 'ruby.pack120x.ForgeMixinGate'
+    static final List<String> VERSIONS = ['1.20.1', '1.20.2', '1.20.4']
+    static final List<String> ALL_MC = ['1.20.1', '1.20.2', '1.20.3', '1.20.4']
+    static final List<String> FORGE_CONFIGS = ['rustcore.mixins.json', 'rustcore.cells.mixins.json', 'rustcore.ordered.mixins.json']
+    static final List<String> FABRIC_CONFIGS = ['rustcore.fabric.mixins.json', 'rustcore.cells.fabric.mixins.json', 'rustcore.ordered.fabric.mixins.json']
+    static final Set<String> BRIDGE = [ENTRY, 'ruby/pack120x/ForgeVersion.class', 'ruby/pack120x/ForgeVersion$Selected.class',
+            'ruby/pack120x/ForgeMixinGate.class', 'rustcore/ordered/OrderedFlag.class'] as Set
+    static final Set<String> COMMON = ['pack.mcmeta', 'assets/ruby/icon.png', 'META-INF/ruby/LICENSE', 'META-INF/ruby/LICENSE.GPL'] as Set
+
+    static void need(boolean pass, String message) {
+        if (!pass) throw new IllegalStateException(message)
+    }
+
+    static String decode(byte[] value) { new String(value, 'UTF-8') }
+    static byte[] encode(String value) { value.getBytes('UTF-8') }
+    static Map json(byte[] value) { (Map) new JsonSlurper().parseText(decode(value)) }
+    static byte[] jsonBytes(Object value) { encode(JsonOutput.prettyPrint(JsonOutput.toJson(value)) + '\n') }
+    static String code(String v) { v.replace('.', '') }
+    static String sha(byte[] value) { HexFormat.of().formatHex(MessageDigest.getInstance('SHA-256').digest(value)) }
+
+    static void safeName(String name) {
+        need(!name.isEmpty() && !name.startsWith('/') && !name.contains('\\') && !name.contains(':') &&
+                !name.tokenize('/').any { it == '.' || it == '..' }, 'Unsafe jar entry: ' + name)
+    }
+
+    static Map<String, byte[]> load(File file) {
+        Map<String, byte[]> result = [:]
+        Set<String> names = [] as Set
+        new ZipFile(file).withCloseable { zip ->
+            zip.entries().each { e ->
+                safeName(e.name)
+                need(names.add(e.name), 'Duplicate jar entry: ' + e.name)
+                if (!e.directory) {
+                    zip.getInputStream(e).withCloseable { input -> result[e.name] = input.readAllBytes() }
+                }
+            }
+        }
+        return result
+    }
+
+    static Map<String, byte[]> unzip(byte[] jar) {
+        Map<String, byte[]> result = [:]
+        new ZipInputStream(new ByteArrayInputStream(jar)).withCloseable { zip ->
+            for (ZipEntry e = zip.nextEntry; e != null; e = zip.nextEntry) {
+                safeName(e.name)
+                need(!e.directory && !result.containsKey(e.name), 'Duplicate or unexpected directory: ' + e.name)
+                result[e.name] = zip.readAllBytes()
+            }
+        }
+        return result
+    }
+
+    static void put(Map jar, String name, byte[] value) {
+        safeName(name)
+        need(value != null && !jar.containsKey(name), 'Null or duplicate jar entry: ' + name)
+        jar[name] = value
+    }
+
+    static byte[] zip(Map<String, byte[]> entries) {
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream()
+        new ZipOutputStream(buffer).withCloseable { out ->
+            out.setLevel(9)
+            List<String> names = new ArrayList<>(entries.keySet())
+            names.sort()
+            if (names.remove(MAN)) names.add(0, MAN)
+            for (String name : names) {
+                ZipEntry e = new ZipEntry(name)
+                e.setTimeLocal(java.time.LocalDateTime.of(2026, 1, 1, 0, 0))
+                out.putNextEntry(e)
+                out.write(entries[name])
+                out.closeEntry()
+            }
+        }
+        return buffer.toByteArray()
+    }
+
+    static byte[] relocate(byte[] input, RubyNames names, boolean forge) {
+        ClassReader read = new ClassReader(input)
+        names.className = read.className
+        int[] annotations = [0] as int[]
+        ClassWriter write = new ClassWriter(0)
+        ClassVisitor remap = new ClassRemapper(write, names)
+        read.accept(new ClassVisitor(Opcodes.ASM9, remap) {
+            @Override AnnotationVisitor visitAnnotation(String desc, boolean visible) {
+                need(desc != SUBSCRIBER, 'Auto-discovered event subscriber: ' + read.className)
+                if (desc != MOD) return super.visitAnnotation(desc, visible)
+                need(forge && read.className == 'rustcore/loader/forge/RustCoreForge' && visible, 'Unexpected Forge entry: ' + read.className)
+                annotations[0]++
+                return new AnnotationVisitor(Opcodes.ASM9) {
+                    @Override void visit(String key, Object value) {
+                        need(key == 'value' && value == 'ruby', 'Unexpected Forge mod ID: ' + value)
+                    }
+                }
+            }
+        }, 0)
+        need(annotations[0] == ((forge && read.className == 'rustcore/loader/forge/RustCoreForge') ? 1 : 0), 'Missing Forge annotation')
+        return write.toByteArray()
+    }
+
+    static AnnotationVisitor visitValues() {
+        return new AnnotationVisitor(Opcodes.ASM9) {
+            @Override AnnotationVisitor visitAnnotation(String key, String desc) { RubyPack.visitValues() }
+            @Override AnnotationVisitor visitArray(String key) { RubyPack.visitValues() }
+        }
+    }
+
+    static void auditClass(String entry, byte[] bytes, String own, Set<String> allowed) {
+        ClassReader read = new ClassReader(bytes)
+        need(read.className + '.class' == entry, 'Class name mismatch: ' + entry)
+        int[] mods = [0] as int[]
+        Remapper audit = new Remapper() {
+            @Override String map(String name) {
+                need(own != null || !name.startsWith('net/minecraft/'), 'Launcher/shared class refers to Minecraft: ' + entry)
+                if (!name.startsWith('rustcore/')) return name
+                boolean shared = name == 'rustcore/NativeLib' || (entry == NATIVE && name == 'rustcore/ordered/OrderedFlag')
+                need(shared || (own != null && name.startsWith(own) && allowed.contains(name + '.class')) ||
+                        (entry == 'rustcore/ordered/OrderedFlag.class' && name == 'rustcore/ordered/OrderedFlag'),
+                        'Missing or cross-copy class: ' + entry + ' -> ' + name)
+                return name
+            }
+            @Override Object mapValue(Object value) {
+                if (own != null && value instanceof String) {
+                    def matches = (value =~ /rustcore[\/.]((?:forge|neoforge|fabric)\d+)[\/.]/)
+                    matches.each { m ->
+                        String ref = 'rustcore/' + m[1] + '/'
+                        need(own == ref, 'Cross-copy string: ' + entry + ' -> ' + value)
+                    }
+                    def reflective = (value =~ /^(rustcore[.\/].*(?:Plugin|Mixin|Platform|RustCoreForge|RustCoreFabric))$/)
+                    if (reflective.matches()) {
+                        need(value.replace('.', '/').startsWith(own), 'Unrelocated class string: ' + entry + ' -> ' + value)
+                    }
+                }
+                return super.mapValue(value)
+            }
+        }
+        read.accept(new ClassRemapper(new ClassVisitor(Opcodes.ASM9) {
+            @Override AnnotationVisitor visitAnnotation(String desc, boolean visible) {
+                need(desc != SUBSCRIBER, 'Unscoped Forge subscriber: ' + entry)
+                if (desc != MOD) return RubyPack.visitValues()
+                mods[0]++
+                return new AnnotationVisitor(Opcodes.ASM9) {
+                    @Override void visit(String key, Object value) { need(key == 'value' && value == 'ruby', 'Wrong @Mod ID') }
+                }
+            }
+            @Override FieldVisitor visitField(int access, String name, String desc, String signature, Object value) {
+                new FieldVisitor(Opcodes.ASM9) {
+                    @Override AnnotationVisitor visitAnnotation(String d, boolean visible) { RubyPack.visitValues() }
+                }
+            }
+            @Override MethodVisitor visitMethod(int access, String name, String desc, String signature, String[] exceptions) {
+                new MethodVisitor(Opcodes.ASM9) {
+                    @Override AnnotationVisitor visitAnnotation(String d, boolean visible) { RubyPack.visitValues() }
+                    @Override AnnotationVisitor visitParameterAnnotation(int parameter, String d, boolean visible) { RubyPack.visitValues() }
+                    @Override AnnotationVisitor visitAnnotationDefault() { RubyPack.visitValues() }
+                }
+            }
+        }, audit), 0)
+        need(mods[0] == (entry == ENTRY ? 1 : 0), 'Wrong @Mod count: ' + entry)
+    }
+
+    static Object refmapNames(Object data, RubyNames names) {
+        if (data instanceof Map) {
+            Map out = [:]
+            data.each { key, value ->
+                String relocated = names.text(key.toString())
+                need(!out.containsKey(relocated), 'Duplicate refmap key: ' + relocated)
+                out[relocated] = refmapNames(value, names)
+            }
+            return out
+        }
+        if (data instanceof List) return data.collect { refmapNames(it, names) }
+        return data instanceof String ? names.text((String) data) : data
+    }
+
+    static void mixinClass(Map jar, String pkg, String relativeName) {
+        need(relativeName ==~ /[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*/, 'Invalid mixin name: ' + relativeName)
+        String entry = (pkg + '.' + relativeName).replace('.', '/') + '.class'
+        need(jar.containsKey(entry), 'Missing configured mixin: ' + entry)
+        boolean[] annotated = [false] as boolean[]
+        new ClassReader((byte[]) jar[entry]).accept(new ClassVisitor(Opcodes.ASM9) {
+            @Override AnnotationVisitor visitAnnotation(String desc, boolean visible) {
+                if (desc == 'Lorg/spongepowered/asm/mixin/Mixin;') annotated[0] = true
+                return null
+            }
+        }, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG)
+        need(annotated[0], 'Entry is not a @Mixin: ' + entry)
+    }
+
+    static void forgeConfigs(Map jar, Map input, String tag, RubyNames names, List<String> manifest) {
+        String refmap = 'rustcore.' + tag + '.refmap.json'
+        put(jar, refmap, jsonBytes(refmapNames(json((byte[]) input[REFMAP]), names)))
+        FORGE_CONFIGS.each { key ->
+            Map cfg = json((byte[]) input[key])
+            need(cfg.refmap == REFMAP && cfg.mixins instanceof List && !cfg.client && !cfg.server &&
+                    !cfg.parent && !cfg.injectors?.injectionPoints && !cfg.injectors?.dynamicSelectors &&
+                    !cfg.refmapWrapper, 'Unreviewed Forge config shape: ' + key)
+            cfg['package'] = names.text((String) cfg['package'])
+            String plugin = names.text((String) cfg.plugin)
+            need(jar.containsKey(plugin.replace('.', '/') + '.class'), 'Missing original plugin: ' + plugin)
+            List<String> mixins = cfg.mixins
+            need(!mixins.isEmpty() && mixins.toSet().size() == mixins.size(), 'Empty or repeated mixin list')
+            mixins.each { mixinClass(jar, (String) cfg['package'], it) }
+            String file = cfg['package'] + '.json'
+            put(jar, 'META-INF/ruby/gates/' + cfg['package'] + '.mixins', encode(([refmap, plugin] + mixins).join('\n') + '\n'))
+            cfg.remove('refmap')
+            cfg.mixins = []
+            cfg.plugin = GATE
+            put(jar, file, jsonBytes(cfg))
+            manifest.add(file)
+        }
+    }
+
+    static Map<String, byte[]> classes(Map input, RubyNames names, boolean forge) {
+        Map<String, byte[]> out = [:]
+        input.each { entry, bytes ->
+            if (entry.endsWith('.class') && entry != NATIVE && entry.startsWith(names.from) &&
+                    (!forge || !entry.startsWith(BUILTIN_FABRIC))) {
+                need(new ClassReader((byte[]) bytes).className + '.class' == entry, 'Bad input class path: ' + entry)
+                put(out, names.map(entry.substring(0, entry.length() - 6)) + '.class',
+                        relocate((byte[]) bytes, names, forge))
+            }
+        }
+        need(!out.isEmpty(), 'Empty version copy: ' + names.to)
+        return out
+    }
+
+    static void fabricConfig(Map nested, Map input, RubyNames names, String tag, List<String> range) {
+        Map meta = json((byte[]) input[FAB])
+        need(meta.id == 'ruby' && meta.mixins == FABRIC_CONFIGS && meta.accessWidener == AW,
+                'Unexpected Fabric input metadata')
+        meta.id = 'ruby_impl'
+        meta.name = 'Ruby (' + tag + ')'
+        meta.version = meta.version + '+mc' + range.last()
+        meta.depends.minecraft = range.size() == 1 ? range[0] : range
+        meta.remove('icon')
+        meta.custom = (meta.custom ?: [:]) + [modmenu: [parent: 'ruby', badges: ['library']]]
+        meta.entrypoints.each { key, list ->
+            meta.entrypoints[key] = list.collect {
+                need(it instanceof String, 'Unreviewed Fabric entrypoint: ' + it)
+                String relocated = names.text(it)
+                need(nested.containsKey(relocated.replace('.', '/') + '.class'), 'Missing Fabric entrypoint: ' + relocated)
+                return relocated
+            }
+        }
+        meta.accessWidener = 'ruby.' + tag + '.accesswidener'
+        put(nested, (String) meta.accessWidener, (byte[]) input[AW])
+        meta.mixins = FABRIC_CONFIGS.collect { key ->
+            Map cfg = json((byte[]) input[key])
+            need(!cfg.refmap && !cfg.parent && !cfg.injectors?.injectionPoints && !cfg.injectors?.dynamicSelectors,
+                    'Unreviewed Fabric config shape: ' + key)
+            cfg['package'] = names.text((String) cfg['package'])
+            cfg.plugin = names.text((String) cfg.plugin)
+            need(nested.containsKey(cfg.plugin.replace('.', '/') + '.class'), 'Missing Fabric plugin: ' + cfg.plugin)
+            ['mixins', 'client', 'server'].each { slot -> (cfg[slot] ?: []).each { mixinClass(nested, (String) cfg['package'], it) } }
+            String file = tag + '.' + key
+            put(nested, file, jsonBytes(cfg))
+            return file
+        }
+        put(nested, FAB, jsonBytes(meta))
+    }
+
+    static Set<String> atLines(byte[] data) {
+        decode(data).readLines().collect { it.split('#', 2)[0].trim().replaceAll(/\s+/, ' ') }
+                .findAll { !it.isEmpty() }.toSet()
+    }
+
+    static void paths(Map files) {
+        files.each { name, value ->
+            if (!name.endsWith('.jar')) {
+                String data = new String((byte[]) value, 'ISO-8859-1')
+                def local = (data =~ /(?i)(?<![a-z0-9\/.])[a-z]:[\\\/](?![\\\/])[^ \t\r\n\x00]{2,}|(?<![\w\/])\/(?:Users|home|tmp|private\/tmp|workspace|workspaces)\/[A-Za-z0-9_.-]+\//)
+                need(!local.find(), 'Unreviewed local path in ' + name)
+            }
+        }
+    }
+
+    static byte[] peWithoutBuildIds(byte[] data) {
+        byte[] normalized = Arrays.copyOf(data, data.length)
+        def pe = java.nio.ByteBuffer.wrap(normalized).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        int start = pe.getInt(60)
+        need(pe.getShort(0) == 0x5A4D && pe.getInt(start) == 0x00004550, 'Expected PE DLL')
+        int sections = Short.toUnsignedInt(pe.getShort(start + 6))
+        int optionalSize = Short.toUnsignedInt(pe.getShort(start + 20))
+        int optional = start + 24
+        need(pe.getShort(optional) == 0x20B && optionalSize >= 168 && pe.getInt(optional + 108) > 6,
+                'Expected PE32+ debug directory')
+        int rva = pe.getInt(optional + 112 + 6 * 8)
+        int size = pe.getInt(optional + 112 + 6 * 8 + 4)
+        int address = -1
+        for (int i = 0; i < sections; i++) {
+            int section = optional + optionalSize + i * 40
+            int base = pe.getInt(section + 12)
+            int rawSize = pe.getInt(section + 16)
+            int rawBase = pe.getInt(section + 20)
+            if (rva >= base && ((long) rva - base + size) <= rawSize) address = rawBase + rva - base
+        }
+        need(size > 0 && size % 28 == 0 && address >= 0 && (long) address + size <= normalized.length,
+                'Unexpected PE debug table')
+        pe.putInt(start + 8, 0)
+        for (int pos = address; pos < address + size; pos += 28) {
+            pe.putInt(pos + 4, 0)
+            if (pe.getInt(pos + 12) == 2) {
+                int length = pe.getInt(pos + 16), offset = pe.getInt(pos + 24)
+                need(length >= 24 && offset >= 0 && (long) offset + length <= normalized.length &&
+                        pe.getInt(offset) == 0x53445352, 'Expected RSDS debug record')
+                Arrays.fill(normalized, offset + 4, offset + 20, (byte) 0)
+            }
+        }
+        return normalized
+    }
+
+    static Map<String, byte[]> assemble(Map<String, Map<String, byte[]>> inputs, Map<String, byte[]> bridge) {
+        Map<String, byte[]> first = inputs[VERSIONS[0]]
+        Map<String, byte[]> jar = [:]
+        List<String> manifest = []
+        List<Map> children = []
+        Set<String> expectedFiles = ([MAN, META, AT, FAB, AW, NATIVE, DLL, SO, REFMAP] +
+                COMMON + FORGE_CONFIGS + FABRIC_CONFIGS) as Set
+        Set<String> transformer = atLines(first[AT])
+        byte[] dll = peWithoutBuildIds(first[DLL])
+        COMMON.each { put(jar, it, first[it]) }
+        [NATIVE, DLL, SO].each { put(jar, it, first[it]) }
+        need(bridge.keySet() == BRIDGE, 'Unexpected bootstrap classes/resources: ' + bridge.keySet())
+        bridge.each { key, value -> put(jar, key, value) }
+
+        inputs.each { version, input ->
+            String id = code(version)
+            input.keySet().each { key ->
+                need(expectedFiles.contains(key) || (key.startsWith('rustcore/') && key.endsWith('.class')),
+                     'Unreviewed input resource: ' + key)
+            }
+            need(Arrays.equals(first[NATIVE], input[NATIVE]), 'NativeLib class changed in ' + version)
+            need(Arrays.equals(dll, peWithoutBuildIds(input[DLL])), 'Windows native code/data differs in ' + version)
+            need(input[SO] == null || Arrays.equals(first[SO], input[SO]), 'Linux native image differs in ' + version)
+            need(atLines(input[AT]) == transformer, 'Access transformer set changed; audit every target before taking a new union')
+            COMMON.each { key -> need(Arrays.equals(first[key], input[key]), 'Input resource differs: ' + key + ' in ' + version) }
+
+            Set<String> forgeClasses = input.keySet().findAll { it.startsWith('rustcore/') &&
+                    !it.startsWith(BUILTIN_FABRIC) && it.endsWith('.class') }.collect { it.substring(0, it.length() - 6) }.toSet()
+            Set<String> fabricClasses = input.keySet().findAll { it.startsWith(BUILTIN_FABRIC) &&
+                    it.endsWith('.class') }.collect { it.substring(0, it.length() - 6) }.toSet()
+            need(forgeClasses.contains('rustcore/loader/forge/RustCoreForge'), 'Missing original Forge entry: ' + version)
+            String ft = 'forge' + id
+            String fa = 'fabric' + id
+            RubyNames fr = new RubyNames('rustcore/', 'rustcore/' + ft + '/', forgeClasses)
+            RubyNames fn = new RubyNames(BUILTIN_FABRIC, 'rustcore/' + fa + '/', fabricClasses)
+            classes(input, fr, true).each { key, value -> put(jar, key, value) }
+            forgeConfigs(jar, input, ft, fr, manifest)
+            Map<String, byte[]> nested = classes(input, fn, false)
+            fabricConfig(nested, input, fn, fa, version == '1.20.4' ? ['1.20.3', '1.20.4'] : [version])
+            String path = 'META-INF/jars/ruby-' + fa + '.jar'
+            put(jar, path, zip(nested))
+            children.add([file: path])
+        }
+
+        Manifest mf = new Manifest()
+        mf.mainAttributes.putValue('Manifest-Version', '1.0')
+        mf.mainAttributes.putValue('MixinConfigs', manifest.join(','))
+        ByteArrayOutputStream manifestBytes = new ByteArrayOutputStream()
+        mf.write(manifestBytes)
+        put(jar, MAN, manifestBytes.toByteArray())
+        String toml = decode(first[META])
+        ['loaderVersion="[47,)"', 'versionRange="[47,48)"', 'versionRange="[1.20.1,1.20.2)"'].each {
+            need(toml.count(it) == 1, 'Unexpected Forge TOML: ' + it)
+        }
+        toml = toml.replace('loaderVersion="[47,)"', 'loaderVersion="[47,50)"')
+                   .replace('versionRange="[47,48)"', 'versionRange="[47,50)"')
+                   .replace('versionRange="[1.20.1,1.20.2)"', 'versionRange="[1.20.1,1.20.3),[1.20.4,1.20.5)"')
+        put(jar, META, encode(toml))
+        put(jar, AT, first[AT])
+        Map outer = json(first[FAB])
+        ['entrypoints', 'mixins', 'accessWidener'].each { outer.remove(it) }
+        outer.jars = children
+        outer.depends.minecraft = ALL_MC
+        outer.depends.ruby_impl = '*'
+        put(jar, FAB, jsonBytes(outer))
+        return jar
+    }
+
+    static void verify(File output, Map<String, Map<String, byte[]>> inputs, Map<String, byte[]> bridge) {
+        Map<String, byte[]> jar = load(output)
+        Map<String, byte[]> expected = assemble(inputs, bridge)
+        need(jar.keySet() == expected.keySet(), 'Unexpected JAR layout')
+        jar.each { name, bytes -> need(Arrays.equals(bytes, expected[name]), 'Entry differs from checked inputs: ' + name) }
+        paths(jar)
+
+        Manifest manifest = new Manifest(new ByteArrayInputStream(jar[MAN]))
+        List<String> configs = manifest.mainAttributes.getValue('MixinConfigs').split(',').toList()
+        need(configs.size() == 9 && configs.toSet().size() == 9, 'Expected 9 separate Forge configs')
+        configs.each { config ->
+            Map cfg = json(jar[config])
+            need(config == cfg['package'] + '.json' && cfg.plugin == GATE && cfg.mixins == [] &&
+                    !cfg.client && !cfg.server && !cfg.refmap, 'Ungated Forge config: ' + config)
+            List<String> gate = decode(jar['META-INF/ruby/gates/' + cfg['package'] + '.mixins']).readLines()
+            need(gate.size() > 2 && jar.containsKey(gate[0]) &&
+                    jar.containsKey(gate[1].replace('.', '/') + '.class'), 'Missing gate data: ' + config)
+            gate.drop(2).each { mixinClass(jar, (String) cfg['package'], it) }
+        }
+        jar.each { entry, bytes ->
+            if (entry.endsWith('.class')) {
+                def prefix = (entry =~ /^(rustcore\/forge\d+\/)/)
+                auditClass(entry, bytes, prefix.find() ? prefix.group(1) : null, jar.keySet())
+            }
+        }
+        Map outer = json(jar[FAB])
+        need(outer.id == 'ruby' && outer.depends.minecraft == ALL_MC && !outer.entrypoints && !outer.mixins &&
+                outer.depends.ruby_impl == '*' && outer.jars.size() == 3, 'Invalid Fabric root')
+        Map coverage = [:]
+        outer.jars.each { child ->
+            Map<String, byte[]> nested = unzip(jar[child.file])
+            paths(nested)
+            Map impl = json(nested[FAB])
+            need(impl.id == 'ruby_impl' && nested.containsKey(impl.accessWidener), 'Invalid Fabric child: ' + child.file)
+            String tag = child.file.tokenize('/').last().replace('ruby-', '').replace('.jar', '')
+            String own = 'rustcore/' + tag + '/'
+            nested.each { entry, bytes ->
+                if (entry.endsWith('.class')) auditClass(entry, bytes, own, nested.keySet())
+            }
+            impl.mixins.each { key ->
+                Map cfg = json(nested[key])
+                (cfg.mixins ?: []).each { mixinClass(nested, (String) cfg['package'], it) }
+            }
+            (impl.depends.minecraft instanceof List ? impl.depends.minecraft : [impl.depends.minecraft]).each {
+                need(!coverage.containsKey(it), 'Overlapping Fabric candidates on ' + it)
+                coverage[it] = tag
+            }
+        }
+        need(coverage.keySet() == ALL_MC.toSet(), 'Incomplete Fabric candidate coverage')
+    }
+
+    static Map<File, String> tree(File dir) {
+        need(dir.isDirectory(), 'Missing native tree: ' + dir.name)
+        Map<File, String> source = [:]
+        dir.eachFileRecurse(groovy.io.FileType.FILES) { file ->
+            String relative = dir.toPath().relativize(file.toPath()).toString().replace('\\', '/')
+            if (!relative.startsWith('target/')) source[new File(relative)] = sha(file.bytes)
+        }
+        return source
+    }
+
+    static Map<String, Map<String, byte[]>> inputs(File root) {
+        Map result = [:]
+        Map nativeTree = null
+        String nativeJava = null
+        for (String v : VERSIONS) {
+            File source = new File(root, 'v' + code(v))
+            Map current = tree(new File(source, 'native'))
+            String javaSource = sha(new File(source, 'core/src/main/java/rustcore/NativeLib.java').bytes)
+            if (nativeTree == null) {
+                nativeTree = current
+                nativeJava = javaSource
+            } else {
+                need(current == nativeTree && javaSource == nativeJava, 'Native source differs in ' + v)
+            }
+            result[v] = load(new File(root, 'base/ruby-1.0.0-mc' + v + '.jar'))
+        }
+        return result
+    }
+
+    static void checkLoader(File file) {
+        Map entries = load(file)
+        String loader = 'net/minecraftforge/fml/loading/'
+        for (List signature : [
+                [loader + 'FMLLoader.class', 'versionInfo', '()L' + loader + 'VersionInfo;', true],
+                [loader + 'VersionInfo.class', 'mcVersion', '()Ljava/lang/String;', false],
+                [loader + 'VersionInfo.class', 'forgeVersion', '()Ljava/lang/String;', false]]) {
+            byte[] bytes = entries[signature[0]]
+            need(bytes != null, 'Missing FML class in ' + file.name + ': ' + signature[0])
+            boolean[] seen = [false] as boolean[]
+            new ClassReader(bytes).accept(new ClassVisitor(Opcodes.ASM9) {
+                @Override MethodVisitor visitMethod(int access, String name, String desc, String type, String[] exceptions) {
+                    if (name == signature[1] && desc == signature[2] && (access & Opcodes.ACC_PUBLIC) != 0 &&
+                       (((access & Opcodes.ACC_STATIC) != 0) == signature[3])) seen[0] = true
+                    return null
+                }
+            }, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES)
+            need(seen[0], 'Missing FML signature in ' + file.name + ': ' + signature[1] + signature[2])
+        }
+    }
+}
+
+def output = layout.buildDirectory.file('libs/ruby-1.0.0-mc1.20.x.jar')
+def rootCopy = projectDir.parentFile
+def readBridge = {
+    Map<String, byte[]> bridge = [:]
+    sourceSets.main.output.classesDirs.files.each { dir ->
+        dir.eachFileRecurse(groovy.io.FileType.FILES) { file ->
+            String key = dir.toPath().relativize(file.toPath()).toString().replace('\\', '/')
+            RubyPack.put(bridge, key, file.bytes)
+        }
+    }
+    return bridge
+}
+tasks.register('pack120x') {
+    group = 'build'
+    description = 'Pack and check the three supplied Ruby Forge/Fabric JARs.'
+    dependsOn tasks.named('compileJava')
+    inputs.dir(new File(rootCopy, 'base'))
+    [1201, 1202, 1204].each { id ->
+        inputs.dir(new File(rootCopy, 'v' + id + '/native'))
+        inputs.file(new File(rootCopy, 'v' + id + '/core/src/main/java/rustcore/NativeLib.java'))
+    }
+    inputs.files(sourceSets.main.output.classesDirs)
+    outputs.file(output)
+    doLast {
+        Map versions = RubyPack.inputs(rootCopy)
+        Map bridge = readBridge()
+        File dest = output.get().asFile
+        dest.parentFile.mkdirs()
+        File staging = File.createTempFile('ruby-pack120x-', '.jar', dest.parentFile)
+        try {
+            staging.bytes = RubyPack.zip(RubyPack.assemble(versions, bridge))
+            RubyPack.verify(staging, versions, bridge)
+            Files.move(staging.toPath(), dest.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        } finally {
+            Files.deleteIfExists(staging.toPath())
+        }
+        versions.each { version, files ->
+            [RubyPack.NATIVE, RubyPack.DLL, RubyPack.SO].each { name ->
+                logger.lifecycle(version + ' ' + name + ': ' + (files[name] == null ? 'not supplied' : RubyPack.sha(files[name])))
+            }
+        }
+        new ZipFile(dest).withCloseable { zip ->
+            RubyPack.VERSIONS.each { v ->
+                String id = RubyPack.code(v)
+                long forgeBytes = zip.entries().findAll { it.name.startsWith('rustcore/forge' + id + '/') }
+                        .sum(0L) { it.compressedSize } as long
+                long fabricBytes = zip.getEntry('META-INF/jars/ruby-fabric' + id + '.jar').compressedSize
+                logger.lifecycle(v + ': Forge classes ' + forgeBytes + ', Fabric nested JAR ' + fabricBytes + ' compressed bytes')
+            }
+        }
+        logger.lifecycle('Verified: ' + dest.name + ' (' + dest.length() + ' bytes)')
+    }
+}
+
+tasks.register('verify120x') {
+    group = 'verification'
+    description = 'Recheck an existing output without starting Minecraft.'
+    doLast { RubyPack.verify(output.get().asFile, RubyPack.inputs(rootCopy), readBridge()) }
+}
+
+tasks.register('verifyForgeLoaders') {
+    group = 'verification'
+    description = 'Inspect the three provided Forge loader JARs without loading their classes.'
+    doLast {
+        [47, 48, 49].each { major ->
+            String property = 'forge' + major
+            RubyPack.need(project.hasProperty(property), 'Pass -P' + property + '=path-to-fmlloader.jar')
+            File f = project.file(project.property(property))
+            RubyPack.checkLoader(f)
+            logger.lifecycle('Forge ' + major + ' FML signatures verified: ' + f.name)
+        }
+    }
+}
+
+
