@@ -2,6 +2,7 @@ package rustcore.free;
 
 import java.util.Comparator;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.level.TicketType;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.ChunkPos;
@@ -43,9 +44,18 @@ public final class LandWait {
         level.getChunkSource().addRegionTicket(TICKET, new ChunkPos(Mth.floor(x) >> 4, Mth.floor(z) >> 4), 1, new ChunkPos(Mth.floor(x) >> 4, Mth.floor(z) >> 4));
         long t = System.nanoTime();
         waiting = true;
+        // Inside the tick the original holds back every packet sent on the Server thread until the tick ends, and region threads count as
+        // that thread: the players of the regions that tick on would see nothing until the wait is over.
+        java.util.List<ServerPlayer> held = new java.util.ArrayList<>();
+        for (ServerPlayer p : level.getServer().getPlayerList().getPlayers()) {
+            if (p.connection == null || !((rustcore.mixin.free.FlushAccess) p.connection).rustcore$flushHeld()) continue;
+            held.add(p);
+            p.connection.resumeFlushing();
+        }
         try {
             g.pause(() -> ready(level, x0, x1, z0, z1), LIMIT);
         } finally {
+            for (ServerPlayer p : held) p.connection.suspendFlushing();
             waiting = false;
         }
         waits++;

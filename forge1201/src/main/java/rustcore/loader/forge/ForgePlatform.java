@@ -45,7 +45,7 @@ import rustcore.Platform;
 import rustcore.RustCore;
 import rustcore.mixin.region.forge.TimeTrackerAccess;
 
-/** Forge 1.20.1. The bodies are the ones that were in Gates, PathGates, PathTable, Scan, Steps, Phase and RegionCheck. */
+/** Forge 1.20.2. The bodies are the ones that were in Gates, PathGates, PathTable, Scan, Steps, Phase and RegionCheck. */
 public final class ForgePlatform implements Platform {
     /** SRG names of the methods that PathGates looks for by name. */
     private static final Map<String, String> METHODS = Map.of(

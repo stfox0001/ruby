@@ -23,7 +23,7 @@ sourceSets {
 // No refmap on Fabric: Loom 1.17 remaps the mixin annotations themselves to intermediary names (manifest: Fabric-Loom-Mixin-Remap-Type: static).
 loom { accessWidenerPath = file('src/main/resources/rustcore.accesswidener') }
 dependencies {
-    minecraft 'com.mojang:minecraft:1.20.1'
+    minecraft 'com.mojang:minecraft:1.20.2'
     mappings loom.officialMojangMappings()
     // Latest stable Fabric Loader for 1.20.1 on 2026-12-09 (meta.fabricmc.net). fabric.mod.json asks for >=0.14.21.
     modImplementation 'net.fabricmc:fabric-loader:0.20.1'

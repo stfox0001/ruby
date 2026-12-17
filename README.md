@@ -16,7 +16,7 @@ The mod is installed on the server only. Players do not need it.
 
 One jar covers 1.20.1 to 1.20.4. Branch [`1.20.x`](https://github.com/stfox0001/ruby/tree/1.20.x) puts it together from the jars of the three 1.20 branches.
 
-This branch is for Minecraft 1.20.1.
+This branch is for Minecraft 1.20.2.
 
 ## Building
 

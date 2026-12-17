@@ -31,12 +31,13 @@ public final class ForgeParityTest {
         @SuppressWarnings("unchecked")
         Map<String, SavedData> cache = (Map<String, SavedData>) field.get(storage);
         String key = "missing";
+        var factory = new SavedData.Factory<SavedData>(() -> null, tag -> null, null);
         check(!platform.savedDataReadOnly(cache, key), "not loaded yet");
-        storage.get(tag -> null, key);
+        storage.get(factory, key);
         check(cache.containsKey(key) && !platform.savedDataReadOnly(cache, key), "cached null will still be overwritten");
-        storage.get(tag -> null, key);
+        storage.get(factory, key);
         check(cache.get(key) == DummySavedData.DUMMY && platform.savedDataReadOnly(cache, key), "missing-file sentinel can be read repeatedly");
-        check(storage.get(tag -> null, key) == null, "missing file still returns null");
+        check(storage.get(factory, key) == null, "missing file still returns null");
         System.out.println("Forge cache, entity join method, and forced ticket checks passed");
     }
 

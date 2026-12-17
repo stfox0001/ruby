@@ -1,37 +1,73 @@
-// Forge 1.20.1 (47.4.0). Compiles core/, mc1201/ and forge1201/ against Forge with Mojang names, then ModDevGradle writes SRG
-// names into the jar and the SRG refmap rustcore.refmap.json. NeoForge is not a target for 1.20.1 (NeoForge starts at 1.21).
+buildscript {
+    repositories { maven { url = 'https://repo.spongepowered.org/repository/maven-public/' } }
+    dependencies { classpath 'org.spongepowered:mixingradle:0.7-SNAPSHOT' }
+}
 plugins {
     id 'java-library'
-    id 'net.neoforged.moddev.legacyforge' version '2.0.149'
+    id 'net.minecraftforge.gradle' version '6.0.36'
 }
+apply plugin: 'org.spongepowered.mixin'
+
 version = '1.0.0'
 base.archivesName = 'rustcore-forge1201'
-layout.buildDirectory = rootProject.layout.buildDirectory.dir('forge1201')
+def rubyDir = file('..')
+layout.buildDirectory = file('../build/forge1201')
 java.toolchain.languageVersion = JavaLanguageVersion.of(17)
+
+repositories {
+    mavenCentral()
+    maven { url = 'https://repo.spongepowered.org/repository/maven-public/' }
+}
+minecraft {
+    mappings channel: 'official', version: '1.20.2'
+    accessTransformer = file('src/main/resources/META-INF/accesstransformer.cfg')
+}
+dependencies {
+    minecraft 'net.minecraftforge:forge:1.20.2-48.1.0'
+    annotationProcessor 'org.spongepowered:mixin:0.8.5:processor'
+}
+
 sourceSets {
     main {
         java.srcDirs = ['../core/src/main/java', '../mc1201/src/main/java', 'src/main/java']
         resources.srcDirs = ['../mc1201/src/main/resources', 'src/main/resources']
     }
 }
-legacyForge { version = '1.20.1-47.4.0' }
+
+/** The Rust library for the system of this build: rustcore.dll on Windows, librustcore.so on Linux. Local paths are kept out of it. */
+def WINDOWS = System.getProperty('os.name').toLowerCase().startsWith('windows')
+def cargoBuild = tasks.register('cargoBuild', Exec) {
+    workingDir new File(rubyDir, 'native')
+    commandLine 'cargo', 'build', '--release', '--lib'
+    environment 'CARGO_TARGET_DIR', new File(rubyDir, 'build/cargo').path
+    def home = System.getProperty('user.home')
+    environment 'CARGO_ENCODED_RUSTFLAGS', [System.getenv('RUSTUP_HOME') ?: "$home/.rustup", System.getenv('CARGO_HOME') ?: "$home/.cargo", new File(rubyDir, 'native').path, rubyDir.path, home]
+        .collect { "--remap-path-prefix=${new File(it).path}=." }.reverse().join('\u001f')
+    inputs.files fileTree(new File(rubyDir, 'native')) { include 'src/**', 'Cargo.toml', 'Cargo.lock' }
+    outputs.file new File(rubyDir, WINDOWS ? 'build/cargo/release/rustcore.dll' : 'build/cargo/release/librustcore.so')
+}
+
 mixin {
     add sourceSets.main, 'rustcore.refmap.json'
     config 'rustcore.mixins.json'
     config 'rustcore.cells.mixins.json'
     config 'rustcore.ordered.mixins.json'
 }
-dependencies { annotationProcessor 'org.spongepowered:mixin:0.8.5:processor' }
+
 tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
+def rubyFile = { path ->
+    def supplied = new File(path.toString())
+    supplied.isAbsolute() ? supplied : new File(rubyDir, path.toString())
+}
 processResources {
     // The Rust library of this system comes from cargoBuild. -PwindowsLib= and -PlinuxLib= add a library built elsewhere.
     def windows = System.getProperty('os.name').toLowerCase().startsWith('windows')
-    def windowsLib = rootProject.findProperty('windowsLib'), linuxLib = rootProject.findProperty('linuxLib')
-    if (windowsLib) from(rootProject.file(windowsLib)) { into 'rustcore' }
-    else if (windows) from(rootProject.tasks.named('cargoBuild')) { into 'rustcore' }
-    if (linuxLib) from(rootProject.file(linuxLib)) { into 'rustcore/linux-x86_64'; rename { 'librustcore.so' } }
-    else if (!windows) from(rootProject.tasks.named('cargoBuild')) { into 'rustcore/linux-x86_64' }
-    from(rootProject.files('LICENSE', 'LICENSE.GPL')) { into 'META-INF/ruby' }
+    def windowsLib = findProperty('windowsLib'), linuxLib = findProperty('linuxLib')
+    if (windowsLib) from(rubyFile(windowsLib)) { into 'rustcore' }
+    else if (windows) from(cargoBuild) { into 'rustcore' }
+    if (linuxLib) from(rubyFile(linuxLib)) { into 'rustcore/linux-x86_64'; rename { 'librustcore.so' } }
+    else if (!windows) from(cargoBuild) { into 'rustcore/linux-x86_64' }
+    from(files('../LICENSE', '../LICENSE.GPL')) { into 'META-INF/ruby' }
 }
 jar { manifest.attributes 'MixinConfigs': 'rustcore.mixins.json,rustcore.cells.mixins.json,rustcore.ordered.mixins.json' }
 tasks.named('test') { enabled = false }
@@ -43,6 +79,6 @@ def parityTest = tasks.register('parityTest', JavaExec) {
     classpath = sourceSets.test.output + sourceSets.main.runtimeClasspath
     mainClass = 'rustcore.loader.forge.ForgeParityTest'
     javaLauncher = javaToolchains.launcherFor(java.toolchain)
-    workingDir = layout.buildDirectory
+    workingDir = layout.buildDirectory.get().asFile
 }
 tasks.named('check') { dependsOn parityTest }
