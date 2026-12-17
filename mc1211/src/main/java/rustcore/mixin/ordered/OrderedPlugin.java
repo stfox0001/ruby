@@ -50,11 +50,14 @@ public final class OrderedPlugin implements IMixinConfigPlugin {
     private static final String[] COLLIDE_CLASH = {
         // Lithium 0.11 (Fabric) and Radium 0.12 (Forge, same package): @Redirect getEntityCollisions in collide (getEntitiesLater).
         "me/jellysquid/mods/lithium/mixin/entity/collisions/movement/EntityMixin.class",
+        // Lithium 0.16+ (1.21.x, both loaders): same redirect (postponeGetEntities).
+        "net/caffeinemc/mods/lithium/mixin/entity/collisions/movement/EntityMixin.class",
         // Canary 0.3 (Forge).
         "com/abdelaziz/canary/mixin/entity/collisions/movement/EntityMixin.class"};
     /** INVOKE_ASSIGN on Level.getBlockState in getFeetBlockState (onBlockCached). */
     private static final String[] FEET_CLASH = {
         "me/jellysquid/mods/lithium/mixin/entity/collisions/unpushable_cramming/EntityMixin.class",
+        "net/caffeinemc/mods/lithium/mixin/entity/collisions/unpushable_cramming/EntityMixin.class",
         "com/abdelaziz/canary/mixin/entity/collisions/unpushable_cramming/EntityMixin.class",
         // Sable (Create Propulsion, 1.21.1): @Redirect of the same Level.getBlockState call in getInBlockState, priority 1100.
         "dev/ryanhcode/sable/mixin/entity/entity_sublevel_collision/EntityMixin.class"};
