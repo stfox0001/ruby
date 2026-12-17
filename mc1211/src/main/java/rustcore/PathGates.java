@@ -52,7 +52,7 @@ final class PathGates {
     static final int KNOWN_TYPES = 26;
 
     /**
-     * Whether path.rs has the rules of this game version. True: path.rs has the 1.21.1 rules as a second rule set,
+     * Whether path.rs has the rules of this game version. The 1.21.8 ground evaluator still uses the 1.21.1 rule set,
      * selected by the header that PathRequest writes; 1.20.1 requests keep the old ones. Shadow mode still compares every Rust answer with
      * the original search before Rust may answer alone. False would keep every search, predicted ones included, in Java.
      */

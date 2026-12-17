@@ -11,15 +11,11 @@ import rustcore.free.FreeLevel;
 import rustcore.free.Global;
 import rustcore.free.SafeMaps;
 
-/**
- * NeoForge only: getPartEntities is NeoForge's, and every entity search (Level.getEntities) walks it. Part 1e: parts are added and removed on
- * region threads and in the Server thread's chunk part while other regions search, so a search walks a copy taken under the lock of the
- * synchronized map (rustcore.free.SafeMaps).
- */
+/** NeoForge widens dragonParts to all multipart entities. */
 @Mixin(ServerLevel.class)
 abstract class PartsMixin {
     @SuppressWarnings("unchecked")
-    @Inject(method = "getPartEntities", at = @At("HEAD"), cancellable = true, remap = false)
+    @Inject(method = "dragonParts()Ljava/util/Collection;", at = @At("HEAD"), cancellable = true, remap = false)
     private void rustcore$parts(CallbackInfoReturnable<Collection<PartEntity<?>>> cir) {
         if (Global.THREADS && FreeLevel.of(this) != null) cir.setReturnValue((Collection<PartEntity<?>>) SafeMaps.parts(this));
     }

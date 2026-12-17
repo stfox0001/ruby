@@ -13,7 +13,6 @@ import java.util.Map;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.Ticket;
 import net.minecraft.server.level.TicketType;
-import net.minecraft.util.SortedArraySet;
 import net.minecraft.world.level.ChunkPos;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -178,7 +177,7 @@ public final class Pinned {
      * The pinned boxes of this level in sections (Pins.box), from the file and from the chunks that tickets force. tickets is the
      * level's DistanceManager.tickets; null when not known.
      */
-    public static List<int[]> sectionBoxes(ServerLevel level, Long2ObjectMap<SortedArraySet<Ticket<?>>> tickets) {
+    public static List<int[]> sectionBoxes(ServerLevel level, Long2ObjectMap<List<Ticket>> tickets) {
         if (OFF) return List.of();
         Config c = config();
         List<int[]> out = new ArrayList<>();
@@ -188,9 +187,9 @@ public final class Pinned {
         }
         if (tickets != null && c.tickets != Tickets.OFF) {
             LongOpenHashSet sections = new LongOpenHashSet();
-            for (Long2ObjectMap.Entry<SortedArraySet<Ticket<?>>> e : tickets.long2ObjectEntrySet()) {
+            for (Long2ObjectMap.Entry<List<Ticket>> e : tickets.long2ObjectEntrySet()) {
                 if (e.getValue() == null) continue;
-                for (Ticket<?> t : e.getValue()) {
+                for (Ticket t : e.getValue()) {
                     if (forcing(t.getType(), c.tickets)) {
                         long chunk = e.getLongKey();
                         int cx = ChunkPos.getX(chunk), cz = ChunkPos.getZ(chunk);
@@ -203,10 +202,10 @@ public final class Pinned {
         return out;
     }
 
-    private static boolean forcing(TicketType<?> type, Tickets which) {
+    private static boolean forcing(TicketType type, Tickets which) {
         if (Platform.get().forcingTicket(type)) return true;
         if (which != Tickets.ALL || type.timeout() != 0) return false;
-        return type != TicketType.START && type != TicketType.DRAGON && type != TicketType.PLAYER; // 1.21: no LIGHT ticket any more
+        return type != TicketType.START && type != TicketType.DRAGON && type != TicketType.PLAYER_LOADING && type != TicketType.PLAYER_SIMULATION;
     }
 
     // For the cells: which sections of a level are pinned, made again once per second.
@@ -216,7 +215,7 @@ public final class Pinned {
     private static final Map<ServerLevel, Seen> SEEN = new java.util.WeakHashMap<>();
 
     /** Sections of this level inside a pinned box; refreshed once per second (game time). */
-    public static LongOpenHashSet sections(ServerLevel level, Long2ObjectMap<SortedArraySet<Ticket<?>>> tickets) {
+    public static LongOpenHashSet sections(ServerLevel level, Long2ObjectMap<List<Ticket>> tickets) {
         long now = level.getGameTime();
         Seen s = SEEN.get(level);
         if (s != null && now >= s.tick && now - s.tick < 20) return s.sections;

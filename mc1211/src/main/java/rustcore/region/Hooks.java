@@ -199,6 +199,9 @@ public final class Hooks {
                 // one of them loaded the class was renamed or moved, and the hook is missing. A class that is there but fails to load is
                 // always reported.
                 if (e instanceof ClassNotFoundException && pseudo(hook.mixin)) {
+                    // Current Fabric builds fuels via events, without the old mutable times cache.
+                    if (hook.target.equals("net.fabricmc.fabric.impl.content.registry.FuelRegistryImpl")
+                            && Hooks.class.getClassLoader().getResource("net/fabricmc/fabric/api/registry/FuelRegistryEvents.class") != null) continue;
                     List<String> owners = PSEUDO_OWNERS.get(hook.target);
                     if (owners != null && !anyLoaded(owners)) {
                         // A fork of the mod under another mod id with the class moved too would also land here: DEBUG, once per target.

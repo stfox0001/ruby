@@ -19,9 +19,7 @@ import rustcore.free.Global;
 
 /**
  * Part 1d, the body of the FULL step (LevelChunk made, setFullStatus, runPostLoad, setLoaded(true), block entities, tick containers)
- * becomes a step of its owner region: the executor that runs it is wrapped. In 1.20.1 this body was ChunkMap.protoChunkToFullChunk and
- * its thenApplyAsync; in 1.21.1 it is the static ChunkStatusTasks.full, which runs it with
- * CompletableFuture.supplyAsync(body, runnable -> mainThreadMailBox.tell(...)). The executor argument of that call (index 1) is wrapped
+ * becomes a step of its owner region: wrap the executor passed to supplyAsync (argument 1),
  * as before, with the level from the WorldGenContext and the position of the chunk. A @ModifyArg, not a @Redirect, applied before the
  * default priority, so that a mod redirecting the same call still applies (ModernFix's bugfix.chunk_deadlock redirected the 1.20.1 call,
  * COL1). Global.wrapCarrying keeps that case: it only carries when ModernFix's createSurrogateFuture is merged into ChunkMap, otherwise

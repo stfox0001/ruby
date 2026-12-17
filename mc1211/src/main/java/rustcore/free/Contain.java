@@ -86,6 +86,6 @@ public final class Contain {
     private static void dispatch(MinecraftServer server, Runnable action) {
         if (Lockstep.on() && Thread.currentThread() instanceof RegionThread worker)
             worker.scheduler.global.round.handOff(action);
-        else server.tell(new TickTask(server.getTickCount(), action));
+        else server.schedule(new TickTask(server.getTickCount(), action));
     }
 }

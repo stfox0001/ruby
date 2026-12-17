@@ -1,5 +1,7 @@
 package rustcore.free;
 
+import net.minecraft.world.level.redstone.Orientation;
+
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.world.level.Level;
@@ -31,17 +33,17 @@ final class RegionNeighbors implements NeighborUpdater {
     }
 
     @Override
-    public void neighborChanged(BlockPos pos, Block block, BlockPos from) {
-        now().neighborChanged(pos, block, from);
+    public void neighborChanged(BlockPos pos, Block block, Orientation orientation) {
+        now().neighborChanged(pos, block, orientation);
     }
 
     @Override
-    public void neighborChanged(BlockState state, BlockPos pos, Block block, BlockPos from, boolean moved) {
-        now().neighborChanged(state, pos, block, from, moved);
+    public void neighborChanged(BlockState state, BlockPos pos, Block block, Orientation orientation, boolean moved) {
+        now().neighborChanged(state, pos, block, orientation, moved);
     }
 
     @Override
-    public void updateNeighborsAtExceptFromFacing(BlockPos pos, Block block, Direction except) {
-        now().updateNeighborsAtExceptFromFacing(pos, block, except);
+    public void updateNeighborsAtExceptFromFacing(BlockPos pos, Block block, Direction except, Orientation orientation) {
+        now().updateNeighborsAtExceptFromFacing(pos, block, except, orientation);
     }
 }

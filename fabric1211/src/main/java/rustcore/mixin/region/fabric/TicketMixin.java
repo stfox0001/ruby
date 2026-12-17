@@ -8,12 +8,17 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import rustcore.region.Phase;
 import rustcore.region.Why;
 
-/** Fabric: the vanilla tickets. Forge sends them to its own ones with forceTicks (region.forge.TicketMixin). */
+/** Hold the phase while changing world tickets. */
 @Mixin(value = ServerChunkCache.class, priority = 500)
 abstract class TicketMixin {
-    @Inject(method = {"addRegionTicket(Lnet/minecraft/server/level/TicketType;Lnet/minecraft/world/level/ChunkPos;ILjava/lang/Object;)V", "removeRegionTicket(Lnet/minecraft/server/level/TicketType;Lnet/minecraft/world/level/ChunkPos;ILjava/lang/Object;)V"},
-        at = @At("HEAD"))
+    @Inject(method = {"addTicket(Lnet/minecraft/server/level/Ticket;Lnet/minecraft/world/level/ChunkPos;)V",
+        "addTicketWithRadius(Lnet/minecraft/server/level/TicketType;Lnet/minecraft/world/level/ChunkPos;I)V",
+        "removeTicketWithRadius(Lnet/minecraft/server/level/TicketType;Lnet/minecraft/world/level/ChunkPos;I)V"}, at = @At("HEAD"))
     private void rustcore$ticket(CallbackInfo ci) {
+        Phase.hold(Why.TICKET);
+    }
+    @Inject(method = "updateChunkForced(Lnet/minecraft/world/level/ChunkPos;Z)Z", at = @At("HEAD"))
+    private void rustcore$forced(org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable<Boolean> ci) {
         Phase.hold(Why.TICKET);
     }
 }

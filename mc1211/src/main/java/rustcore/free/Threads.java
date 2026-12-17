@@ -571,6 +571,30 @@ public final class Threads {
         return HolderCache.ON ? hc.get(map, p) : ((ChunkMapAccess) map).rustcore$visible(p);
     }
 
+    // A cell helper must borrow its owning region, not lend its own unused context.
+    private static <T> T ticketCall(ServerChunkCache cache, ChunkPos pos, java.util.function.Supplier<T> action) {
+        var executor = ((ChunkMapAccess) cache.chunkMap).rustcore$mainExecutor();
+        RegionThread t = (RegionThread) Thread.currentThread();
+        Ctx context = t.gateCtx();
+        boolean cell = t.inCell();
+        if (cell) t.borrow(context, rustcore.region.Why.TICKET);
+        try {
+            return t.gate.lend(context, FreeLevel.sectionOfChunk(pos.x, pos.z), FreeLevel.of(cache.level), pos.toLong(),
+                () -> CompletableFuture.supplyAsync(action, executor).join());
+        } finally {
+            if (cell) t.giveBack(context);
+        }
+    }
+
+    // setChunkForced needs the real return value to decide whether to load the chunk.
+    public static boolean forceChunk(ServerChunkCache cache, ChunkPos pos, boolean add) {
+        return ticketCall(cache, pos, () -> {
+            boolean changed = cache.updateChunkForced(pos, add);
+            if (changed && Lockstep.on()) ((rustcore.mixin.free.ChunkCacheAccess) cache).rustcore$updateDistances();
+            return changed;
+        });
+    }
+
     /** A lockstep worker lends its region while the server applies the ticket in executor order. */
     public static boolean ticketLater(ServerChunkCache cache, ChunkPos pos, Runnable again) {
         if (!onRegionThread()) {
@@ -580,15 +604,13 @@ public final class Threads {
             }
             return false;
         }
-        var executor = ((ChunkMapAccess) cache.chunkMap).rustcore$mainExecutor();
         if (Lockstep.on()) {
-            RegionThread t = (RegionThread) Thread.currentThread();
-            t.gate.lend(t.ctx, FreeLevel.sectionOfChunk(pos.x, pos.z), FreeLevel.of(cache.level), pos.toLong(),
-                () -> CompletableFuture.runAsync(() -> {
-                    again.run();
-                    ((rustcore.mixin.free.ChunkCacheAccess) cache).rustcore$updateDistances();
-                }, executor).join());
-        } else executor.execute(again);
+            ticketCall(cache, pos, () -> {
+                again.run();
+                ((rustcore.mixin.free.ChunkCacheAccess) cache).rustcore$updateDistances();
+                return null;
+            });
+        } else ((ChunkMapAccess) cache.chunkMap).rustcore$mainExecutor().execute(again);
         return true;
     }
 

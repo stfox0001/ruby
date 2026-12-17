@@ -1,4 +1,4 @@
-// NeoForge 1.21.1 (21.1.x). Compiles core/, mc1211/ and neoforge1211/ against NeoForge with Mojang names. NeoForge runs with Mojang
+// NeoForge 1.21.8 (21.8.x). Compiles core/, mc1211/ and neoforge1211/ against NeoForge with Mojang names. NeoForge runs with Mojang
 // names, so the jar keeps them: no SRG remap and no mixin refmap.
 plugins {
     id 'java-library'
@@ -15,7 +15,7 @@ sourceSets {
     }
 }
 neoForge {
-    version = '21.1.268'
+    version = '21.8.57'
     // META-INF/accesstransformer.cfg (the default location) is also listed in neoforge.mods.toml for the runtime.
     validateAccessTransformers = true
 }

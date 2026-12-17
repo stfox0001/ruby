@@ -15,7 +15,7 @@ import rustcore.mixin.free.ChunkCacheAccess;
  * <ul>
  * <li>C1, includeAccessibleChunks: tickChunks' chunk list takes every holder with a FULL chunk, not only the ticking ones, so the block
  * and light changes C2ME records on no-tick chunks (MixinChunkHolder) are broadcast with the others. {@link #BROADCAST}: RegionTick adds
- * those holders of its land to its list as not eligible (isNaturalSpawningAllowed is false for them, as in the original, so they are
+ * those holders of its land to its list as not eligible (getTickingChunk is null for them, as in the original, so they are
  * only broadcast). Not with ServerCore's broadcast mixin: its own loop broadcasts only ticking holders, so the pack without rustcore
  * keeps those changes back too. -Druby.free.noTickBroadcast=off.
  * <li>C2, redirectIterateEntities: the mob cap's entities leave out those standing in no-tick-only chunks
