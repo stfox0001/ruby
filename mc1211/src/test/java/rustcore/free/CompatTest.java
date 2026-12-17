@@ -75,9 +75,7 @@ public final class CompatTest {
         for (var method : mixin.getDeclaredMethods()) {
             Redirect redirect = method.getAnnotation(Redirect.class);
             if (redirect == null) continue;
-            for (var at : redirect.at()) {
-                check(!at.target().endsWith(";runBlockEvents()V"), "must not exclusively redirect runBlockEvents call site " + method.getName());
-            }
+            check(!redirect.at().target().endsWith(";runBlockEvents()V"), "must not exclusively redirect runBlockEvents call");
         }
     }
 

@@ -143,7 +143,7 @@ public final class Isolate {
         ServerLevel level = d.fl.level;
         // As the original autosave (saveAllChunks: level.save(null, false, noSave)); the window holds every region, so the saves of the
         // frozen region's chunks run at once.
-        level.save(null, false, level.noSave);
+        level.save(null, false, level.noSave || net.minecraft.SharedConstants.DEBUG_DONT_SAVE_WORLD);
         LOG.warn("[free] isolate: {} saved after {} froze", level.dimension().location(), d);
         g.scheduler.replace(f.thread);
     }
@@ -161,7 +161,7 @@ public final class Isolate {
             if (frozen == null || p.connection == null) continue;
             String where = frozen.region + " of " + fl.level.dimension().location();
             String file = files.get(frozen.region);
-            LOG.warn("[free] isolate: disconnecting {} from frozen {}", p.getGameProfile().getName(), where);
+            LOG.warn("[free] isolate: disconnecting {} from frozen {}", p.getGameProfile().name(), where);
             p.connection.disconnect(Component.literal("This area (" + where + ") stopped after an error and is frozen until its chunks unload or the server restarts. "
                 + "The rest of the server keeps running." + (file == null ? "" : " Crash report: " + file)));
         }

@@ -1,25 +1,20 @@
 package rustcore.mixin.free.fabric;
 
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.world.entity.Entity;
-import net.minecraft.world.level.portal.DimensionTransition;
+import net.minecraft.world.level.portal.TeleportTransition;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import rustcore.free.Threads;
 
-/**
- * Fabric: the vanilla changeDimension. Part 1e: ServerPlayer overrides changeDimension; the same stopAll before any original code.
- * 1.21: only when the player really leaves its level. For the same dimension ServerPlayer.changeDimension only teleports the player
- * through its connection (ServerPlayer.java:856-863), a move inside the level.
- */
+/** Stop other regions before a player crosses dimensions. Same-level moves use the movement hooks. */
 @Mixin(ServerPlayer.class)
 abstract class PlayerDimensionMixin {
-    @Inject(method = "changeDimension(Lnet/minecraft/world/level/portal/DimensionTransition;)Lnet/minecraft/world/entity/Entity;", at = @At("HEAD"))
-    private void rustcore$stopForDimension(DimensionTransition transition, CallbackInfoReturnable<Entity> cir) {
+    @Inject(method = "teleport(Lnet/minecraft/world/level/portal/TeleportTransition;)Lnet/minecraft/server/level/ServerPlayer;", at = @At("HEAD"))
+    private void rustcore$stopForDimension(TeleportTransition transition, CallbackInfoReturnable<ServerPlayer> cir) {
         ServerPlayer self = (ServerPlayer) (Object) this;
-        if (!self.isRemoved() && transition.newLevel() != null && transition.newLevel().dimension() != self.serverLevel().dimension()) {
+        if (!self.isRemoved() && transition.newLevel() != null && transition.newLevel().dimension() != self.level().dimension()) {
             Threads.stopAll("dimension");
         }
     }

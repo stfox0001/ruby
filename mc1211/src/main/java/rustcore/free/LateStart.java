@@ -80,7 +80,7 @@ final class LateStart {
         ChunkMapAccess map = (ChunkMapAccess) level.getChunkSource().chunkMap;
         LongOpenHashSet seen = new LongOpenHashSet();
         List<ChunkHolder> holders = new ArrayList<>();
-        map.rustcore$chunks().forEach(holders::add);
+        map.rustcore$visibleMap().values().forEach(holders::add);
         holders.addAll(map.rustcore$updating().values());
         holders.addAll(map.rustcore$pendingUnloads().values());
         for (ChunkHolder h : holders) {

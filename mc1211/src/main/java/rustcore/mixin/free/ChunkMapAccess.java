@@ -27,15 +27,21 @@ public interface ChunkMapAccess {
     @Invoker("getVisibleChunkIfPresent")
     ChunkHolder rustcore$visible(long pos);
 
-    /** Only compared by identity (rustcore.free.ChunkSnap): vanilla replaces this map on promote and never edits it in place. */
+    /** Replaced on promotion. Hold one published view for a full read-only walk. */
     @Accessor("visibleChunkMap")
     it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap<ChunkHolder> rustcore$visibleMap();
 
+    @Invoker("collectSpawningChunks")
+    void rustcore$collect(java.util.List<net.minecraft.world.level.chunk.LevelChunk> chunks);
+
+    @Invoker("forEachBlockTickingChunk")
+    void rustcore$forEachBlock(java.util.function.Consumer<net.minecraft.world.level.chunk.LevelChunk> consumer);
+
+    @Invoker("anyPlayerCloseEnoughForSpawningInternal")
+    boolean rustcore$closeInternal(ChunkPos pos);
+
     @Invoker("anyPlayerCloseEnoughForSpawning")
     boolean rustcore$playerCloseForSpawning(ChunkPos pos);
-
-    @Invoker("getChunks")
-    Iterable<ChunkHolder> rustcore$chunks();
 
     @Invoker("tick")
     void rustcore$tickTracker();

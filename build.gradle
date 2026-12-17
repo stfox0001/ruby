@@ -1,9 +1,9 @@
-// One jar for NeoForge 1.21.1 and Fabric 1.21.1. NeoForge runs on Mojang names and Fabric on intermediary names, so the jar holds two copies:
+// One jar for NeoForge 1.21.10 and Fabric 1.21.10. NeoForge runs on Mojang names and Fabric on intermediary names, so the jar holds two copies:
 //   rustcore/**              the NeoForge copy, with META-INF/neoforge.mods.toml and META-INF/accesstransformer.cfg
 //   rustcore/fabric1211/**   the Fabric copy, with fabric.mod.json and rustcore.accesswidener
 //   rustcore/NativeLib.class and the Rust library are shared by both
 //
-// Build: gradlew build -> build/libs/ruby-1.0.0-mc1.21.1.jar        Model tests: gradlew :core:modelTest
+// Build: gradlew build -> build/libs/ruby-1.0.0-mc1.21.10.jar        Model tests: gradlew :core:modelTest
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
@@ -38,7 +38,7 @@ def cargoBuild = tasks.register('cargoBuild', Exec) {
     outputs.file layout.buildDirectory.file(WINDOWS ? 'cargo/release/rustcore.dll' : 'cargo/release/librustcore.so')
 }
 
-/** Moves the Fabric 1.21.1 copy from rustcore/ to rustcore/fabric1211/, except NativeLib. Strings that name mixins or loader classes move too. */
+/** Moves the Fabric 1.21.10 copy from rustcore/ to rustcore/fabric1211/, except NativeLib. Strings that name mixins or loader classes move too. */
 class Relocate extends Remapper {
     static final String TO = 'rustcore/fabric1211/'
     static final List<String> MOVED_STRINGS = ['mixin', 'loader']
@@ -112,11 +112,11 @@ static boolean sharedData(String name) {
 
 tasks.register('oneJar') {
     group = 'build'
-    description = 'Merges the NeoForge 1.21.1 jar and the relocated Fabric 1.21.1 jar into one jar.'
+    description = 'Merges the NeoForge 1.21.10 jar and the relocated Fabric 1.21.10 jar into one jar.'
     dependsOn ':neoforge1211:jar', ':fabric1211:remapJar'
     def neoFile = layout.buildDirectory.file('neoforge1211/libs/rustcore-neoforge1211-1.0.0.jar').get().asFile
     def fabricFile = layout.buildDirectory.file('fabric1211/libs/rustcore-fabric1211-1.0.0.jar').get().asFile
-    def out = layout.buildDirectory.file('libs/ruby-1.0.0-mc1.21.1.jar')
+    def out = layout.buildDirectory.file('libs/ruby-1.0.0-mc1.21.10.jar')
     inputs.files(neoFile, fabricFile)
     outputs.file(out)
     doLast {

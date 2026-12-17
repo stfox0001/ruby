@@ -10,6 +10,8 @@ accessible class net/minecraft/world/level/levelgen/DensityFunctions$BlendOffset
 accessible class net/minecraft/world/level/levelgen/DensityFunctions$Clamp
 accessible class net/minecraft/world/level/levelgen/DensityFunctions$Constant
 accessible class net/minecraft/world/level/levelgen/DensityFunctions$EndIslandDensityFunction
+accessible class net/minecraft/world/level/levelgen/DensityFunctions$FindTopSurface
+accessible method net/minecraft/world/level/levelgen/DensityFunctions$FindTopSurface <init> (Lnet/minecraft/world/level/levelgen/DensityFunction;Lnet/minecraft/world/level/levelgen/DensityFunction;II)V
 accessible class net/minecraft/world/level/levelgen/DensityFunctions$Mapped
 accessible class net/minecraft/world/level/levelgen/DensityFunctions$Mapped$Type
 accessible class net/minecraft/world/level/levelgen/DensityFunctions$Marker

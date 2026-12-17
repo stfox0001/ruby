@@ -287,7 +287,7 @@ public final class Terrain {
             for (Use use : Use.values()) seen.put(use, new IdentityHashMap<>());
             visit(r.finalDensity(), Use.CELL);
             if (cell.isEmpty()) return false;
-            for (DensityFunction f : new DensityFunction[] {r.barrierNoise(), r.veinToggle(), r.veinRidged(), r.veinGap()}) visit(f, Use.SINGLE);
+            for (DensityFunction f : new DensityFunction[] {r.barrierNoise(), r.preliminarySurfaceLevel(), r.veinToggle(), r.veinRidged(), r.veinGap()}) visit(f, Use.SINGLE);
             return !Collections.disjoint(cell, other);
         }
 
@@ -321,14 +321,14 @@ public final class Terrain {
         NoiseRouter router(NoiseRouter r) {
             for (DensityFunction f : new DensityFunction[] {r.barrierNoise(), r.fluidLevelFloodednessNoise(), r.fluidLevelSpreadNoise(), r.lavaNoise(),
                 r.temperature(), r.vegetation(), r.continents(), r.erosion(), r.depth(), r.ridges(),
-                r.initialDensityWithoutJaggedness(), r.finalDensity(), r.veinToggle(), r.veinRidged(), r.veinGap()}) findForeign(f);
+                r.preliminarySurfaceLevel(), r.finalDensity(), r.veinToggle(), r.veinRidged(), r.veinGap()}) findForeign(f);
             NoiseRouter result = new NoiseRouter(single(r.barrierNoise()), single(r.fluidLevelFloodednessNoise()), single(r.fluidLevelSpreadNoise()), single(r.lavaNoise()),
                 single(r.temperature()), single(r.vegetation()), single(r.continents()), single(r.erosion()), single(r.depth()), single(r.ridges()),
-                single(r.initialDensityWithoutJaggedness()), replace(r.finalDensity(), Use.CELL), single(r.veinToggle()), single(r.veinRidged()), single(r.veinGap()));
+                single(r.preliminarySurfaceLevel()), replace(r.finalDensity(), Use.CELL), single(r.veinToggle()), single(r.veinRidged()), single(r.veinGap()));
             if (!check) {
                 for (DensityFunction f : new DensityFunction[] {result.barrierNoise(), result.fluidLevelFloodednessNoise(), result.fluidLevelSpreadNoise(), result.lavaNoise(),
                     result.temperature(), result.vegetation(), result.continents(), result.erosion(), result.depth(), result.ridges(),
-                    result.initialDensityWithoutJaggedness(), result.finalDensity(), result.veinToggle(), result.veinRidged(), result.veinGap()}) eager(f, false);
+                    result.preliminarySurfaceLevel(), result.finalDensity(), result.veinToggle(), result.veinRidged(), result.veinGap()}) eager(f, false);
                 for (RustDensity leaf : leaves.values()) leaf.eager = eager.contains(leaf) || caches(leaf.original);
             }
             return result;
@@ -444,6 +444,10 @@ public final class Terrain {
         /** The same formula with other parts. */
         static DensityFunction rebuild(DensityFunction f, Use use, BiFunction<DensityFunction, Use, DensityFunction> replace) {
             if (f instanceof DensityFunctions.HolderHolder h) return replace.apply(h.function().value(), use);
+            if (f instanceof DensityFunctions.FindTopSurface surface) {
+                return DensityFunctions.findTopSurface(replace.apply(surface.density(), Use.SINGLE),
+                    replace.apply(surface.upperBound(), Use.SINGLE), surface.lowerBound(), surface.cellHeight());
+            }
             if (f instanceof DensityFunctions.Marker m) {
                 Use inside = switch (m.type()) {
                     case Interpolated -> Use.CORNERS;

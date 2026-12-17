@@ -31,7 +31,7 @@ import net.neoforged.fml.loading.FMLPaths;
 import net.neoforged.fml.util.thread.EffectiveSide;
 import net.neoforged.fml.util.thread.SidedThreadGroups;
 import net.neoforged.neoforge.common.NeoForge;
-import net.neoforged.neoforge.common.NeoForgeConfig;
+import net.neoforged.neoforge.common.config.NeoForgeServerConfig;
 import net.neoforged.neoforge.common.extensions.IBlockExtension;
 import net.neoforged.neoforge.common.extensions.IFluidExtension;
 import net.neoforged.neoforge.entity.PartEntity;
@@ -80,20 +80,24 @@ public final class ForgePlatform implements Platform {
 
     @Override
     public boolean shouldForceTicks(net.minecraft.server.level.DistanceManager manager, long chunk) {
-        return manager.shouldForceTicks(chunk);
+        return ((rustcore.mixin.free.DistanceAccess) manager).rustcore$storage()
+            .shouldForceNaturalSpawning(new net.minecraft.world.level.ChunkPos(chunk));
     }
 
-    /** /forceload, and NeoForge's ForcedChunkManager ticket types neoforge:block, neoforge:block_ticking, neoforge:entity, neoforge:entity_ticking. */
     @Override
-    public boolean forcingTicket(net.minecraft.server.level.TicketType<?> type) {
-        return type == net.minecraft.server.level.TicketType.FORCED || switch (type.toString()) {
-            case "neoforge:block", "neoforge:block_ticking", "neoforge:entity", "neoforge:entity_ticking" -> true;
+    public boolean forcingTicket(net.minecraft.server.level.TicketType type) {
+        return type == net.minecraft.server.level.TicketType.FORCED
+            || forcingKey(net.minecraft.core.registries.BuiltInRegistries.TICKET_TYPE.getKey(type));
+    }
+
+    // TicketType is now a record. Distinct tickets can have identical fields.
+    static boolean forcingKey(net.minecraft.resources.ResourceLocation key) {
+        if (key == null || !"neoforge".equals(key.getNamespace())) return false;
+        return switch (key.getPath()) {
+            case "block", "block_with_natural_spawning", "entity", "entity_with_natural_spawning" -> true;
             default -> false;
         };
     }
-
-    // savedDataReadOnly: NeoForge 1.21.1 keeps vanilla's DimensionDataStorage.get (a missing file stays null in the cache, no
-    // DummySavedData), so the default of Platform (cache.containsKey) is right.
 
     @Override
     public void onLoad(net.minecraft.world.level.block.entity.BlockEntity block) {
@@ -118,7 +122,7 @@ public final class ForgePlatform implements Platform {
 
     @Override
     public boolean dedicatedServer() {
-        return FMLEnvironment.dist.isDedicatedServer();
+        return FMLEnvironment.getDist().isDedicatedServer();
     }
 
     @Override
@@ -352,15 +356,15 @@ public final class ForgePlatform implements Platform {
 
     @Override
     public boolean removesErroringEntities() {
-        return NeoForgeConfig.SERVER.removeErroringEntities.get();
+        return NeoForgeServerConfig.INSTANCE.removeErroringEntities.get();
     }
 
     /** Was in Scan.open, after the class loader. */
     @Override
     public InputStream openModFile(String file) throws IOException {
         for (IModFileInfo mod : ModList.get().getModFiles()) {
-            Path path = mod.getFile().findResource(file.split("/"));
-            if (Files.exists(path)) return Files.newInputStream(path);
+            var entry = mod.getFile().getContents().get(file);
+            if (entry != null) return entry.open();
         }
         throw new FileNotFoundException(file);
     }

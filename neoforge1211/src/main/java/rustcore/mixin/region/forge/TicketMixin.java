@@ -8,12 +8,22 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import rustcore.region.Phase;
 import rustcore.region.Why;
 
-/** NeoForge only (as Forge 1.20.1): the tickets with forceTicks are NeoForge's, and the vanilla 4-argument ones call them. Same priority as region.ChunkCacheMixin, where it was. */
+/** Hold the phase while changing world tickets. */
 @Mixin(value = ServerChunkCache.class, priority = 500)
 abstract class TicketMixin {
-    @Inject(method = {"addRegionTicket(Lnet/minecraft/server/level/TicketType;Lnet/minecraft/world/level/ChunkPos;ILjava/lang/Object;Z)V", "removeRegionTicket(Lnet/minecraft/server/level/TicketType;Lnet/minecraft/world/level/ChunkPos;ILjava/lang/Object;Z)V"},
-        at = @At("HEAD"), remap = false)
+    @Inject(method = {"addTicket(Lnet/minecraft/server/level/Ticket;Lnet/minecraft/world/level/ChunkPos;)V",
+        "addTicketWithRadius(Lnet/minecraft/server/level/TicketType;Lnet/minecraft/world/level/ChunkPos;I)V",
+        "removeTicketWithRadius(Lnet/minecraft/server/level/TicketType;Lnet/minecraft/world/level/ChunkPos;I)V"}, at = @At("HEAD"))
     private void rustcore$ticket(CallbackInfo ci) {
+        Phase.hold(Why.TICKET);
+    }
+    @Inject(method = "addTicketAndLoadWithRadius", at = @At("HEAD"))
+    private void rustcore$load(org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable<java.util.concurrent.CompletableFuture<?>> cir) {
+        Phase.hold(Why.TICKET);
+    }
+
+    @Inject(method = "updateChunkForced(Lnet/minecraft/world/level/ChunkPos;Z)Z", at = @At("HEAD"))
+    private void rustcore$forced(org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable<Boolean> ci) {
         Phase.hold(Why.TICKET);
     }
 }

@@ -431,7 +431,7 @@ final class PathTable {
         }
 
         @Override
-        public int getMinBuildHeight() {
+        public int getMinY() {
             return this.<Integer>refuse();
         }
     }
@@ -505,7 +505,7 @@ final class PathTable {
         boolean asked;
 
         Nobody() {
-            super(false, -Double.MAX_VALUE, ItemStack.EMPTY, f -> false, null);
+            super(false, false, -Double.MAX_VALUE, ItemStack.EMPTY, false, null);
         }
 
         private boolean refuse() {
@@ -514,7 +514,17 @@ final class PathTable {
         }
 
         @Override
+        public boolean isPlacement() {
+            return refuse();
+        }
+
+        @Override
         public boolean isHoldingItem(Item item) {
+            return refuse();
+        }
+
+        @Override
+        public boolean alwaysCollideWithFluid() {
             return refuse();
         }
 

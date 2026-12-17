@@ -19,10 +19,11 @@ import rustcore.free.AutosaveSpread;
 @Mixin(ChunkMap.class)
 abstract class AutosaveChunksMixin {
     @Shadow @Final ServerLevel level;
+    @Shadow @Final private it.unimi.dsi.fastutil.longs.Long2LongMap nextChunkSaveTime;
     @Shadow private volatile Long2ObjectLinkedOpenHashMap<ChunkHolder> visibleChunkMap;
     @Unique private final ArrayDeque<ChunkHolder> rustcore$toSave = new ArrayDeque<>();
 
-    @Shadow private boolean saveChunkIfNeeded(ChunkHolder holder) {
+    @Shadow private boolean saveChunkIfNeeded(ChunkHolder holder, long now) {
         throw new AssertionError();
     }
 
@@ -32,17 +33,19 @@ abstract class AutosaveChunksMixin {
             rustcore$toSave.clear();
             return;
         }
+        nextChunkSaveTime.clear();
         if (rustcore$toSave.isEmpty()) rustcore$toSave.addAll(visibleChunkMap.values());
         ci.cancel();
     }
 
     @Inject(method = "tick(Ljava/util/function/BooleanSupplier;)V", at = @At("HEAD"))
     private void rustcore$some(BooleanSupplier time, CallbackInfo ci) {
-        if (rustcore$toSave.isEmpty() || level.noSave) return;
+        if (rustcore$toSave.isEmpty() || level.noSave || net.minecraft.SharedConstants.DEBUG_DONT_SAVE_WORLD) return;
+        long now = net.minecraft.Util.getMillis();
         long until = System.nanoTime() + 2_000_000L;
         for (int least = rustcore$toSave.size() / 2400 + 1; !rustcore$toSave.isEmpty() && (least-- > 0 || System.nanoTime() < until); ) {
             ChunkHolder holder = rustcore$toSave.poll();
-            if (visibleChunkMap.get(holder.getPos().toLong()) == holder) saveChunkIfNeeded(holder);
+            if (visibleChunkMap.get(holder.getPos().toLong()) == holder) saveChunkIfNeeded(holder, now);
         }
     }
 }

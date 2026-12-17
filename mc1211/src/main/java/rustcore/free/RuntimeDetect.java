@@ -352,7 +352,7 @@ public final class RuntimeDetect {
             if (levelName != null && levelName.length() >= 3) secrets.add(levelName);
             if (s.getPlayerList() != null) {
                 for (ServerPlayer p : s.getPlayerList().getPlayers()) {
-                    String name = p.getGameProfile().getName();
+                    String name = p.getGameProfile().name();
                     if (name != null && name.length() >= 3) secrets.add(name);
                 }
             }

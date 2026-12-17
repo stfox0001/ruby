@@ -1,7 +1,8 @@
 package rustcore.mixin;
 
 import net.minecraft.core.BlockPos;
-import net.minecraft.world.level.Level;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.material.FluidState;
 import org.spongepowered.asm.mixin.Mixin;
@@ -36,9 +37,9 @@ abstract class LevelChunkMixin implements PathColumn.OfChunk {
         rustcore$scan = SettledFluids.begin((LevelChunk) (Object) this);
     }
 
-    @Redirect(method = "postProcessGeneration", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/material/FluidState;tick(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;)V"))
-    private void rustcore$tick(FluidState state, Level level, BlockPos pos) {
-        SettledFluids.tick(rustcore$scan, state, level, pos);
+    @Redirect(method = "postProcessGeneration", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/material/FluidState;tick(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;)V"))
+    private void rustcore$tick(FluidState state, ServerLevel level, BlockPos pos, BlockState block) {
+        SettledFluids.tick(rustcore$scan, state, level, pos, block);
     }
 
     @Inject(method = "postProcessGeneration", at = @At("RETURN"))

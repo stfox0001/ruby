@@ -2,7 +2,7 @@ package rustcore.mixin.free;
 
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.redstone.NeighborUpdater;
+import net.minecraft.world.level.redstone.CollectingNeighborUpdater;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Mutable;
 import org.spongepowered.asm.mixin.gen.Accessor;
@@ -14,11 +14,11 @@ public interface FreeLevelAccess {
     void rustcore$setRandom(RandomSource random);
 
     @Accessor("neighborUpdater")
-    NeighborUpdater rustcore$neighbors();
+    CollectingNeighborUpdater rustcore$neighbors();
 
     @Mutable
     @Accessor("neighborUpdater")
-    void rustcore$setNeighbors(NeighborUpdater updater);
+    void rustcore$setNeighbors(CollectingNeighborUpdater updater);
 
     /** The late install of free regions (rustcore.free.LateStart) moves the tickers into the regions. */
     @Accessor("blockEntityTickers")

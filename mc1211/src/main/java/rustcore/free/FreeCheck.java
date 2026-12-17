@@ -161,7 +161,7 @@ final class FreeCheck {
             if (containers != loaded) bad.add(containers + " " + (blocks ? "block" : "fluid") + " tick containers for " + loaded + " loaded chunks");
         }
         // Every ticking chunk lies on land, so some region ticks it.
-        for (ChunkHolder h : ((ChunkMapAccess) fl.level.getChunkSource().chunkMap).rustcore$chunks()) {
+        for (ChunkHolder h : ((ChunkMapAccess) fl.level.getChunkSource().chunkMap).rustcore$visibleMap().values()) {
             if (h.getTickingChunk() != null && !fl.loaded(h.getPos().toLong())) bad.add("ticking chunk " + h.getPos() + " without land");
         }
         if (bad.isEmpty()) return;

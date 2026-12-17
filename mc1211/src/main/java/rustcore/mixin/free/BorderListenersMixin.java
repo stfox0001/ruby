@@ -62,52 +62,52 @@ abstract class BorderListenersMixin {
         for (Object l : rustcore$takeAll()) Optimod.borderReplaced(l, border);
     }
 
-    @Inject(method = {"onBorderSizeSet", "m_6312_", "method_11934"}, at = @At("HEAD"), cancellable = true, require = 0)
+    @Inject(method = {"onSetSize", "m_6312_", "method_11934"}, at = @At("HEAD"), cancellable = true, require = 0)
     private void rustcore$sizeSet(WorldBorder border, double size, CallbackInfo ci) {
         if (!Global.threadsOn()) return;
         ci.cancel();
-        for (Object l : rustcore$takeAll()) ((BorderChangeListener) l).onBorderSizeSet(border, size);
+        for (Object l : rustcore$takeAll()) ((BorderChangeListener) l).onSetSize(border, size);
     }
 
-    @Inject(method = {"onBorderSizeLerping", "m_6689_", "method_11931"}, at = @At("HEAD"), cancellable = true, require = 0)
+    @Inject(method = {"onLerpSize", "m_6689_", "method_11931"}, at = @At("HEAD"), cancellable = true, require = 0)
     private void rustcore$sizeLerping(WorldBorder border, double from, double to, long time, CallbackInfo ci) {
         if (!Global.threadsOn()) return;
         ci.cancel();
-        for (Object l : rustcore$takeAll()) ((BorderChangeListener) l).onBorderSizeLerping(border, from, to, time);
+        for (Object l : rustcore$takeAll()) ((BorderChangeListener) l).onLerpSize(border, from, to, time);
     }
 
-    @Inject(method = {"onBorderCenterSet", "m_7721_", "method_11930"}, at = @At("HEAD"), cancellable = true, require = 0)
+    @Inject(method = {"onSetCenter", "m_7721_", "method_11930"}, at = @At("HEAD"), cancellable = true, require = 0)
     private void rustcore$centerSet(WorldBorder border, double x, double z, CallbackInfo ci) {
         if (!Global.threadsOn()) return;
         ci.cancel();
-        for (Object l : rustcore$takeAll()) ((BorderChangeListener) l).onBorderCenterSet(border, x, z);
+        for (Object l : rustcore$takeAll()) ((BorderChangeListener) l).onSetCenter(border, x, z);
     }
 
-    @Inject(method = {"onBorderSetWarningTime", "m_5904_", "method_11932"}, at = @At("HEAD"), cancellable = true, require = 0)
+    @Inject(method = {"onSetWarningTime", "m_5904_", "method_11932"}, at = @At("HEAD"), cancellable = true, require = 0)
     private void rustcore$warningTime(WorldBorder border, int time, CallbackInfo ci) {
         if (!Global.threadsOn()) return;
         ci.cancel();
-        for (Object l : rustcore$takeAll()) ((BorderChangeListener) l).onBorderSetWarningTime(border, time);
+        for (Object l : rustcore$takeAll()) ((BorderChangeListener) l).onSetWarningTime(border, time);
     }
 
-    @Inject(method = {"onBorderSetWarningBlocks", "m_5903_", "method_11933"}, at = @At("HEAD"), cancellable = true, require = 0)
+    @Inject(method = {"onSetWarningBlocks", "m_5903_", "method_11933"}, at = @At("HEAD"), cancellable = true, require = 0)
     private void rustcore$warningBlocks(WorldBorder border, int blocks, CallbackInfo ci) {
         if (!Global.threadsOn()) return;
         ci.cancel();
-        for (Object l : rustcore$takeAll()) ((BorderChangeListener) l).onBorderSetWarningBlocks(border, blocks);
+        for (Object l : rustcore$takeAll()) ((BorderChangeListener) l).onSetWarningBlocks(border, blocks);
     }
 
-    @Inject(method = {"onBorderSetDamagePerBlock", "m_6315_", "method_11929"}, at = @At("HEAD"), cancellable = true, require = 0)
+    @Inject(method = {"onSetDamagePerBlock", "m_6315_", "method_11929"}, at = @At("HEAD"), cancellable = true, require = 0)
     private void rustcore$damagePerBlock(WorldBorder border, double damage, CallbackInfo ci) {
         if (!Global.threadsOn()) return;
         ci.cancel();
-        for (Object l : rustcore$takeAll()) ((BorderChangeListener) l).onBorderSetDamagePerBlock(border, damage);
+        for (Object l : rustcore$takeAll()) ((BorderChangeListener) l).onSetDamagePerBlock(border, damage);
     }
 
-    @Inject(method = {"onBorderSetDamageSafeZOne", "m_6313_", "method_11935"}, at = @At("HEAD"), cancellable = true, require = 0)
+    @Inject(method = {"onSetSafeZone", "m_6313_", "method_11935"}, at = @At("HEAD"), cancellable = true, require = 0)
     private void rustcore$damageSafeZone(WorldBorder border, double zone, CallbackInfo ci) {
         if (!Global.threadsOn()) return;
         ci.cancel();
-        for (Object l : rustcore$takeAll()) ((BorderChangeListener) l).onBorderSetDamageSafeZOne(border, zone);
+        for (Object l : rustcore$takeAll()) ((BorderChangeListener) l).onSetSafeZone(border, zone);
     }
 }

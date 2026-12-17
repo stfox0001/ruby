@@ -1,7 +1,8 @@
 package rustcore.free;
 
 import java.util.ArrayList;
-import java.util.Collections;
+import java.util.List;
+import net.minecraft.world.entity.MobCategory;
 import net.minecraft.server.level.ChunkHolder;
 import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.world.entity.Entity;
@@ -16,31 +17,20 @@ import rustcore.mixin.free.ChunkMapAccess;
 final class LevelChunks {
     private LevelChunks() {}
 
-    private record Entry(ChunkHolder holder, LevelChunk chunk) {}
-
     static void tick(FreeLevel fl, long elapsed) {
         var level = fl.level;
         ServerChunkCache cache = level.getChunkSource();
         var map = (ChunkMapAccess) cache.chunkMap;
+        var access = (ChunkCacheAccess) cache;
+        if (level.isDebug()) return;
         if (!fl.runsNormally()) {
-            // Carpet freezes gameplay but broadcasts in shuffled holder order without level draws.
-            var holders = new ArrayList<ChunkHolder>();
-            map.rustcore$chunks().forEach(holders::add);
-            Collections.shuffle(holders);
-            for (ChunkHolder holder : holders) {
-                LevelChunk chunk = holder.getTickingChunk();
-                if (chunk != null) holder.broadcastChanges(chunk);
-            }
-            map.rustcore$tickTracker();
+            access.rustcore$broadcast(net.minecraft.util.profiling.Profiler.get());
             Carpet.spawnWindow(fl, false);
             return;
         }
 
         ChunkTickCompat.startChunks(level);
-        var access = (ChunkCacheAccess) cache;
         var distance = access.rustcore$distanceManager();
-        int speed = level.getGameRules().getInt(GameRules.RULE_RANDOMTICKING);
-        boolean persistent = level.getLevelData().getGameTime() % 400L == 0;
         int count = distance.getNaturalSpawnChunkCount();
         if (Carpet.SPAWN_TRACKING) Carpet.beginCycle(fl, count);
         Iterable<Entity> entities = level.getAllEntities();
@@ -55,39 +45,41 @@ final class LevelChunks {
             if (h != null) { LevelChunk c = h.getFullChunkFuture().getNow(ChunkHolder.UNLOADED_LEVEL_CHUNK).orElse(null); if (c != null) consumer.accept(c); }
         }, new LocalMobCapCalculator(cache.chunkMap));
         access.rustcore$lastSpawnState(state);
-        var broadcastOnly = NoTickCompat.BROADCAST ? new ArrayList<Entry>() : null;
-        var list = ChunkOrder.collect(map.rustcore$chunks(), count, holder -> {
-            LevelChunk chunk = holder.getTickingChunk();
-            if (chunk != null) return new Entry(holder, chunk);
-            if (broadcastOnly != null && (chunk = NoTickCompat.accessible(holder)) != null)
-                broadcastOnly.add(new Entry(holder, chunk));
-            return null;
-        });
         boolean spawning = level.getGameRules().getBoolean(GameRules.RULE_DOMOBSPAWNING);
+        int speed = level.getGameRules().getInt(GameRules.RULE_RANDOMTICKING);
+        boolean enemies = access.rustcore$spawnEnemies();
+        List<MobCategory> categories = spawning
+            ? NaturalSpawner.getFilteredSpawningCategories(state, true, enemies, level.getLevelData().getGameTime() % 400L == 0)
+            : List.of();
+        // Candidate selection, including NeoForge ticket policy, belongs to ChunkMap.
+        var list = new ArrayList<LevelChunk>();
+        map.rustcore$collect(list);
+        net.minecraft.Util.shuffle(list, level.random);
         for (RegionData d : fl.all()) d.lastChunks = 0;
-        ChunkOrder.shuffle(list, level.random::nextInt);
-        for (Entry entry : list) {
-            LevelChunk chunk = entry.chunk;
+        for (LevelChunk chunk : list) {
             var pos = chunk.getPos();
             RegionData owner = fl.zoneOfChunk(pos.x, pos.z);
             owner.lastChunks++;
             owner.chunks++;
             if (owner.region.frozen()) continue;
-            if (!(level.isNaturalSpawningAllowed(pos) && map.rustcore$playerCloseForSpawning(pos))
-                    && !rustcore.Platform.get().shouldForceTicks(distance, pos.toLong())) continue;
-            chunk.incrementInhabitedTime(elapsed);
-            if (spawning && (access.rustcore$spawnEnemies() || access.rustcore$spawnFriendlies())
-                    && level.getWorldBorder().isWithinBounds(pos)) {
-                NaturalSpawner.spawnForChunk(level, chunk, state, access.rustcore$spawnFriendlies(),
-                    access.rustcore$spawnEnemies(), persistent);
-            }
-            // Vanilla advances Level.randValue and draws weather and block ticks from Level.random.
-            if (level.shouldTickBlocksAt(pos.toLong())) level.tickChunk(chunk, speed);
+            access.rustcore$spawn(chunk, elapsed, categories, state);
         }
-        if (spawning) level.tickCustomSpawners(access.rustcore$spawnEnemies(), access.rustcore$spawnFriendlies());
-        for (Entry entry : list) entry.holder.broadcastChanges(entry.chunk);
-        if (broadcastOnly != null) for (Entry entry : broadcastOnly) entry.holder.broadcastChanges(entry.chunk);
-        map.rustcore$tickTracker();
+        // Independent simulation order. A forced chunk can tick even without a nearby player.
+        map.rustcore$forEachBlock(chunk -> {
+            var pos = chunk.getPos();
+            if (!fl.zoneOfChunk(pos.x, pos.z).region.frozen()) level.tickChunk(chunk, speed);
+        });
+        if (spawning) level.tickCustomSpawners(access.rustcore$spawnEnemies());
+        // C2ME may expose non-ticking holders; deliver those before vanilla clears the pending set.
+        if (NoTickCompat.BROADCAST) {
+            for (ChunkHolder h : new ArrayList<>(access.rustcore$changed())) {
+                if (h.getTickingChunk() != null) continue;
+                LevelChunk c = NoTickCompat.accessible(h);
+                if (c != null) h.broadcastChanges(c);
+            }
+        }
+        access.rustcore$broadcast(net.minecraft.util.profiling.Profiler.get());
+        // The caller ticks the tracker after tickChunks, including on frozen and debug ticks.
         if (Carpet.SPAWN_TRACKING) Carpet.endCycle(fl);
     }
 }

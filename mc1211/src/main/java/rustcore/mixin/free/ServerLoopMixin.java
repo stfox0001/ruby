@@ -27,6 +27,13 @@ abstract class ServerLoopMixin implements ServerTimes {
     @Shadow
     private long nextTickTimeNanos;
 
+    // The game now drains network work separately from BlockableEventLoop tasks.
+    @Redirect(method = {"runServer", "waitUntilNextTick"}, at = @At(value = "INVOKE",
+        target = "Lnet/minecraft/network/PacketProcessor;processQueuedPackets()V"), require = 1) // 1.21.9 drains only in waitUntilNextTick
+    private void rustcore$packets(net.minecraft.network.PacketProcessor packets) {
+        if (!Global.deferPackets((MinecraftServer) (Object) this)) packets.processQueuedPackets();
+    }
+
     /** Server thread only: inside Global.tick, whose own tickServer call (the window) must run the original. */
     @org.spongepowered.asm.mixin.Unique
     private static boolean rustcore$inGlobal;

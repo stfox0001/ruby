@@ -199,6 +199,9 @@ public final class Hooks {
                 // one of them loaded the class was renamed or moved, and the hook is missing. A class that is there but fails to load is
                 // always reported.
                 if (e instanceof ClassNotFoundException && pseudo(hook.mixin)) {
+                    // Current Fabric builds fuels via events, without the old mutable times cache.
+                    if (hook.target.equals("net.fabricmc.fabric.impl.content.registry.FuelRegistryImpl")
+                            && Hooks.class.getClassLoader().getResource("net/fabricmc/fabric/api/registry/FuelRegistryEvents.class") != null) continue;
                     List<String> owners = PSEUDO_OWNERS.get(hook.target);
                     if (owners != null && !anyLoaded(owners)) {
                         // A fork of the mod under another mod id with the class moved too would also land here: DEBUG, once per target.
@@ -318,12 +321,15 @@ public final class Hooks {
             if (!a.desc.endsWith("/injection/Inject;") && !a.desc.endsWith("/injection/Redirect;")) continue;
             List<?> methods = null;
             boolean remapOff = mixinRemapOff;
+            int require = -1;
             for (int i = 0; i + 1 < a.values.size(); i += 2) {
                 if (a.values.get(i).equals("method") && a.values.get(i + 1) instanceof List<?> l) methods = l;
                 if (a.values.get(i).equals("remap") && Boolean.FALSE.equals(a.values.get(i + 1))) remapOff = true;
+                if (a.values.get(i).equals("require") && a.values.get(i + 1) instanceof Integer r) require = r;
             }
             if (methods == null) return new Want(1, false);
-            if (!remapOff) return new Want(methods.size(), false);
+            // A lower require lists methods of which only some exist in a given version (ServerLoopMixin on 1.21.9).
+            if (!remapOff) return new Want(require > 0 ? Math.min(require, methods.size()) : methods.size(), false);
             int present = 0;
             for (Object m : methods) if (m instanceof String s && has(target, s)) present++;
             if (namingGroup(methods) && present > 0) return new Want(present, false);
