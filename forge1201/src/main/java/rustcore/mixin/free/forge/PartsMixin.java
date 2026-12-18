@@ -12,7 +12,7 @@ import rustcore.free.Global;
 import rustcore.free.SafeMaps;
 
 /**
- * Forge only: getPartEntities is Forge's, and every entity search (Level.getEntities) walks it. Part 1e: parts are added and removed on
+ * Forge only: getPartEntities is Forge's, and every entity search (Level.getEntities) walks it. parts are added and removed on
  * region threads and in the Server thread's chunk part while other regions search, so a search walks a copy taken under the lock of the
  * synchronized map (rustcore.free.SafeMaps).
  */

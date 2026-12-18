@@ -8,13 +8,8 @@ import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 
-/**
- * Property test of LandQueue ("merge later"): random land changes (chunk sections loaded
- * and unloaded, near each other so they join, merge and split) are applied in windows where a random part of the regions is stopped mid-tick.
- * Checked for every window: no change touched a stopped region (its sections and its life are as before the window), and the queue was
- * drained in order up to the first change that involves a stopped region. At the end, with every region parked, the land is the same as
- * when every change is applied at once, in order (same sections, same grouping into regions), and Land.audit finds nothing.
- */
+/** Property test for LandQueue: applies random section loads/unloads across partial-stop windows,
+ * verifying stopped regions stay untouched and final land matches serial application. */
 final class LandQueueTest {
     private LandQueueTest() {}
 
@@ -22,14 +17,12 @@ final class LandQueueTest {
         Random random = new Random(seed);
         Sim serial = new Sim(seed, 1_000_000), staged = new Sim(seed, 1_000_000);
         LandQueue queue = new LandQueue();
-        Set<Long> loaded = new HashSet<>(); // the land after every change so far, applied serially
+        Set<Long> loaded = new HashSet<>();
         int windows = 0, deferred = 0, maxQueued = 0, blockedWindows = 0, maxRegions = 0;
         int done = 0;
         while (done < ops) {
-            // Changes that came in since the last window (chunk loads and unloads while regions tick).
             int n = 1 + random.nextInt(8);
             for (int i = 0; i < n && done < ops; i++, done++) {
-                // Clusters far apart (separate regions), dense inside (joins, merges, splits); one in ten anywhere in between.
                 int cl = random.nextInt(6);
                 long s = random.nextInt(10) == 0 ? Land.key(random.nextInt(240), random.nextInt(8)) : Land.key(cl * 40 + random.nextInt(7), random.nextInt(7));
                 int kind = loaded.contains(s) ? LandQueue.REMOVE : LandQueue.ADD;
@@ -42,7 +35,6 @@ final class LandQueueTest {
                 }
                 queue.add(kind, s);
             }
-            // A window: some regions are stopped mid-tick (none in a fifth of the windows: a full park).
             windows++;
             Set<Region> stopped = new HashSet<>();
             if (random.nextInt(5) != 0) for (Region r : staged.land.regions()) if (random.nextInt(3) == 0) stopped.add(r);
@@ -69,7 +61,6 @@ final class LandQueueTest {
             maxRegions = Math.max(maxRegions, staged.land.regions().size());
             maxQueued = Math.max(maxQueued, queue.size());
         }
-        // Every region parked: everything left goes in, in order.
         queue.drain(staged.land, r -> true, (kind, s) -> {
             if (kind == LandQueue.ADD) staged.land.add(s);
             else staged.land.remove(s);
@@ -82,7 +73,7 @@ final class LandQueueTest {
             seed, ops, windows, blockedWindows, deferred, maxQueued, maxRegions, staged.land.regions().size());
     }
 
-    /** Same loaded sections, grouped into regions the same way (region ids may differ). */
+    /** True if both lands have the same section partition (ignoring region IDs). */
     private static boolean sameLand(Land x, Land y) {
         List<Set<Long>> gx = new ArrayList<>(), gy = new ArrayList<>();
         for (Region r : x.regions()) gx.add(new HashSet<>(r.sections()));

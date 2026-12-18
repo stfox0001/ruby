@@ -5,21 +5,11 @@ import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.function.Predicate;
 
-/**
- * Land changes waiting for a window, in the order they came (chunks loaded to FULL or unloaded while regions tick). Only the Server thread
- * uses it.
- *
- * <p>A window held by the STOP may have regions stopped in the middle of their tick. Land must never
- * change for such a region (RegionThread.enter: a region thread that is inside a tick relies on its land staying as it is, and Ents and the
- * tick lists of a region that walks them must not be moved), so only the changes whose involved regions are all parked at their tick end
- * may be applied then. They are applied in order up to the first one that involves a region stopped mid-tick; that one and every later one
- * stay queued ("merge later"), so the land always goes through the same states as when every change is applied at once, only some of them
- * later. A new section next to a slow region therefore stays in VOID until that region is parked (its owed park, at the latest).
- */
+/** Queues server-thread land changes in order, applying only the prefix whose affected regions are parked.
+ * An earlier blocked change prevents later ones from overtaking it so mid-tick owners keep their land. */
 public final class LandQueue {
     public static final int ADD = 1, REMOVE = 2;
 
-    /** Applies one change (the game side: Land.add or Land.remove and what follows from it). */
     public interface Apply {
         void apply(int kind, long section);
     }
@@ -46,12 +36,7 @@ public final class LandQueue {
         return ops.poll();
     }
 
-    /**
-     * The regions this change would hold, given the land as it is now: for an ADD of a section without land the regions it joins
-     * (Land.joining: within JOIN or of its pin group; none means a new region, which is parked by birth); for a REMOVE its owner (the split
-     * that may follow only cuts that region). A change that does nothing (an ADD of a section that has land, a REMOVE of one without) holds
-     * nothing. VOID is held too, but VOID never ticks.
-     */
+    /** Returns regions affected by the op (joining regions for ADD, current owner for REMOVE, or empty if no-op). */
     public static Set<Region> involved(Land land, int kind, long section) {
         if (kind == ADD) return land.hasLand(section) ? Set.of() : land.joining(section);
         if (!land.hasLand(section)) return Set.of();
@@ -60,7 +45,6 @@ public final class LandQueue {
         return one;
     }
 
-    /** Applies every change in order. */
     public int drain(Apply apply) {
         int n = 0;
         long[] o;
@@ -71,10 +55,7 @@ public final class LandQueue {
         return n;
     }
 
-    /**
-     * Applies the changes in order while every region the next one involves passes {@code parked}; stops at the first that does not (it and
-     * all later ones stay queued, in order). Returns how many were applied.
-     */
+    /** Applies queued ops in order until one involves an unparked region; returns count applied. */
     public int drain(Land land, Predicate<Region> parked, Apply apply) {
         int n = 0;
         long[] o;
@@ -87,10 +68,7 @@ public final class LandQueue {
         return n;
     }
 
-    /**
-     * The regions that keep queued changes back: those of the first queued change that fail {@code parked}, and (looked at with the land as
-     * it is now, so only an estimate for changes after the first) those of the later ones. They get an owed park.
-     */
+    /** Returns unparked regions blocking queued ops (estimated against current land). */
     public Set<Region> blockers(Land land, Predicate<Region> parked) {
         Set<Region> out = new LinkedHashSet<>();
         for (long[] o : ops) for (Region r : involved(land, (int) o[0], o[1])) if (!parked.test(r)) out.add(r);

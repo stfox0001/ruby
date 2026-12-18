@@ -1,10 +1,6 @@
 package rustcore.free;
 
-/**
- * When the window's STOP helps (StopRule). Unit checks of the rule, then a small deterministic model of one region and
- * the global window (RULE measures the legacy trigger alone, ADAPTIVE includes the cost and recovery gates): a region whose tick fits between two windows must cost the window no more wait with the rule than with the old park
- * (the STOP-always mode loses the phase and waits more), and a region whose tick does not fit must still get the STOP.
- */
+/** Unit checks and deterministic single-region/window simulation verifying StopRule against park and always-STOP. */
 final class StopRuleTest {
     private StopRuleTest() {}
 
@@ -48,8 +44,6 @@ final class StopRuleTest {
         policy.record(6 * MS, false);
         ModelTest.check(!policy.cheap(PERIOD), "latest cost overrides cheap mean");
 
-        // The model: grace 5 ms, STOP latency 0.5 ms (one item), window 3 ms. Ticks jitter by up to +-20% (fixed seed).
-        // The region's tick grid against the Server thread's: offset 0 begins each tick at the ask, the others put tick ends across it.
         for (long offset : new long[] {0, 20 * MS, 40 * MS}) {
             for (long tick : new long[] {10 * MS, 20 * MS, 35 * MS, 45 * MS}) {
                 double park = sim(tick, Mode.PARK, 1, offset), stop = sim(tick, Mode.STOP, 1, offset), rule = sim(tick, Mode.RULE, 1, offset);
@@ -71,25 +65,19 @@ final class StopRuleTest {
 
     enum Mode { PARK, STOP, RULE, ADAPTIVE }
 
-    /**
-     * One region and the Server thread's global tick, 2000 windows; returns the mean window wait in ms. The Server thread asks for a window
-     * every period (at once when it is late); the window waits for the region's tick end (PARK), or after the grace stops it at its next
-     * item (STOP), or does that only when StopRule says so (RULE, re-asked as the wait goes on). The region's ticks are due every period
-     * (Scheduler: ideal + period) and begin when due and not held by the window.
-     */
+    /** Simulates one region against 2000 server windows and returns mean window wait in ms. */
     static double sim(long tick, Mode mode, long seed, long offset) {
         final long grace = 5 * MS, latency = MS / 2, window = 3 * MS;
         StopRule policy = new StopRule();
         java.util.Random rnd = new java.util.Random(seed);
-        long ideal = offset;     // when the region's next tick is due
-        long began = -1;         // its current tick's start, -1 when not in a tick
-        long left = 0;           // own time still to run in the current tick
+        long ideal = offset;
+        long began = -1;
+        long left = 0;
         long mean = 0;
-        long held = 0;           // how long windows held the current tick (a gate wait: not own time)
+        long held = 0;
         long now = 0, ask = 0, waited = 0;
         int windows = 2000;
         for (int k = 0; k < windows; k++) {
-            // The region runs until the ask.
             while (true) {
                 if (began < 0) {
                     long start = Math.max(ideal, now);
@@ -112,7 +100,6 @@ final class StopRuleTest {
                 if (now - ideal > 2000 * MS) ideal = now;
             }
             now = ask;
-            // The window: wait for the tick end, or STOP.
             long wait;
             if (began < 0) {
                 wait = 0;
@@ -126,13 +113,12 @@ final class StopRuleTest {
                         stopped = true;
                         break;
                     }
-                    t = Math.min(deadline, t + MS / 10); // the wait loop turns every 0.1 ms
+                    t = Math.min(deadline, t + MS / 10);
                 }
                 if (stopped) {
                     wait = t - now + latency;
                     left -= wait;
                     if (left <= 0) {
-                        // It reached its end meanwhile: parked.
                         wait += left;
                         left = 0;
                     }
@@ -152,7 +138,6 @@ final class StopRuleTest {
             waited += wait;
             if (began >= 0) held += window;
             now += wait + window;
-            // The stopped region resumes after the release; its tick start stays (the spike test uses wall time), its own time leaves the hold out.
             ask = Math.max(ask + PERIOD, now);
         }
         return waited / (double) windows / MS;

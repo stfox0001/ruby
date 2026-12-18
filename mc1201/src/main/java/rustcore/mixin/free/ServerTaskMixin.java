@@ -1,41 +1,44 @@
 package rustcore.mixin.free;
 
 import java.util.concurrent.CompletableFuture;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import net.minecraft.util.thread.BlockableEventLoop;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.ModifyVariable;
+import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import rustcore.free.Global;
 
-/**
- * Part 1e (plan section 8): tasks for the server (packets from the network threads, server.execute from region threads and others) run
- * in the next window with all regions held, not in the Server thread's idle time while regions run. Other loops are not touched.
- *
- * <p>Two consequences are handled here as well: managedBlock on the Server thread inside the window takes the tasks from the window
- * queue (pollTask), and a region thread that asks the server for a result it may wait for (submit, submitAsync, executeBlocking) gets it
- * at once, with all other regions stopped (Global.runHere), instead of waiting for a window that waits for it. server.execute from a region
- * thread inside a unit also runs at once, as the original does on the Server thread outside a task.
- */
+/** Routes server BlockableEventLoop tasks to the next window instead of running while regions tick,
+ * and runs region-thread execute/submit calls inline under STOP (or LEAF for local POI updates). */
 @Mixin(BlockableEventLoop.class)
 abstract class ServerTaskMixin {
+    // Wrap at managedBlock head rather than getChunk INVOKE so C2ME redirects stay intact.
+    @ModifyVariable(method = "managedBlock(Ljava/util/function/BooleanSupplier;)V", at = @At("HEAD"), argsOnly = true, ordinal = 0, require = 1)
+    private BooleanSupplier rustcore$releaseWhileWaiting(BooleanSupplier ready) {
+        return rustcore.free.ChunkWait.wrapWait(this, ready);
+    }
+
+    // Guard the evaluated supplier directly in case a prologue bypassed the modified local.
+    @Redirect(method = "managedBlock(Ljava/util/function/BooleanSupplier;)V",
+        at = @At(value = "INVOKE", target = "Ljava/util/function/BooleanSupplier;getAsBoolean()Z", remap = false), require = 1)
+    private boolean rustcore$testWait(BooleanSupplier ready) {
+        return rustcore.free.ChunkWait.testWait(this, ready);
+    }
+
     @Inject(method = "tell", at = @At("HEAD"), cancellable = true)
     private void rustcore$toWindow(Runnable task, CallbackInfo ci) {
         if (Global.tellWindow(this, task)) ci.cancel();
     }
 
-    /**
-     * server.execute (and executeIfPossible, which calls it) from a region thread inside a unit: the original runs it at once, because region
-     * code was on the Server thread outside a task there (for example the POI update of ServerLevel.onBlockStateChange in the same tick).
-     * It runs here at once as well, with the other regions stopped (Global.runHere), not in the next window. The STOP is given back when the
-     * task returns, unless the unit held it before or a stopAll inside the task wants it until the unit ends (R5S).
-     */
+    /** Runs region-thread server.execute inline (matching vanilla) under LEAF for local POI or task-scoped STOP. */
     @Inject(method = "execute", at = @At("HEAD"), cancellable = true)
     private void rustcore$executeHere(Runnable task, CallbackInfo ci) {
-        // A mod's task that waits for the Server thread would queue itself again here without end: the original queues it (tell, so the
-        // next window), as it does for any thread but the Server thread.
+        // Let self-requeueing tasks fall through to tell() (next window) to avoid recursion.
         if (Global.loopsHere(this, task)) return;
         if (Global.poiHere(this, task)) {
             rustcore.free.Threads.leafLock();
@@ -64,15 +67,14 @@ abstract class ServerTaskMixin {
 
     @Inject(method = "pollTask", at = @At("HEAD"), cancellable = true)
     private void rustcore$pollWindow(CallbackInfoReturnable<Boolean> cir) {
-        // While part 1e loops the original never runs for the server: outside the window it would run the server's own queue (a packet
-        // that came in late at the switch) on the Server thread while regions tick.
+        // Never drain the server's native queue outside a window while regions are ticking.
         int r = Global.pollWindow(this);
         if (r >= 0) cir.setReturnValue(r > 0);
     }
 
     @Inject(method = "submit(Ljava/util/function/Supplier;)Ljava/util/concurrent/CompletableFuture;", at = @At("HEAD"), cancellable = true)
     private void rustcore$submitHere(Supplier<?> task, CallbackInfoReturnable<CompletableFuture<?>> cir) {
-        // The caller keeps using the result computed under the STOP: the STOP stays until the unit ends (R5S).
+        // Keep STOP until unit end because the caller continues using the returned value.
         if (Global.runHere(this) != 0) cir.setReturnValue(rustcore$now(task));
     }
 
@@ -88,7 +90,6 @@ abstract class ServerTaskMixin {
         }
     }
 
-    /** executeBlocking calls this off the Server thread. */
     @Inject(method = "submitAsync", at = @At("HEAD"), cancellable = true)
     private void rustcore$submitAsyncHere(Runnable task, CallbackInfoReturnable<CompletableFuture<Void>> cir) {
         int here = Global.runHere(this);
@@ -102,7 +103,6 @@ abstract class ServerTaskMixin {
     }
 
     @org.spongepowered.asm.mixin.Unique
-    /** As CompletableFuture.supplyAsync completes: with the value, or exceptionally with what the task threw. */
     private static <V> CompletableFuture<V> rustcore$now(Supplier<V> task) {
         try {
             return CompletableFuture.completedFuture(task.get());

@@ -6,17 +6,12 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-/**
- * Pinned areas of one level: boxes of sections whose land must always belong to one region, so that a machine inside
- * is never ticked by two region threads. Boxes that overlap or touch (sections at most 1 apart, which covers block boxes that touch)
- * form one group. Immutable; the Server thread gives a new one to {@link Land#setPins}.
- */
+/** Immutable map of pinned section boxes that must stay in one region; overlapping or adjacent boxes merge into one group.
+ * Replaced atomically by the Server thread via Land.setPins. */
 public final class Pins {
     public static final Pins NONE = new Pins(new HashMap<>(), new long[0][]);
 
-    /** Section to group number. */
     private final Map<Long, Integer> group;
-    /** The sections of each group. */
     private final long[][] sections;
 
     private Pins(Map<Long, Integer> group, long[][] sections) {
@@ -28,7 +23,6 @@ public final class Pins {
         return sections.length == 0;
     }
 
-    /** The group of a section, or -1 when it is not pinned. */
     public int group(long section) {
         Integer g = group.get(section);
         return g == null ? -1 : g;
@@ -50,12 +44,11 @@ public final class Pins {
         return group.size();
     }
 
-    /** One box: sections sx1..sx2, sz1..sz2, inclusive, in any order. */
     public static int[] box(int sx1, int sz1, int sx2, int sz2) {
         return new int[] {Math.min(sx1, sx2), Math.min(sz1, sz2), Math.max(sx1, sx2), Math.max(sz1, sz2)};
     }
 
-    /** A key for comparing two lists of boxes: equal keys give equal pins. */
+    /** Canonical sort key for comparing two box lists; equal keys yield equal Pins. */
     public static long[] signature(List<int[]> boxes) {
         long[] out = new long[boxes.size() * 2];
         long[][] pairs = new long[boxes.size()][];
@@ -71,13 +64,12 @@ public final class Pins {
         return out;
     }
 
-    /** Groups the boxes (see the class comment). Boxes are from {@link #box}. */
+    /** Merges overlapping or adjacent section boxes into connected pin groups. */
     public static Pins of(List<int[]> boxes) {
         if (boxes.isEmpty()) return NONE;
         int n = boxes.size();
         int[] parent = new int[n];
         for (int i = 0; i < n; i++) parent[i] = i;
-        // Section to the first box that covers it.
         Map<Long, Integer> box = new HashMap<>();
         for (int i = 0; i < n; i++) {
             int[] b = boxes.get(i);

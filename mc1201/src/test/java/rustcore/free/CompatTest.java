@@ -9,13 +9,7 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-/**
- * Offline tests of the optimisation-mod adapters, without a game (gradle :fabric1201:compatTest; exit code 0 only if all passed).
- *
- * <p>ServerCore's {@code servercore$requiresBroadcast} (SafeMaps.broadcastSet, SyncRefSet): the field of the chunk cache is
- * replaced by a synchronized set with the same content in the same order, once; region threads add at once without losing or breaking
- * anything; the window's clear empties it; fields of another name, type or static ones are left alone.
- */
+/** Offline compatibility tests for optimization-mod adapters (runBlockEvents hook and ServerCore broadcast set). */
 public final class CompatTest {
     private CompatTest() {}
 
@@ -28,7 +22,6 @@ public final class CompatTest {
         }
     }
 
-    /** As ServerCore's ServerChunkCacheMixin: private final, made in the constructor with capacity 128. */
     static final class Cache {
         private final ReferenceLinkedOpenHashSet<Object> servercore$requiresBroadcast = new ReferenceLinkedOpenHashSet<>(128);
 
@@ -37,7 +30,6 @@ public final class CompatTest {
         }
     }
 
-    /** Subclass of a cache: the field is found on the superclass. */
     static final class SubCache extends Base {}
 
     static class Base {
@@ -65,7 +57,7 @@ public final class CompatTest {
         System.exit(FAILED.isEmpty() ? 0 : 1);
     }
 
-    /** A conditional redirect in tick must be free to call or skip the vanilla drain. */
+    /** Ensures runBlockEvents uses a cancellable HEAD inject rather than an exclusive redirect. */
     private static void blockEventHook() throws ReflectiveOperationException {
         Class<?> mixin = Class.forName("rustcore.mixin.free.ServerLevelMixin", false, CompatTest.class.getClassLoader());
         Inject hook = mixin.getDeclaredMethod("rustcore$blockEvents", CallbackInfo.class).getAnnotation(Inject.class);
@@ -98,7 +90,6 @@ public final class CompatTest {
         for (Object o : got) order &= i < holders.length && o == holders[i++];
         check(order, "broadcast: same content in the same order");
         check(SafeMaps.broadcastSet(cache, "test") == got, "broadcast: a second call keeps the replacement");
-        // Insertion order after the copy, a duplicate add, remove, contains, clear (the window), add after clear.
         Object late = new Object();
         check(cache.set().add(late) && !cache.set().add(late), "broadcast: add and duplicate add");
         Object last = null;
@@ -116,7 +107,7 @@ public final class CompatTest {
         check(s instanceof SafeMaps.SyncRefSet && sub.requiresBroadcast == s && s.contains(h), "broadcast: field of a superclass replaced");
     }
 
-    /** Region threads add at once (ChunkHolder.blockChanged / sectionLightChanged): nothing lost, no duplicates, set still sound. */
+    /** Verifies concurrent adds from region threads lose no entries and keep the set consistent. */
     private static void broadcastConcurrent() throws InterruptedException {
         Cache cache = new Cache();
         Set<?> set = SafeMaps.broadcastSet(cache, "test");

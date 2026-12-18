@@ -8,7 +8,7 @@ import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
 import rustcore.Mode;
 import rustcore.region.Hooks;
 
-/** The shadow counters sit on busy methods, so only shadow mode gets them. The hooks of the regions have a switch of their own. */
+/** Mixin config plugin: gates shadow, region, and mod-compat mixins and applies post-mixin bytecode transforms. */
 public final class Plugin implements IMixinConfigPlugin {
     @Override
     public void onLoad(String mixinPackage) {}
@@ -32,11 +32,9 @@ public final class Plugin implements IMixinConfigPlugin {
             Hooks.expect(mixin, target);
             return true;
         }
-        // The getNearestEntity override would hide other mods' changes to the EntityGetter default in every mode, and since N8 it only counted
-        // tests before calling the plain search, so no mode applies it (N18).
+        // Disabled so its getNearestEntity override never masks other mods' EntityGetter changes.
         if (mixin.endsWith(".mixin.ServerLevelMixin")) return false;
-        // ChunkStatusMixin only moves SURFACE and CARVERS off the chunk worker (Steps.java). C2ME's MixinChunkStatus @Overwrites
-        // ChunkStatus.generate at priority 1100 and Steps already leaves those steps to C2ME, so skip the mixin when C2ME is present.
+        // Skip when C2ME is present, since C2ME @Overwrites ChunkStatus.generate and Steps defers to it.
         if (mixin.endsWith(".mixin.ChunkStatusMixin") && hasResource("com/ishland/c2me/threading/worldgen/mixin/MixinChunkStatus.class")) return false;
         return Hooks.use(mixin, target) && (Mode.CURRENT == Mode.SHADOW || !mixin.contains(".Shadow"));
     }
@@ -67,17 +65,15 @@ public final class Plugin implements IMixinConfigPlugin {
     @Override
     public void postApply(String target, ClassNode node, String mixin, IMixinInfo info) {
         Hooks.applied(mixin, target, node, info);
-        // Free mode with Fabric API: the methods that touch Fabric API state shared by the regions get synchronized (FabricApiSync).
+        // Apply post-mixin thread-safety transforms (Fabric API sync, ServerCore counter rewrite, Ingredient sync) and spawn audit.
         String module = rustcore.free.FabricApiSync.module(mixin);
         if (module != null) Hooks.synced(mixin, target, module, rustcore.free.FabricApiSync.apply(mixin, node));
-        // S2: NavigationsMixin (priority 2000, free mode only) is applied after ServerCore's ServerLevelMixin: its counter goes per region.
         if (mixin.endsWith(".mixin.free.NavigationsMixin")) {
             int n = rustcore.free.IceAndSnowRewrite.rewrite(node);
-            if (n > 0) org.slf4j.LoggerFactory.getLogger("ruby").info("[free] S2: ServerCore's ice-and-snow counter made per region ({} accesses in {})", n, target);
+            if (n > 0) org.slf4j.LoggerFactory.getLogger("ruby").info("[free] ServerCore's ice-and-snow counter made per region ({} accesses in {})", n, target);
         }
         if (mixin.endsWith(".mixin.free.IngredientMixin")) for (var m : node.methods)
             if (m.desc.equals("()Lit/unimi/dsi/fastutil/ints/IntList;")) m.access |= org.objectweb.asm.Opcodes.ACC_SYNCHRONIZED;
-        // A3: the finished classes of the spawn checks, for the pre-filter of FreeLevel.eligible.
         if (mixin.contains(".mixin.free.")) rustcore.free.SpawnAudit.applied(mixin, node);
     }
 }

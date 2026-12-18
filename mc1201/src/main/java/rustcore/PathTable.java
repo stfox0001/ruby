@@ -39,41 +39,29 @@ import rustcore.ordered.BlockEpoch;
 import rustcore.ordered.OrderedFlag;
 import sun.misc.Unsafe;
 
-/**
- * What each block state means for a walking mob. The real methods are asked once per state, with a world, a place and a mob
- * that refuse to answer: whatever needs one of them is marked unknown. Same layout as State in path.rs. Server thread only.
- *
- * <p>With -Druby.ordered=on or audit any thread may use it: inserts take a lock, lookups
- * ({@link #known}, {@link #stateOrNull}) take none, and {@link #clear} puts a new table in place and raises the generation, so a
- * reader that still holds the old one sees either table and its read set notices the generation. Old memory is freed through
- * BlockEpoch only when no pinned reader can reach it. With the switch off every line runs as before.
- */
+/** Caches block-state pathfinding properties and collision shapes in off-heap memory (matching path.rs).
+ * Server-thread only unless ordered mode is on, where LOCK guards writes and BlockEpoch defers frees. */
 final class PathTable {
     private static final int MAX = 65535;
     private static final int SIZE = 40;
     private static final byte UNKNOWN = -1;
-    /** An adjacent type: nothing answered, the scan goes on. NONE in path.rs. */
+    /** Sentinel for "no neighbour opinion" (NONE in path.rs). */
     private static final byte NONE = -2;
     private static final byte EMPTY = 0, FULL = 1, CUBOID = 2, VOXELS = 3, UNSAFE = 4, MERGED = 5;
     private static final int LARGE = 1, IS_WATER = 2, FLOOR_UNSAFE = 4, PISTON = 8;
-    /** Thinner shapes are compared in another way. */
     private static final double THIN = 4.0E-7;
     private static final String RADIUM_SHAPES = "me.jellysquid.mods.lithium.common.shapes.";
     private static final Unsafe U = SettledFluids.UNSAFE;
 
     private static final Reference2IntOpenHashMap<BlockState> IDS = new Reference2IntOpenHashMap<>();
     private static final List<BlockState> STATES = new ArrayList<>();
-    /** Many states share a shape. */
     private static final Reference2LongOpenHashMap<VoxelShape> BOXES = new Reference2LongOpenHashMap<>();
 
     static volatile long address;
-    /** Never 0, which marks a section copy as outdated. Volatile: read by every thread under ordered. */
+    /** Non-zero table generation; volatile for lock-free readers under ordered mode. */
     static volatile int generation;
-    /** Ordered only: inserts and clear. */
     private static final Object LOCK = new Object();
-    /** Ordered only: lock-free lookups. */
     private static final ConcurrentHashMap<BlockState, Integer> KNOWN = OrderedFlag.ON ? new ConcurrentHashMap<>() : null;
-    /** Ordered only: the states by number, published after the entry was written. */
     private static volatile BlockState[] byId = new BlockState[0];
     private static volatile int published;
 
@@ -93,14 +81,13 @@ final class PathTable {
         return STATES.get(id);
     }
 
-    /** The state with this number, or null when it has none (ordered: any thread, no lock). */
     static BlockState stateOrNull(int id) {
         if (!OrderedFlag.ON) return id >= 0 && id < STATES.size() ? STATES.get(id) : null;
         BlockState[] all = byId;
         return id >= 0 && id < all.length ? all[id] : null;
     }
 
-    /** Tags decide many types, so a reload starts again. No search may run. */
+    /** Resets the table on tag reload; callers must ensure no search is running (except under ordered). */
     static void clear() {
         if (OrderedFlag.ON) {
             synchronized (LOCK) {
@@ -114,11 +101,11 @@ final class PathTable {
         BOXES.values().forEach(U::freeMemory);
         BOXES.clear();
         generation++;
-        // Number 0 is also what Rust reads where no chunk is loaded.
+        // ID 0 (air) is also what Rust reads for unloaded chunks.
         id(Blocks.AIR.defaultBlockState());
     }
 
-    /** Ordered: a search, a fill or a slab on another thread may still read the old table, its shapes and its numbers. */
+    /** Replaces off-heap storage under LOCK and defers freeing old memory via BlockEpoch. */
     private static void clearOrdered() {
         long old = address;
         address = U.allocateMemory((long) MAX * SIZE);
@@ -135,7 +122,6 @@ final class PathTable {
         idOrdered(Blocks.AIR.defaultBlockState());
     }
 
-    /** -1 when the table is full. */
     static int id(BlockState state) {
         if (OrderedFlag.ON) {
             Integer known = KNOWN.get(state);
@@ -153,7 +139,7 @@ final class PathTable {
         return id;
     }
 
-    /** Under LOCK. The entry is written before the number is published, so a reader that has the number sees the entry. */
+    /** Under LOCK: writes the off-heap entry before publishing the ID so lock-free readers see it. */
     private static int idOrdered(BlockState state) {
         int id = IDS.getInt(state);
         if (id >= 0 || STATES.size() == MAX) return id;
@@ -170,7 +156,7 @@ final class PathTable {
         return id;
     }
 
-    /** The number of a state the table already has, else -1. Asks no block code, so it is safe inside a block write. */
+    /** Returns an already-indexed state ID or -1 without invoking block code (safe during block writes). */
     static int known(BlockState state) {
         if (OrderedFlag.ON) {
             Integer id = KNOWN.get(state);
@@ -179,7 +165,6 @@ final class PathTable {
         return IDS.getInt(state);
     }
 
-    /** Whether this state can count outside its own cell. */
     static boolean wide(int id) {
         return (U.getByte(address + (long) id * SIZE + 3) & (LARGE | PISTON)) != 0;
     }
@@ -213,7 +198,7 @@ final class PathTable {
         return first;
     }
 
-    /** Vanilla stops at the first neighbour with any answer, OPEN included, so "no answer" is stored as NONE. */
+    /** Vanilla stops at the first neighbour opinion (including OPEN), so "no opinion" is stored as NONE. */
     private static byte adjacent(BlockState state) {
         if (state.isAir()) return NONE;
         PathType[] both = ask(() -> {
@@ -281,7 +266,7 @@ final class PathTable {
 
     private static byte collision(BlockState state, long at) {
         Block block = state.getBlock();
-        // Only a mob that can stand on fluids sees more than an empty shape, and such a mob stays in Java (PathGates.standsOnFluid).
+        // Mobs that can stand on fluids stay in Java (PathGates.standsOnFluid).
         if (block instanceof LiquidBlock && !PathGates.overrides(block.getClass(), LiquidBlock.class, PathGates.COLLISION_SHAPE)) return EMPTY;
         Nobody nobody = new Nobody();
         VoxelShape shape = ask(() -> collisionShape(block, state, nobody));
@@ -318,7 +303,6 @@ final class PathTable {
         return ((BlockShapeAccess) block).rustcore$collisionShape(state, new Nowhere(nobody), new NoPlace(nobody), nobody);
     }
 
-    /** The outer corners, the borders of the cells on each axis, then for each x and y which cells along z are full. */
     private static long cells(VoxelShape shape, VoxelShapeAccess access, DiscreteVoxelShape cells, int x, int y, int z) {
         long data = U.allocateMemory(8L * (6 + x + y + z + 3 + x * y)), at = data;
         for (Direction.Axis axis : Direction.Axis.values()) {
@@ -341,7 +325,6 @@ final class PathTable {
         return data;
     }
 
-    /** The number of boxes, then their corners. */
     private static long boxes(VoxelShape shape, boolean cuboid) {
         List<double[]> list = new ArrayList<>();
         if (cuboid) {
@@ -363,7 +346,6 @@ final class PathTable {
         T ask() throws Exception;
     }
 
-    /** Null when there is no answer without a world. */
     private static <T> T ask(Question<T> question) {
         try {
             return question.ask();
@@ -466,13 +448,13 @@ final class PathTable {
         }
 
         private int refuse() {
-            // Null while the constructor of BlockPos runs.
+            // Null during BlockPos super-constructor.
             if (nobody == null) return 0;
             nobody.asked = true;
             throw new NoAnswer();
         }
 
-        /** Cable Facades looks up every place in a map that stays empty on a dedicated server. */
+        /** Allows Cable Facades' empty dedicated-server map lookup without rejecting the block. */
         @Override
         public int hashCode() {
             boolean facades = StackWalker.getInstance().walk(frames -> frames.limit(6).anyMatch(f -> f.getClassName().equals("com.portingdeadmods.cable_facades.utils.ClientFacadeManager")));
@@ -495,7 +477,7 @@ final class PathTable {
         }
     }
 
-    /** Also remembers that it was asked, in case a block catches the exception. */
+    /** Records whether collision-context queries occurred in case a block catches NoAnswer. */
     private static final class Nobody extends EntityCollisionContext {
         boolean asked;
 

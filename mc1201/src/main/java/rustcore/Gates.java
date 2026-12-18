@@ -19,31 +19,23 @@ public final class Gates {
         Fluid.class, FlowingFluid.class, FluidState.class, WaterFluid.class, WaterFluid.Source.class, WaterFluid.Flowing.class,
         LavaFluid.class, LavaFluid.Source.class, LavaFluid.Flowing.class,
     };
-    /** Mixins read and found harmless for the settled test. */
+    /** Mixins reviewed as harmless to settled-fluid rules. */
     private static final Set<String> REVIEWED = Set.of(
         "rustcore.mixin.ShadowFluidMixin",
-        // C7: a concurrent shape cache for getShape (LEAF lock for a foreign map); the shapes are the original ones.
         "rustcore.mixin.free.FluidShapeMixin",
-        // Item 18: only routes a mod fluid's randomTick to its lane or the Server thread; the rules are the original ones.
-        // The combined jar relocates this string together with the Fabric mixin.
         "rustcore.mixin.free.ModFluidRandomMixin",
-        // Only canPassThrough. It picks directions, but canSpreadTo still has to agree before anything spreads.
         "com.simibubi.create.foundation.mixin.WaterWheelFluidSpreadMixin",
         "xaero.pac.common.mixin.MixinFlowingFluid",
-        // Accessors.
         "com.simibubi.create.foundation.mixin.accessor.FlowingFluidAccessor",
         "blusunrize.immersiveengineering.mixin.accessors.FlowingFluidAccess",
-        // Caches isEmpty.
         "me.jellysquid.mods.lithium.mixin.block.flatten_states.FluidStateMixin",
-        // Bucket sound and a cached item variant.
         "net.fabricmc.fabric.mixin.transfer.FluidMixin",
-        // Random ticks only.
         "toni.redirected.mixin.net.minecraft.world.level.material.LavaFluidMixin");
-    /** Hears every event, but ignores them all until its Forge scripts are switched on. */
     private static final String CUSTOM_NPCS = "ASM: noppes.npcs.ForgeEventHandler@";
 
     private Gates() {}
 
+    /** Returns unreviewed mixins present on fluid classes that could alter fluid behavior. */
     static Set<String> unknownMixins() {
         Set<String> unknown = new TreeSet<>();
         for (Class<?> type : FLUID_CLASSES) {
@@ -51,13 +43,11 @@ public final class Gates {
             try {
                 methods = type.getDeclaredMethods();
             } catch (LinkageError | RuntimeException e) {
-                // A mod added a member whose signature names a class the server lacks.
                 unknown.add("unreadable " + type.getSimpleName() + ": " + e);
                 continue;
             }
             for (Method method : methods) {
                 MixinMerged merged = method.getAnnotation(MixinMerged.class);
-                // Free regions with cells: the prototype's own hook on getShape only stops the other cells; it changes no fluid rule.
                 if (merged != null && rustcore.region.Hooks.CELLS_IN_FREE && merged.mixin().startsWith("rustcore.") && merged.mixin().endsWith(".mixin.region.FluidMixin")) continue;
                 if (merged != null && !REVIEWED.contains(merged.mixin())) {
                     unknown.add(merged.mixin() + " in " + type.getSimpleName() + "." + method.getName());
@@ -76,7 +66,7 @@ public final class Gates {
         return fluid.is(FluidTags.WATER);
     }
 
-    /** A skipped tick does not send CreateFluidSourceEvent, so nobody may be waiting for it. Forge: rustcore.loader.forge.ForgePlatform. */
+    /** Skipped fluid ticks do not fire CreateFluidSourceEvent, so no listener may be waiting on it. */
     static boolean nobodyListens() {
         return Platform.get().nobodyListensToNewFluidSources();
     }

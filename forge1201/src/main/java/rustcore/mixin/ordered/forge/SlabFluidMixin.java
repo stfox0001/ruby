@@ -10,9 +10,9 @@ import org.spongepowered.asm.mixin.injection.Redirect;
 import rustcore.ordered.Slab;
 
 /**
- * Slab reads in Forge's updateFluidHeightAndDoFluidPushing(Predicate) (plan 5.2): the one level.getFluidState(pos) of the cell loop.
+ * Slab reads in Forge's updateFluidHeightAndDoFluidPushing(Predicate): the one level.getFluidState(pos) of the cell loop.
  * The fluid types, the predicate, the heights and the flow are computed by the original code from the same FluidState instance.
- * Only with kind SLAB. Owner: part A.
+ * Only with kind SLAB. 
  */
 @Mixin(Entity.class)
 public abstract class SlabFluidMixin {

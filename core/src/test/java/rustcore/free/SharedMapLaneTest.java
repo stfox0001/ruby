@@ -13,7 +13,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Item 21 (Create railway network): two independent regions concurrently mutating and iterating one shared unsynchronized HashMap
+ * Two independent regions concurrently mutating and iterating one shared unsynchronized HashMap
  * (as TrackGraph.connectNodes iterates nodes.values() while another region runs TrackPropagator.onRailAdded).
  * 1. Without a Gate.Lane, concurrent region units trigger ConcurrentModificationException (or map corruption).
  * 2. With a shared Gate.Lane taken inside each unit, both regions run to completion with zero errors, strict mutual exclusion, and

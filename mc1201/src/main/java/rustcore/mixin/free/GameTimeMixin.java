@@ -10,7 +10,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import rustcore.free.GameJump;
 import rustcore.free.RegionData;
 
-/** Plan section 7: a region tick sees its own game time; everybody else the real one. */
+/** A region tick sees its own game time; everybody else the real one. */
 @Mixin(PrimaryLevelData.class)
 abstract class GameTimeMixin {
     @Shadow

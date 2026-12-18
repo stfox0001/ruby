@@ -17,16 +17,9 @@ import rustcore.free.Global;
 import rustcore.free.Optimod;
 
 /**
- * T8 / optimod item 3: the world border listener of the Lithium family (mixin.util.world_border_listener; Lithium Fabric, Radium and
- * Harium name it me.jellysquid..., Canary com.abdelaziz.canary...) keeps its listeners in a plain WeakHashMap. Block entities on every
- * region thread add to it at once (hoppers' inventory caches), which loops forever inside WeakHashMap.resize; a WeakHashMap also
- * changes itself on every access (stale entries), so every use takes the listener's lock.
- * <p>
- * Every walk (onAreaReplaced and the 7 BorderChangeListener callbacks) copies the keys and clears the map under the lock, then calls
- * the same method on each listener outside it, so no lock is held while listeners run (no lock-order risk). The original walks, then
- * clears; the result is the same set of calls and an empty map, also for the callbacks that do nothing for the listeners. Free mode
- * only, once the region threads started (Global.threadsOn): until then, and where they never start, the mod's own code runs unchanged. Targets are named in all three namings (Mojang for development,
- * legacy SRG aliases, intermediary for Fabric); without one of the mods this mixin has no target.
+ * Lithium-family world border listener: its listeners sit in a plain WeakHashMap that region threads change at once, which can loop
+ * forever in resize, so every use takes the listener's lock. Walks copy and clear the map under the lock and call the listeners
+ * outside it. Only once region threads have started.
  */
 @Pseudo
 @Mixin(targets = {"me.jellysquid.mods.lithium.common.world.listeners.WorldBorderListenerOnceMulti",

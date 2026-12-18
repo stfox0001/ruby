@@ -1,17 +1,11 @@
 //! Finds water and lava sources whose fluid tick cannot change the world.
-//!
-//! Request buffer, little-endian:
-//! - 4 x i32: sections per chunk, position count, offset of positions, offset of output
-//! - 5 x sections slots of 4 x i32: bits per entry, offset of words, offset of flags, flag count.
-//!   Chunks are ordered centre, -x, +x, -z, +z. Bits < 0 means "unknown": never settled.
-//! - positions: u32 = y in chunk << 8 | z << 4 | x
-//! - output: one byte per position, 1 = settled
+//! Little-endian buffer: 4-i32 header, 5*sections chunk slots (center, -x, +x, -z, +z; bits < 0 = unknown), u32 positions, u8 outputs.
 
 pub const WATER: u8 = 1;
 pub const WATER_SOURCE: u8 = 2;
 pub const LAVA: u8 = 4;
 pub const LAVA_SOURCE: u8 = 8;
-/// The block cannot hold fluid, whatever its position.
+/// Block cannot hold fluid regardless of position.
 pub const NO_HOLD: u8 = 16;
 /// Holds water and never has a collision shape.
 pub const OPEN_WATER: u8 = 32;
@@ -31,7 +25,6 @@ struct Section<'a> {
 const UNKNOWN: Section<'static> = Section { words: &[], flags: &[], bits: 0, per_word: 1 };
 
 impl Section<'_> {
-    /// Anything outside the supplied data reads as 0, which is never settled.
     #[inline(always)]
     fn get(&self, index: u32) -> u8 {
         if self.bits == 0 {
@@ -58,12 +51,12 @@ fn range(buffer: &[u8], from: usize, len: usize) -> Option<&[u8]> {
     buffer.get(from..from.checked_add(len)?)
 }
 
+/// Parses the request buffer and writes 1 for each settled position; returns None on invalid input.
 pub fn scan(buffer: &mut [u8]) -> Option<()> {
     let sections = size(buffer, 0)?;
     let count = size(buffer, 4)?;
     let positions_at = size(buffer, 8)?;
     let output_at = size(buffer, 12)?;
-    // The output comes last, so the input can be borrowed beside it.
     let (input, output) = buffer.split_at_mut_checked(output_at)?;
     let output = output.get_mut(..count)?;
     let positions = range(input, positions_at, count.checked_mul(4)?)?;
@@ -96,7 +89,6 @@ pub fn scan(buffer: &mut [u8]) -> Option<()> {
     Some(())
 }
 
-/// Returns None if the position lies outside the chunk.
 #[inline(always)]
 fn settled(slots: &[Section], sections: usize, p: u32) -> Option<bool> {
     let sy = (p >> 12) as usize;
@@ -154,7 +146,6 @@ mod tests {
         }
     }
 
-    /// cells[chunk][y << 8 | z << 4 | x] holds palette indexes.
     fn request(cells: &[Vec<u8>], sections: usize, bits: usize) -> (Vec<u8>, usize) {
         let count = sections * 4096;
         let mut b = vec![0u8; HEADER + sections * 5 * SLOT];
@@ -214,7 +205,6 @@ mod tests {
         let mut hits = 0;
         for (round, bits) in [3, 4, 5, 6, 7, 8, 13, 16].into_iter().enumerate() {
             let sections = 1 + round % 3;
-            // Few air cells, so that settled positions are common.
             let cells: Vec<Vec<u8>> = (0..5)
                 .map(|_| (0..sections * 4096).map(|_| if rng.next(12) == 0 { 0 } else { 1 + rng.next(6) as u8 }).collect())
                 .collect();

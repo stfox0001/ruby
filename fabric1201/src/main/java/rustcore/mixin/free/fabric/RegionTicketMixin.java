@@ -9,7 +9,7 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import rustcore.free.Threads;
 
-/** Part 1e: ticket changes from region threads run later on the Server thread. Fabric: the vanilla methods. */
+/** ticket changes from region threads run later on the Server thread. Fabric: the vanilla methods. */
 @Mixin(ServerChunkCache.class)
 abstract class RegionTicketMixin {
     @Inject(method = "addRegionTicket(Lnet/minecraft/server/level/TicketType;Lnet/minecraft/world/level/ChunkPos;ILjava/lang/Object;)V", at = @At("HEAD"), cancellable = true)

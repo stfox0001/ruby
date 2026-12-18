@@ -2,7 +2,7 @@ package rustcore.free;
 
 import it.unimi.dsi.fastutil.objects.Object2ReferenceOpenHashMap;
 
-/** T7: Lithium's sectionEntityMovementTrackers with every method Lithium calls (putIfAbsent, remove, get) under this map's lock. */
+/** Lithium's sectionEntityMovementTrackers with every method Lithium calls (putIfAbsent, remove, get) under this map's lock. */
 final class SyncObject2RefMap<K, V> extends Object2ReferenceOpenHashMap<K, V> {
     SyncObject2RefMap(Object2ReferenceOpenHashMap<K, V> from) {
         super(from);

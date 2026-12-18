@@ -13,15 +13,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import rustcore.free.Global;
 import rustcore.free.Threads;
 
-/**
- * Part 1e (plan section 6, POI): the section map and the dirty set of the POI storage get the LEAF lock; inside it nothing waits for a
- * region or the Server thread (only for the IO worker when a column is read). readColumn is locked too: Lithium's getNonEmptyPOISections
- * calls it without getOrLoad (T9). An exception inside leaves the lock to the end of the unit.
- *
- * <p>get only reads the map, and getOrLoad only reads it when the section is there already (otherwise it reads the column, a change):
- * both take the shared read lock then, decided at their start under that lock. getOrCreate, tick, setDirty, flush and readColumn take the
- * write lock, which excludes every reader and writer as before.
- */
+/** Guards SectionStorage maps with the LEAF read/write lock (no region or server-thread waits inside).
+ * get and cache-hit getOrLoad take the shared read lock; mutators and readColumn take the write lock. */
 @Mixin(SectionStorage.class)
 abstract class PoiLeafMixin<R> {
     @Shadow
@@ -36,7 +29,7 @@ abstract class PoiLeafMixin<R> {
     @Inject(method = "getOrLoad", at = @At("HEAD"))
     private void rustcore$lockLoad(long key, CallbackInfoReturnable<Object> cir) {
         Threads.leafRead();
-        // A missing section makes getOrLoad read its column (readColumn changes the maps): the write lock before the body starts.
+        // Upgrade to write lock before reading a missing column from disk.
         if (Global.THREADS && storage.get(key) == null) Threads.leafReadToWrite();
     }
 
