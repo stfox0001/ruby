@@ -11,7 +11,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import rustcore.free.TickerPos;
 
 /**
- * Optimisation plan item 5 (sleeping block entities of Canary / Radium / Lithium): a wrapper is made for one block entity position
+ * For Canary, Radium and Lithium sleeping block entities, a wrapper is made for one block entity position
  * (LevelChunk.tickersInLevel is keyed by it) with a ticker that has the position; it is remembered here, because a sleeping
  * wrapper answers getPos() with null.
  */

@@ -7,7 +7,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Part 1e, R17: the order-keeping core of the free-mode entity id lookup (mc1201 SafeIntMap). Vanilla EntityLookup.byId is an
+ * The order-keeping core of the free-mode entity id lookup (mc1201 SafeIntMap). Vanilla EntityLookup.byId is an
  * Int2ObjectLinkedOpenHashMap, so its walks (@e selectors, getAllEntities, spawn counts) go in the order entities entered the lookup:
  * put on an id already there keeps its place, remove and put again moves it to the end. This keeps that order for many threads.
  * Lookups by id are lock-free (ConcurrentHashMap); changes take the lock and update both maps; walks get a copy taken under the lock,

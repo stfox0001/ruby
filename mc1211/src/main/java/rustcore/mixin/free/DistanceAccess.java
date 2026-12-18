@@ -13,7 +13,7 @@ public interface DistanceAccess {
     @Accessor("ticketStorage")
     net.minecraft.world.level.TicketStorage rustcore$storage();
 
-    /** A3: FreeLevel.eligible's pre-filter; rustcore.free.SpawnAudit checks that anyPlayerCloseEnoughForSpawning tests it first. */
+    /** FreeLevel.eligible's pre-filter; rustcore.free.SpawnAudit checks that anyPlayerCloseEnoughForSpawning tests it first. */
     @org.spongepowered.asm.mixin.gen.Invoker("hasPlayersNearby")
     net.minecraft.util.TriState rustcore$hasPlayersNearby(long chunk);
 

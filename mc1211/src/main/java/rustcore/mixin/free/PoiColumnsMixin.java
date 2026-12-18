@@ -13,19 +13,9 @@ import rustcore.free.Global;
 import rustcore.free.Threads;
 
 /**
- * T9b: Lithium-family ai.poi (SerializingRegionBasedStorageMixin) adds a column index (`columns`, BitSets per chunk column) to the POI
- * section storage and two readers, getWithinChunkColumn and getInChunkColumn, which read that index and the section map directly.
- * The index is written from the section map's listener, inside readColumn / getOrCreate, which hold the POI LEAF lock
- * (PoiLeafMixin); the readers did not, so a region thread reading while another loaded a column corrupted the read
- * (ArrayIndexOutOfBoundsException in getNonEmptySections, S1 OR2). Both readers now hold the LEAF lock; their results are collected
- * inside the lock and returned as a list in the same order (getInChunkColumn's lazy Iterable, getWithinChunkColumn's Stream). The lock
- * does nothing outside free mode (Threads.leafLock), and the methods only exist with one of the mods. Priority 1500: applied after the
- * mods' mixins add them. For 1.21.1 Lithium (Fabric and NeoForge 0.15.x) and Radium 0.13.x name them lithium$getWithinChunkColumn and
- * lithium$getInChunkColumn (same column index `columns`, same readers); the old names stay for older forks. Lithium 0.21 (1.21.11)
- * replaced the Stream reader by lithium$getFirstInRangeInChunkColumn.
- *
- * <p>With the column in the index the readers only read (getNonEmptyPOISections reads a missing column with readColumn, a change): they
- * share the read lock then, decided at their start under that lock; otherwise they take the write lock.
+ * Lithium-family ai.poi: its column index readers read data that other region threads change under the POI LEAF lock, so they hold
+ * that lock too and return their results as a list in the same order. They share the read lock when the column is already in the
+ * index and take the write lock otherwise. Priority 1500: applied after the mods' mixins add the methods, whose names differ per version.
  */
 @Mixin(value = SectionStorage.class, priority = 1500)
 abstract class PoiColumnsMixin {

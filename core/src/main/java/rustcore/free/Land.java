@@ -11,25 +11,12 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
-/**
- * Plan section 5, for one level: which region owns each section (4x4 chunks). Only the Server thread changes land, and only while it
- * holds every region involved, parked at the end of its tick. Any thread may read the owner and send tasks.
- *
- * <ul>
- * <li>A new section joins a region within {@link #JOIN} sections (fewer than 2 empty sections between), merges all such regions, or
- * starts a new region.
- * <li>A region splits where 3 or more empty sections lie between its parts. The model splits at once; the game will do it at most
- * once per second.
- * <li>Positions without land belong to VOID, which never ticks and keeps their tasks; saved sections keep their scheduled ticks as
- * delays.
- * <li>Pinned areas ({@link Pins}): the land of one pin group always belongs to one region, however far apart its
- * loaded sections are; a new section of a group joins the regions of the group's other land, and no split cuts a group.
- * </ul>
- */
+/** Maps sections to regions. Only the Server thread moves land while holding all affected regions at tick end.
+ * Unowned sections keep tasks and delays in non-ticking VOID; pinned groups are never split. */
 public final class Land {
-    /** Sections at most this far apart (Chebyshev, in sections) join one region. */
+    /** Maximum Chebyshev distance (in sections) to join one region. */
     public static final int JOIN = 2;
-    /** Parts further apart than this split. Between JOIN and KEEP nothing changes, so a region at the border does not flicker. */
+    /** Distance above which disconnected parts split (hysteresis gap avoids border flicker). */
     public static final int KEEP = 3;
 
     private final Gate gate;
@@ -39,49 +26,33 @@ public final class Land {
     private final Set<Region> live = new LinkedHashSet<>();
     private final Map<Long, Part.Saved> saved = new HashMap<>();
     private int nextId = 1;
-    /** Server work while it waits for regions to park (chunk steps). */
     private final Runnable serve;
     private boolean folded;
     private Region foldRegion;
     private Pins pins = Pins.NONE;
     public long merges, splits, folds, unfolds, created, ended;
-    /**
-     * Lockstep (vanilla order): all land of the level belongs to one region, however far apart. The original level tick is one walk over
-     * one entity list, one block event queue and one ticker list, drawing one level random and one sub-tick counter in that order; two
-     * regions of one level running at the same time interleave those draws differently (a far machine changes the TNT kick of a duper
-     * near spawn). One region walks its lists in the original order. Set before the level has land; then a new section joins the
-     * level's region (if any) and no region splits. Frozen regions (ISOLATE) are left out as elsewhere.
-     */
+    /** Lockstep mode: keeps all non-frozen land in one region so vanilla entity, block event, and
+     * ticker order and random draws match single-threaded Minecraft. Set before adding land. */
     public volatile boolean single;
 
-    /** Told when the Server thread starts and stops holding regions for a land change; for audits and tests. */
     public interface Watch {
         void held(Collection<Region> regions, boolean start);
     }
 
     public volatile Watch watch = (rs, start) -> {};
 
-    /**
-     * Told about every move of land, while the Server thread holds all regions involved, so that the game's data can follow: all of it
-     * at a merge, by section at a split, from VOID when a section gets land and back to VOID when it loses it. Clocks: the data moves
-     * from the first region's clock to the second's, as the parts do.
-     */
+    /** Callbacks invoked on land moves while the Server thread holds all involved regions. */
     public interface Moves {
         default void created(Region r) {}
 
-        /** All sections of the victim belong to the survivor now. */
         default void merged(Region survivor, Region victim) {}
 
-        /** These sections went from one region to a new one with a copy of its clock. */
         default void split(Region from, Region to, Set<Long> sections) {}
 
-        /** The section has land in this region now; what VOID kept for it moves there. */
         default void added(long section, Region to) {}
 
-        /** The section has no land any more; what its region kept for it moves to VOID. */
         default void removed(long section, Region from) {}
 
-        /** The region has no land any more and is gone. */
         default void ended(Region r) {}
     }
 
@@ -96,10 +67,7 @@ public final class Land {
         gate.register(VOID);
     }
 
-    /**
-     * A section key. The upper half is mixed with the lower one, because Long.hashCode folds the halves together: plain (x, z) keys
-     * of nearby sections fall into a few buckets of a HashMap. Still one key per section, and sx and sz come back exactly.
-     */
+    /** Packs (sx, sz) with upper bits mixed to avoid HashMap collisions for nearby sections. */
     public static long key(int sx, int sz) {
         return ((long) (sx ^ (sz * 0x9E3779B9)) << 32) | (sz & 0xffffffffL);
     }
@@ -116,18 +84,16 @@ public final class Land {
         return Math.max(Math.abs(sx(a) - sx(b)), Math.abs(sz(a) - sz(b)));
     }
 
-    /** Any thread. */
     public Region owner(long section) {
         Region r = map.get(section);
         return r == null ? VOID : r;
     }
 
-    /** Any thread: the task reaches whoever owns the section when it arrives, never a region that was merged away. */
+    /** Thread-safe: routes task to the section's current owner, retrying across merges. */
     public void send(Region.Task t) {
         while (!owner(t.section()).offer(t, this)) Thread.onSpinWait();
     }
 
-    /** Server thread. A copy. */
     public List<Region> regions() {
         return new ArrayList<>(live);
     }
@@ -136,7 +102,6 @@ public final class Land {
         return folded;
     }
 
-    /** The sections of the folded world, empty when not folded. */
     public java.util.Set<Long> foldedSections() {
         return foldRegion == null ? java.util.Set.of() : new HashSet<>(foldRegion.parts.keySet());
     }
@@ -149,10 +114,7 @@ public final class Land {
         return pins;
     }
 
-    /**
-     * The regions a new section would join (and merge): those within JOIN, and those holding land of the section's pin group; the
-     * folded world when folded. Any thread may ask, but only the Server thread's answer is stable.
-     */
+    /** Regions a new section would join (within JOIN or same pin group); stable only on Server thread. */
     public Set<Region> joining(long s) {
         Set<Region> near = new LinkedHashSet<>();
         if (folded) {
@@ -166,7 +128,7 @@ public final class Land {
         for (int dx = -JOIN; dx <= JOIN; dx++) {
             for (int dz = -JOIN; dz <= JOIN; dz++) {
                 Region r = map.get(key(sx(s) + dx, sz(s) + dz));
-                // ISOLATE: a frozen region keeps its land as it is; new land near it joins the others or starts a region.
+                // Frozen regions keep their land separate.
                 if (r != null && !r.frozen()) near.add(r);
             }
         }
@@ -180,9 +142,6 @@ public final class Land {
         return near;
     }
 
-    // Holding regions.
-
-    /** What the Server thread held before this land change (a step it runs, the window); given back only what the change took. */
     private Set<Gate.Res> heldBefore;
 
     private void snap() {
@@ -222,9 +181,8 @@ public final class Land {
         return r;
     }
 
-    // Land changes.
 
-    /** A section gets land (before its FULL step in the game). */
+    /** Adds a loaded section to a matching region (merging if needed) or creates a new one. */
     public void add(long s) {
         if (map.containsKey(s)) throw new IllegalStateException("section has land already");
         Set<Region> near = joining(s);
@@ -251,7 +209,7 @@ public final class Land {
         letGo(all);
     }
 
-    /** A section loses its land: its scheduled ticks are saved, its tasks wait in VOID. The rest of the region may split. */
+    /** Unloads a section, moving its tasks to VOID and splitting the remaining region if needed. */
     public void remove(long s) {
         Region r = map.get(s);
         if (r == null) throw new IllegalStateException("section has no land");
@@ -265,7 +223,7 @@ public final class Land {
         List<Region> all = new ArrayList<>(held);
         if (r.parts.isEmpty()) {
             if (r == foldRegion) {
-                // The folded world keeps its object even without land.
+                // Folded world retains its region object even when empty.
             } else {
                 live.remove(r);
                 r.retireInto(VOID);
@@ -279,17 +237,15 @@ public final class Land {
         letGo(all);
     }
 
-    /** Parts of a region joined by links of at most KEEP sections; the biggest first. */
     static List<Set<Long>> parts(Set<Long> sections) {
         return parts(sections, Pins.NONE);
     }
 
-    /** The same with these pins: all sections of one pin group are linked. */
     public List<Set<Long>> partsOf(Set<Long> sections) {
         return parts(sections, pins);
     }
 
-    /** Parts joined by links of at most KEEP sections or by a pin group; the biggest first. */
+    /** Connected components linked within KEEP sections or by a pin group, largest first. */
     static List<Set<Long>> parts(Set<Long> sections, Pins pins) {
         Set<Integer> groupsSeen = pins.isEmpty() ? null : new HashSet<>();
         List<Set<Long>> out = new ArrayList<>();
@@ -331,7 +287,7 @@ public final class Land {
         return out;
     }
 
-    /** The region must be held. Returns the new regions, held too. */
+    /** Splits a held region into disconnected parts; returns newly created held regions. */
     private List<Region> split(Region r) {
         List<Set<Long>> parts = parts(r.parts.keySet(), pins);
         List<Region> made = new ArrayList<>();
@@ -351,7 +307,6 @@ public final class Land {
         return made;
     }
 
-    /** Checks a region for parts that drifted apart without a removal (not needed by the land rules, but cheap to offer). */
     public void splitCheck(Region r) {
         if (folded || single || r.retired || parts(r.parts.keySet(), pins).size() < 2) return;
         List<Region> held = new ArrayList<>(List.of(r));
@@ -360,10 +315,7 @@ public final class Land {
         letGo(held);
     }
 
-    /**
-     * New pinned areas. Regions holding land of one group are merged; regions that were held together only by an old pin are split. With
-     * the same pins as before nothing changes; with no pins the land rules are those without pinning. Server thread, as every land change.
-     */
+    /** Updates pin groups on the Server thread, merging newly linked regions and splitting unpinned ones. */
     public void setPins(Pins p) {
         Pins old = pins;
         pins = p == null ? Pins.NONE : p;
@@ -372,7 +324,6 @@ public final class Land {
             Set<Region> owners = new LinkedHashSet<>();
             for (long k : pins.sections(g)) {
                 Region r = map.get(k);
-                // ISOLATE: a frozen region is never merged; its pinned land stays apart until it unloads.
                 if (r != null && !r.frozen()) owners.add(r);
             }
             if (owners.size() < 2) continue;
@@ -386,7 +337,7 @@ public final class Land {
         if (!old.isEmpty()) for (Region r : regions()) splitCheck(r);
     }
 
-    /** Both held. The victim's triggers are shifted to the survivor's clock. */
+    /** Merges victim into survivor (both held), shifting triggers to survivor's clock. */
     private void mergeInto(Region survivor, Region victim) {
         for (Map.Entry<Long, Part> e : victim.parts.entrySet()) {
             e.getValue().shift(victim.clock, survivor.clock);
@@ -401,14 +352,11 @@ public final class Land {
         moves.merged(survivor, victim);
     }
 
-    // FOLD (plan section 9).
-
-    /** All parts go back into one object on the shared clock, as without regions. */
+    /** Merges all live regions into one folded region on the shared clock. */
     public void fold() {
         if (folded) return;
         List<Region> all = regions();
         hold(all);
-        // fresh(): the shared clock, with the game time jumps it already holds counted as followed (Clock.jump).
         Clock.Own shared = clocks.fresh();
         Region f = newRegion(shared);
         takeNew(f);
@@ -422,7 +370,7 @@ public final class Land {
         letGo(back);
     }
 
-    /** Back to regions by the land rules; every new region starts with the folded clock. */
+    /** Restores normal regions from the folded region by the land rules. */
     public void unfold() {
         if (!folded) return;
         Region f = foldRegion;
@@ -443,9 +391,6 @@ public final class Land {
         letGo(held);
     }
 
-    // Checks.
-
-    /** Every rule of the land, or a description of the first broken one. */
     public String audit() {
         Map<Long, Region> seen = new HashMap<>();
         for (Region r : live) {
@@ -461,7 +406,6 @@ public final class Land {
             Region one = null;
             for (long k : pins.sections(g)) {
                 Region r = map.get(k);
-                // ISOLATE: a frozen region keeps its pinned land apart from the rest of the group.
                 if (r == null || r.frozen()) continue;
                 if (one == null) one = r;
                 else if (r != one) return "pin group " + g + " has land in " + one + " and " + r;
@@ -481,7 +425,6 @@ public final class Land {
         return null;
     }
 
-    /** Saved sections and their scheduled ticks, for counting. */
     public int savedTicks() {
         int n = 0;
         for (Part.Saved s : saved.values()) n += s.ticks.size();

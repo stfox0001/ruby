@@ -8,7 +8,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import rustcore.free.Threads;
 
 /**
- * Item 21 (Create railway network): TrackGraphSync batches graph mutations into queuedPackets and currentGraphSyncPacket on
+ * TrackGraphSync batches graph mutations into queuedPackets and currentGraphSyncPacket on
  * Create.RAILWAYS.sync. All sync calls take the shared Create railway Gate.Lane.
  */
 @Pseudo

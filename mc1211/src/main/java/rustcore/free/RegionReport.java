@@ -41,21 +41,18 @@ final class RegionReport {
         return t;
     }) : null;
     private static final Path FILE = Path.of("rustcore-region-ticks.csv");
-    /** The CPU column is measured (only with the report on). */
     static final boolean CPU = ON && !"off".equalsIgnoreCase(System.getProperty(rustcore.RubyProperties.key("ruby.free.tickCpu"), "on").trim());
     private static final java.lang.management.ThreadMXBean BEAN = CPU ? java.lang.management.ManagementFactory.getThreadMXBean() : null;
     private static final boolean CPU_OK = CPU && BEAN.isCurrentThreadCpuTimeSupported();
-    /** Entries per tick in RegionData.repLog: end, wall ns, and with CPU the CPU ns. */
     private static final int STRIDE = CPU ? 3 : 2;
 
     private RegionReport() {}
 
-    /** End of a region tick, on the thread that ran it (one thread per region at a time). */
-    /** Thread CPU time of the current thread now, ns; -1 if not measured. */
     static long cpuNow() {
         return CPU_OK ? BEAN.getCurrentThreadCpuTime() : -1;
     }
 
+    /** Records a completed region tick; called on the region's ticking thread before Gate.endTick. */
     static void ticked(RegionData d, long nanos, long cpuNanos) {
         if (!ON) return;
         d.repTicks++;
@@ -85,6 +82,7 @@ final class RegionReport {
         if (now - last < EVERY) return;
         double secs = (now - last) / 1e9;
         last = now;
+        MovePushback.report(LOG);
         int regions = 0;
         double cores = 0;
         List<Object[]> dump = new ArrayList<>();
@@ -126,7 +124,6 @@ final class RegionReport {
         if (Contain.on()) LOG.info("[ruby report] entity adds of region threads handed to the Server thread so far (start-up check 4 failed): {} adds, {} untracks", Contain.handed(), Contain.handedUntrack());
     }
 
-    /** Writer thread only: the column count was logged for this JVM. */
     private static boolean told;
 
     private static void write(List<Object[]> dump) {

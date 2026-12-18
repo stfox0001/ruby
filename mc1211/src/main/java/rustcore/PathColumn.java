@@ -23,41 +23,28 @@ import rustcore.ordered.OrderedFlag;
 import rustcore.ordered.ReadSet;
 import sun.misc.Unsafe;
 
-/**
- * Native copies of a chunk's sections for the path search. Made on first use, then kept up to date block by block.
- * Only the server thread writes to the native memory; another thread that changes a block only puts the copy on a list.
- *
- * <p>With -Druby.ordered=on or audit every thread may change, fill and read copies:
- * versions are unique per thread ({@code slot << 48 | n}), every change and free raises {@link BlockEpoch}, a change on any thread
- * is applied at once (a fill that a change overlapped leaves the copy outdated), creation and refresh of a column's copies take
- * the column's lock, and native memory is only freed when no pinned reader can still reach it. With the switch off every line
- * below runs as before.
- */
+/** Native copies of a chunk's sections for pathfinding, updated block-by-block.
+ * Without ordered mode only the server thread writes native memory; with ordered mode any thread may update/fill, using per-thread versions, locks, and BlockEpoch-deferred frees. */
 public final class PathColumn {
-    /** What LevelChunk gets from the mixin. */
     public interface OfChunk {
         PathColumn rustcore$column();
 
         void rustcore$column(PathColumn column);
     }
 
-    /** What PalettedContainer gets from the mixin. */
     public interface OfContainer {
         Copy rustcore$copy();
 
         void rustcore$copy(Copy copy);
     }
 
-    /** Same layout as Section in path.rs. */
+    /** Same native memory layout as Section in path.rs. */
     public static final class Copy {
         private static final int SIZE = 16 + 2 * 4096;
-        /** Keeps the memory: it is freed only after nobody can reach the column. */
         private final PathColumn column;
         private final PalettedContainer<BlockState> blocks;
         private final long address;
-        /** The original reads no block of a section that counts none, whatever is in it. Volatile: read by writers on any thread. */
         private volatile boolean empty;
-        /** Ordered only: raised by every change notice, so a fill on another thread knows that it may have read an old block. */
         private volatile int changes;
 
         private Copy(PathColumn column, PalettedContainer<BlockState> blocks) {
@@ -68,7 +55,7 @@ public final class PathColumn {
             U.putLong(address + 8, 0);
         }
 
-        /** Writes the state before the version, so a search in between notices. */
+        /** Writes state before version so concurrent searches notice changes. */
         private void set(int index, int id) {
             if (PathTable.wide(id)) U.putIntVolatile(null, address + 12, 1);
             U.putShortVolatile(null, address + 16 + 2L * index, (short) id);
@@ -86,14 +73,14 @@ public final class PathColumn {
             if (OrderedFlag.ON) BlockEpoch.bump();
         }
 
-        /** Returns false when the table is full. Ordered: one fill of a copy at a time, and a change during it leaves it outdated. */
+        /** Returns false if PathTable is full; ordered mode serializes fills and invalidates on concurrent writes. */
         private boolean fill(boolean empty) {
             if (!OrderedFlag.ON) return fill(empty, 0);
             synchronized (this) {
                 outdated();
                 int seen = changes;
                 if (!fill(empty, 1)) return false;
-                // The cell reads above stay before this check (the writer side fences in PalettedContainerMixin).
+                // Keep cell reads before checking changes (paired with writer fence in PalettedContainerMixin).
                 VarHandle.fullFence();
                 if (changes != seen) outdated();
                 else BlockEpoch.bump();
@@ -144,13 +131,10 @@ public final class PathColumn {
     private static final ReferenceQueue<PathColumn> UNUSED = new ReferenceQueue<>();
     private static final Set<Memory> ALIVE = new HashSet<>();
     private static final AtomicIntegerFieldUpdater<Copy> CHANGES = AtomicIntegerFieldUpdater.newUpdater(Copy.class, "changes");
-    /** Reads the version of a copy (offset 0), for ReadSet.valid. */
     public static final ReadSet.Versions VERSIONS = PathColumn::version;
     private static final Queue<Copy> CHANGED_ELSEWHERE = new ConcurrentLinkedQueue<>();
-    /** Never used twice, so a chunk that was loaded again cannot look like the old one. */
     private static long lastVersion;
     private static long filled, elsewhere;
-    /** Ordered on: several region threads fill and take changes at once, so these count without lost updates. */
     private static final LongAdder FILLED = new LongAdder(), ELSEWHERE = new LongAdder();
 
     static long filled() {
@@ -161,7 +145,6 @@ public final class PathColumn {
         return elsewhere + ELSEWHERE.sum();
     }
 
-    /** Ordered: per thread {@code slot << 48 | n}; slot 0 is shared by threads past slot 65535. Versions are only compared for equality. */
     private static final class Versions {
         static final AtomicInteger SLOTS = new AtomicInteger();
         static final AtomicLong SHARED = new AtomicLong();
@@ -177,32 +160,26 @@ public final class PathColumn {
         }
     }
 
-    /** Never 0 and never used twice. */
+    /** Unique, non-zero version per copy update. */
     private static long nextVersion() {
         if (!OrderedFlag.ON) return ++lastVersion;
         return Versions.next();
     }
 
-    /** The version of the copy at this native address (ordered read sets). The address must still be pinned (BlockEpoch). */
+    /** Reads the copy version; caller must hold a BlockEpoch pin. */
     public static long version(long copyAddress) {
         return U.getLongVolatile(null, copyAddress);
     }
 
-    /** The state with this PathTable number, the same instance the chunk holds, or null when the number is unknown. */
     public static BlockState state(int id) {
         return PathTable.stateOrNull(id);
     }
 
-    /** The current PathTable generation (ordered read sets). */
     public static long generation() {
         return PathTable.generation;
     }
 
-    /**
-     * Ordered gather on the owner thread: makes the copies of sections {@code from..to} (indices, clamped) of the chunk current and
-     * returns the native address of the chunk's column list, or 0 when one cannot be made current (table full). Reads no entity
-     * and draws no random number; a fill asks PathTable about new states (the block code it calls is pure, see PathTable).
-     */
+    /** Refreshes sections from..to and returns the native column address, or 0 if PathTable is full. */
     public static long gather(LevelChunk chunk, int from, int to) {
         int sections = chunk.getSectionsCount();
         PathColumn column = of(chunk, sections);
@@ -241,7 +218,6 @@ public final class PathColumn {
         return column;
     }
 
-    /** Makes the copy current. Returns false when the table is full. */
     boolean refresh(LevelChunk chunk, int index) {
         if (OrderedFlag.ON) {
             synchronized (this) {
@@ -257,7 +233,6 @@ public final class PathColumn {
         PalettedContainer<BlockState> blocks = section.getStates();
         if (copy == null || copy.blocks != blocks) {
             copy = ((OfContainer) blocks).rustcore$copy();
-            // Known to the container before the blocks are read, so a change on another thread is not missed.
             if (copy == null && OrderedFlag.ON) copy = ordered(blocks);
             if (copy == null) ((OfContainer) blocks).rustcore$copy(copy = new Copy(this, blocks));
             copies[index] = copy;
@@ -267,20 +242,18 @@ public final class PathColumn {
         return U.getInt(copy.address + 8) == PathTable.generation && copy.empty == empty || copy.fill(empty);
     }
 
-    /** Ordered: two columns of one chunk may not happen, but two threads may meet at one container. */
     private Copy ordered(PalettedContainer<BlockState> blocks) {
         synchronized (PathColumn.class) {
             Copy copy = ((OfContainer) blocks).rustcore$copy();
             if (copy == null) {
                 ((OfContainer) blocks).rustcore$copy(copy = new Copy(this, blocks));
-                // Attached before any cell is read: a writer that fenced and saw no copy has its cell visible to the fill.
+                // Fence before any fill reads so concurrent writers that missed the copy have visible writes.
                 VarHandle.fullFence();
             }
             return copy;
         }
     }
 
-    /** Whether the copy belongs to the section that the chunk has now, and still has this version. */
     boolean current(LevelChunk chunk, int index, long version) {
         if (OrderedFlag.ON) {
             synchronized (this) {
@@ -303,7 +276,6 @@ public final class PathColumn {
         return false;
     }
 
-    /** Whether the copy still says what the original would read. Only for tests. */
     boolean honest(LevelChunk chunk, int index) {
         LevelChunkSection section = chunk.getSection(index);
         for (int i = 0; i < 4096; i++) {
@@ -313,14 +285,13 @@ public final class PathColumn {
         return true;
     }
 
-    /** Whether every way to change a block is noticed here. Another mod may have replaced the methods. */
+    /** Self-check that PalettedContainer write hooks still reach PathColumn. */
     static boolean changesAreSeen() {
         BlockState air = Blocks.AIR.defaultBlockState(), stone = Blocks.STONE.defaultBlockState(), dirt = Blocks.DIRT.defaultBlockState();
         PalettedContainer<BlockState> blocks = new PalettedContainer<>(air, net.minecraft.world.level.chunk.Strategy.createForBlockStates(Block.BLOCK_STATE_REGISTRY));
         if (!((Object) blocks instanceof OfContainer known)) return false;
         Copy copy = new Copy(new PathColumn(1), blocks);
         known.rustcore$copy(copy);
-        // A write only uses numbers the table has, so these must be known before.
         if (PathTable.id(stone) < 0 || PathTable.id(dirt) < 0 || !copy.fill(false)) return false;
         blocks.set(1, 2, 3, stone);
         blocks.getAndSet(4, 5, 6, stone);
@@ -329,7 +300,6 @@ public final class PathColumn {
             && copy.id(8 << 8 | 9 << 4 | 7) == PathTable.id(dirt) && copy.id(0) == PathTable.id(air);
     }
 
-    /** Something of this section changed. */
     public static void changed(Copy copy) {
         if (OrderedFlag.ON) {
             CHANGES.incrementAndGet(copy);
@@ -340,15 +310,12 @@ public final class PathColumn {
         else CHANGED_ELSEWHERE.add(copy);
     }
 
-    /** A block of this section changed. */
     public static void changed(Copy copy, int index, Object state) {
         if (OrderedFlag.ON) {
-            // Before anything else, so that a fill running on another thread right now cannot keep what it read.
+            // Increment before checking generation so an overlapping fill on another thread cannot publish stale data.
             CHANGES.incrementAndGet(copy);
             if (U.getIntVolatile(null, copy.address + 8) != PathTable.generation) return;
-            // An air write may take the section's last block: LevelChunk then answers AIR for every cell, and the copy would still
-            // hold cave_air or void_air. The block count is not known here (the section updates it after the write), so any air
-            // write outdates the copy; the next gather fills it again with the section's emptiness.
+            // Air writes may empty the section (vanilla returns AIR for empty sections), so outdate to recheck emptiness.
             int id = copy.empty || ((BlockState) state).isAir() ? -1 : PathTable.known((BlockState) state);
             if (id < 0) copy.outdated();
             else copy.set(index, id);
@@ -359,7 +326,7 @@ public final class PathColumn {
             return;
         }
         if (U.getInt(copy.address + 8) != PathTable.generation) return;
-        // Inside the write no block code may run: a new state waits for the next refresh, which asks it outside any write.
+        // Avoid running block code during a write; unknown states wait for the next refresh.
         int id = copy.empty ? -1 : PathTable.known((BlockState) state);
         if (id < 0) copy.outdated();
         else copy.set(index, id);
@@ -375,12 +342,10 @@ public final class PathColumn {
         if (taken != 0) ELSEWHERE.add(taken);
     }
 
-    /** Frees what belonged to unloaded chunks. No search may run. */
+    /** Frees native memory for unloaded chunks; in ordered mode defers frees via BlockEpoch until pins clear. */
     static void freeUnused() {
-        // The list holds its copies, and with them their columns.
         takeOthersChanges();
         if (OrderedFlag.ON) {
-            // A slab's read set or a batch in flight may still hold these addresses: they wait for the pins older than this.
             for (Memory memory; (memory = (Memory) UNUSED.poll()) != null; ) {
                 synchronized (ALIVE) {
                     ALIVE.remove(memory);

@@ -6,7 +6,7 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.gen.Accessor;
 
 /**
- * Item 11 (rustcore.free.RandomState): the state of the level's random read and written without a draw, so the regions' own copy of the
+ * rustcore.free.RandomState: the state of the level's random read and written without a draw, so the regions' own copy of the
  * level's sequence starts where the level's source stood. Subclasses that check the drawing thread (uwrad, C2ME) keep their state here.
  */
 @Mixin(SingleThreadedRandomSource.class)

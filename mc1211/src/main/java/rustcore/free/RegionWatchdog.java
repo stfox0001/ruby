@@ -12,26 +12,12 @@ import java.util.concurrent.locks.LockSupport;
 import net.minecraft.world.level.block.entity.TickingBlockEntity;
 import org.slf4j.Logger;
 
-/**
- * WATCHDOG: per-region stall detector of part 1e. One low-priority daemon thread looks at every pool thread's {@link Stall.Slot} a few
- * times per second; a region tick that has run longer than -Druby.free.stallMs (default 10000; 0 turns this off) is logged once: the
- * region (id, level, sections, block bounds), the phase of its tick and the entity, block entity, chunk or block event it was on, how
- * the thread stands in the gate (what it holds, what it waits for, who keeps that from being granted), and the full stack of that region
- * thread. When that tick ends at last, one more line says so. Nothing is stopped, slowed or changed: the monitor only reads.
- *
- * <p>The region ticks pay two opaque stores per tick (the slot) and one per phase, entity, block entity, ticking chunk and block event
- * (plain moves on x86: no fence). Without part 1e or with stallMs=0, {@link #ON} is false and the stores are left out by the JIT.
- *
- * <p>A stall of the whole server (the Server thread not finishing its loop, a window that cannot open) is still handled by the original
- * ServerWatchdog (max-tick-time) alone; this class does not touch it.
- */
+/** Observes stalled region ticks without taking locks or altering tick behaviour.
+ * Disabled outside free mode; vanilla's watchdog still handles the server thread. */
 public final class RegionWatchdog extends Thread {
     private static final Logger LOG = LogUtils.getLogger();
-    /** How long one region tick may run before it is reported. */
     static final long LIMIT_NS = Math.max(0L, Long.getLong(rustcore.RubyProperties.key("ruby.free.stallMs"), 10_000L)) * 1_000_000L;
-    /** Part 1e with a limit: pool threads mark their ticks, region ticks note their phase and what they are on. */
     public static final boolean ON = Global.THREADS && LIMIT_NS > 0;
-    /** Stack frames of the stalled thread written to the log at most. */
     private static final int FRAMES = Math.max(16, Integer.getInteger(rustcore.RubyProperties.key("ruby.free.stallFrames"), 512));
 
     private static final VarHandle PHASE, AT, STEPS;
@@ -47,28 +33,22 @@ public final class RegionWatchdog extends Thread {
         }
     }
 
-    /** The ticking thread: the phase of its region tick begins (also forgets what the last phase was on). */
     static void phase(RegionData d, String phase) {
         PHASE.setOpaque(d, phase);
         AT.setOpaque(d, null);
     }
 
-    /** The ticking thread: the entity, block entity ticker, chunk position or block event it runs next. */
     static void at(RegionData d, Object what) {
         AT.setOpaque(d, what);
-        // Only the ticking thread writes: a plain add, published opaque (no fence, no lock prefix).
+        // Only the ticking thread writes; opaque publish avoids a fence or lock prefix.
         STEPS.setOpaque(d, (long) STEPS.getOpaque(d) + 1);
     }
 
-    /** Item 10: the steps of a region (see RegionData.watchSteps), from any thread. */
     static long stepsOf(RegionData d) {
         return (long) STEPS.getOpaque(d) + d.cellSteps.sum();
     }
 
-    /**
-     * Item 10: the region ticks that run now, one line each (thread, region, how long, phase, what it is on), for the Server thread's
-     * note while it waits for the park.
-     */
+    /** Lists in-flight region ticks for diagnostics while the server thread waits for a park. */
     static String running(Scheduler scheduler, long now) {
         StringBuilder b = new StringBuilder();
         for (RegionThread t : scheduler.watched()) {
@@ -121,7 +101,6 @@ public final class RegionWatchdog extends Thread {
                     else if (v == Stall.Verdict.ENDED) LOG.warn("[free] watchdog: the stalled tick of {} on {} ended after about {} s", t.watch.reportedWhat(), t.getName(),
                         String.format(java.util.Locale.ROOT, "%.1f", t.watch.endedAfter() / 1e9));
                 } catch (Throwable e) {
-                    // The monitor must keep running; a report that failed is logged as such.
                     LOG.error("[free] watchdog: could not report {}", t.getName(), e);
                 }
             }
@@ -141,8 +120,7 @@ public final class RegionWatchdog extends Thread {
         }
         ThreadMXBean mx = ManagementFactory.getThreadMXBean();
         ThreadInfo info = mx.getThreadInfo(new long[] {t.getId()}, mx.isObjectMonitorUsageSupported(), mx.isSynchronizerUsageSupported())[0];
-        // The gate: its lock is only ever held for short checks. If this thread is blocked on it, the holder is named instead of
-        // waiting for the lock here (a holder that never lets go must not stop the monitor too).
+        // If blocked on the gate lock, report its owner directly instead of acquiring the lock from the monitor.
         LockInfo lock = info == null ? null : info.getLockInfo();
         if (info != null && info.getThreadState() == Thread.State.BLOCKED && lock != null && lock.getIdentityHashCode() == System.identityHashCode(t.gate)) {
             b.append("\n  gate: blocked on the gate's lock, held by ").append(info.getLockOwnerName());
@@ -169,7 +147,6 @@ public final class RegionWatchdog extends Thread {
         LOG.error(b.toString());
     }
 
-    /** Region id, level, number of sections and the block bounds of its land. Land changes only in the window, which waits for this tick. */
     static String region(RegionData d) {
         StringBuilder b = new StringBuilder();
         b.append(d.region).append(" of ").append(d.fl.level.dimension().identifier());
@@ -191,12 +168,8 @@ public final class RegionWatchdog extends Thread {
         return b.toString();
     }
 
-    /**
-     * What a region tick was on; read while the stalled thread may still change it, so any failure gives a short text. 
-     * this runs on the Server thread while it waits, so it calls no method a mod can override (toString, a mod's own ticker): a mod
-     * method may take a lock the stalled region holds, and the Server thread would then wait for it too. Only the class, the identity and
-     * vanilla's own final methods.
-     */
+    /** Describes a concurrently changing work item using identity and final vanilla methods only,
+     * since mod overrides could block on a lock held by the stalled region. */
     static String describe(Object at) {
         try {
             if (at instanceof TickingBlockEntity t) {

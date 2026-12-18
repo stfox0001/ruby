@@ -10,21 +10,15 @@ import rustcore.mixin.free.LegacySeedAccess;
 import rustcore.mixin.free.RandomSeedAccess;
 import rustcore.mixin.free.SafeLegacySeedAccess;
 
-/**
- * Item 11: the state of a vanilla random source (the 48-bit seed and the cached gaussian), read and written without a draw. A copy is a
- * plain vanilla source of the same kind that continues the original's sequence number for number; a subclass that only checks the drawing
- * thread (uwrad's or C2ME's CheckedThreadLocalRandom, both SingleThreadedRandomSource) is copied as a plain SingleThreadedRandomSource, so
- * the copy never runs the check. A source of any other kind has no copy (null).
- */
+/** Reads and copies vanilla RandomSource state (48-bit seed + cached gaussian) without drawing.
+ * Only exact vanilla classes and thread-checking subclasses are copied; custom overrides return null. */
 @SuppressWarnings("deprecation")
 final class RandomState {
     private RandomState() {
     }
 
-    /** A vanilla source in the state of {@code src}, or null if its kind is not known. Does not draw from {@code src}. */
+    /** Copies a known vanilla RandomSource without advancing it, or returns null for unknown subclasses. */
     static RandomSource copy(RandomSource src) {
-        // only the vanilla classes themselves, and the subclasses known to add nothing but a check of the drawing thread.
-        // Any other subclass may change the numbers (an override of next), which a plain copy would drop: it gets no copy.
         if (!known(src)) return null;
         RandomSource c;
         if (src instanceof SingleThreadedRandomSource s) {
@@ -43,15 +37,13 @@ final class RandomState {
         return c;
     }
 
-    /** The kinds {@link #copy} may stand in for. */
     static boolean known(RandomSource src) {
         Class<?> k = src.getClass();
         if (k == SingleThreadedRandomSource.class || k == ThreadSafeLegacyRandomSource.class || k == LegacyRandomSource.class) return true;
-        // uwrad's and C2ME's CheckedThreadLocalRandom: a SingleThreadedRandomSource whose next only checks the thread, then draws as its super.
         return src instanceof SingleThreadedRandomSource && k.getName().endsWith(".CheckedThreadLocalRandom");
     }
 
-    /** Puts the state of {@code from} (a copy made by {@link #copy}) into {@code to}; false if {@code to} is of no known kind. */
+    /** Writes seed and gaussian state from a copy back into a known RandomSource. */
     static boolean write(RandomSource from, RandomSource to) {
         long seed = seed(from);
         if (to instanceof SingleThreadedRandomSource s) ((RandomSeedAccess) s).rustcore$setSeed(seed);
@@ -62,7 +54,6 @@ final class RandomState {
         return true;
     }
 
-    /** The 48-bit seed of a source of a known kind (0 otherwise), read without a draw. */
     static long seed(RandomSource s) {
         if (s instanceof SingleThreadedRandomSource r) return ((RandomSeedAccess) r).rustcore$seed();
         if (s instanceof ThreadSafeLegacyRandomSource r) return ((SafeLegacySeedAccess) r).rustcore$seed().get();
@@ -84,11 +75,7 @@ final class RandomState {
         t.rustcore$setHave(f.rustcore$have());
     }
 
-    /**
-     * The seed of one region's own numbers for the coming ticks, when a level has more than one region: from the level's sequence as it
-     * stands (read, not drawn), the server tick and the region's id, mixed (SplitMix64's finaliser), so the same world and the same moves
-     * give the same numbers in every region, and the level's own sequence is not used up.
-     */
+    /** Mixes level seed, tick, and region id via SplitMix64 so multi-region seeds are deterministic without drawing from the level RNG. */
     static long regionSeed(long levelSeed, long tick, int region) {
         long z = levelSeed * 0x9E3779B97F4A7C15L + tick * 0xBF58476D1CE4E5B9L + (region + 1L) * 0x94D049BB133111EBL;
         z = (z ^ (z >>> 30)) * 0xBF58476D1CE4E5B9L;

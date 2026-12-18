@@ -3,19 +3,14 @@ package rustcore.free;
 import java.util.ArrayList;
 import java.util.List;
 
-/**
- * What one thread is doing: its own region, the regions it entered, the STOP and the lanes it holds, and what it waits for.
- * One per pool thread (it keeps it when it takes another region) and one for the Server thread. Changed only under the gate's lock.
- */
+/** Per-thread gate state: owned region, held resources (including STOP and lanes), and pending wait request.
+ * One per pool thread and one for the Server thread; mutated only under the gate lock unless noted. */
 public final class Ctx {
     public final String name;
     public final boolean server;
     Thread thread;
-    /** The region whose tick this thread runs; null for the Server thread and between ticks. */
     Region own;
-    /** Everything held, in the order taken. The STOP is in here too. */
     final List<Gate.Res> held = new ArrayList<>();
-    /** True while inside a unit of the own region (the own region is then in {@link #held}). */
     boolean inUnit;
     /** A STOP that must last until the unit ends (any Gate.stopAll); a STOP taken by Gate.stopForTask alone may be given back earlier (R5S). */
     boolean stopPinned;
@@ -25,11 +20,9 @@ public final class Ctx {
     long shortSince;
     /** defaults-perf: bumped whenever lanes leave this context other than by {@link Gate#releaseScoped} (unit end, short release). */
     public int releaseGen;
-    /** Null while running. */
     Gate.Request waiting;
-    /** While waiting for a chunk, all it holds is lent to the chunk steps of the Server thread. */
+    /** True while waiting on a chunk so held resources are lent to Server-thread chunk steps. */
     boolean lending;
-    /** Set by every wake-up of the gate; for counting grants that only the fallback re-check found. */
     boolean woken;
 
     /**

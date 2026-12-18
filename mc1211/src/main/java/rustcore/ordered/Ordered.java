@@ -18,36 +18,24 @@ import rustcore.RustCore;
  */
 public final class Ordered {
     private static final ThreadLocal<boolean[]> PRECOMPUTE = ThreadLocal.withInitial(() -> new boolean[1]);
-    /** The owner whose loop runs on this thread now, or null. */
     private static final ThreadLocal<Owner> CURRENT = new ThreadLocal<>();
-    /**
-     * Owners by their key; weak, so a retired region or an unloaded level takes its Owner with it. A value must never reach its key
-     * strongly (a WeakHashMap value is held strongly by the map): the cells keys hold only a name, and a window drops its chunks
-     * at loop end (Window.end), so an Owner reaches no level between its loops.
-     */
+    /** Weak map of loop owners; values must never hold strong references to their keys between loops. */
     private static final Map<Object, Owner> OWNERS = new WeakHashMap<>();
-    /** The key of each level's cells remainder. */
     private static final Map<Object, Object> CELLS = new WeakHashMap<>();
-    /** -Druby.ordered.report=<seconds> (default 30): how often each busy owner logs its PayModel line; 0 = never. */
     static final long REPORT_NANOS = Math.max(0, Long.getLong(rustcore.RubyProperties.key("ruby.ordered.report"), 30L)) * 1_000_000_000L;
 
-    /** The state of one loop owner. */
     static final class Owner {
         final String name;
         final PayModel pay = new PayModel();
         long loops;
-        /** This loop: on or a baseline tick, start time, entities ticked. */
         boolean on;
         long start;
         int ticked;
-        /** Null until the first on tick; it takes memory only in a loop with enough entities, while the memory cap allows. */
         Window window;
-        /** The window of this loop, or null when there is none this loop. */
         Window active;
         long lastReport = System.nanoTime();
-        /** Set by {@link Ordered#inherit}, taken at the next loop start. */
         volatile Owner parent;
-        /** Guarded by this Owner: inside a loop (so retire leaves the window to loopEnd), and retired. */
+        /** Guarded by this Owner: tracks active loop and retirement so retire() defers to loopEnd() if running. */
         boolean inLoop, retired;
 
         Owner(String name) {
@@ -68,10 +56,7 @@ public final class Ordered {
         }
     }
 
-    /**
-     * A free region was split off from {@code parent}, or {@code parent} was merged into {@code child}: the child's PayModel takes
-     * the parent's backoff, so that region churn does not start every new region with a fresh probe (FreeLevel.split, merged).
-     */
+    /** Passes parent PayModel backoff to a split/merged child; applied on the child's thread at its next loopStart. */
     public static void inherit(Object parent, Object child) {
         if (!OrderedFlag.ON) return;
         Owner from, to;
@@ -81,14 +66,10 @@ public final class Ordered {
             to = OWNERS.get(child);
             if (to == null) OWNERS.put(child, to = new Owner(String.valueOf(child)));
         }
-        // Applied by the child's own thread at its next loop start (a PayModel belongs to its owner's thread).
         to.parent = from;
     }
 
-    /**
-     * A free region retired (merged into another, or its land ended): its window's memory and budget are given back at once, not
-     * when the GC collects the key and the Owner (an old-generation RegionData may wait many minutes). Call after {@link #inherit}.
-     */
+    /** Immediately releases a retired region's window memory and budget; call after {@link #inherit}. */
     public static void retire(Object key) {
         if (!OrderedFlag.ON) return;
         Owner o;
@@ -102,7 +83,6 @@ public final class Ordered {
         }
     }
 
-    /** The key for the serial remainder of the cells of a level (one owner per level, not per wave). */
     public static Object cellsKey(Object level) {
         synchronized (CELLS) {
             return CELLS.computeIfAbsent(level, l -> {
@@ -118,7 +98,7 @@ public final class Ordered {
         }
     }
 
-    /** Before the entity loop of a region, a cell's serial walk or the level (regions off). {@code entities} is walked in this order. */
+    /** Begins an ordered entity loop and starts its look-ahead window when enabled. */
     public static void loopStart(Object owner, Iterable<? extends Entity> entities) {
         if (!OrderedFlag.ON) return;
         Owner o = owner(owner);
@@ -127,7 +107,6 @@ public final class Ordered {
             o.parent = null;
             o.pay.inherit(parent.pay, parent.loops, o.loops);
         }
-        // Timed from here: the window's snapshot and first batches belong to the cost of an on tick.
         o.start = System.nanoTime();
         o.on = o.pay.tickOn(o.loops);
         o.ticked = 0;
@@ -137,7 +116,6 @@ public final class Ordered {
             o.inLoop = true;
             retired = o.retired;
         }
-        // A closed scanner gate means no slab is ever used: then no snapshot, no gather, no fill (Slab.of checks the gate too).
         if (!retired && o.on && o.pay.kindOn(Kind.SLAB) && !Slab.off && Slab.open()) {
             if (o.window == null) o.window = Window.make(o);
             if (o.window != null && o.window.start(entities)) o.active = o.window;
@@ -155,7 +133,7 @@ public final class Ordered {
         if (w != null) w.before(e);
     }
 
-    /** After the loop: drains or cancels this owner's batches; only then may native memory be freed. */
+    /** Ends the loop and drains or cancels active batches so native memory can be reclaimed. */
     public static void loopEnd(Object owner) {
         if (OrderedFlag.ON) {
             Owner o = CURRENT.get();
@@ -180,14 +158,12 @@ public final class Ordered {
         if (WorldHash.ON && owner instanceof ServerLevel level) WorldHash.tick(level);
     }
 
-    /** Runs a whole loop: {@code forEach} walks the entities in their order and {@code tick} ticks each (regions off, cells remainder). */
     public static void walk(Object owner, Consumer<Consumer<Entity>> forEach, Consumer<Entity> tick) {
         if (!OrderedFlag.ON) {
             forEach.accept(tick);
             loopEnd(owner);
             return;
         }
-        // The snapshot is only taken when a window wants it (a crowded owner on an on tick).
         Iterable<Entity> snapshot = () -> {
             java.util.List<Entity> all = new java.util.ArrayList<>();
             forEach.accept(all::add);
@@ -204,7 +180,6 @@ public final class Ordered {
         }
     }
 
-    /** The slab of {@code e} while {@code e} ticks on this thread, or null (use the original). */
     public static Slab slab(Entity e) {
         if (!OrderedFlag.ON) return null;
         Owner o = CURRENT.get();
@@ -212,7 +187,6 @@ public final class Ordered {
         return w == null ? null : w.slab(e);
     }
 
-    /** {@link #slab} only when the current owner's pay model allows kind SLAB now: one thread-local lookup for both tests. */
     static Slab slabIfOn(Entity e) {
         Owner o = CURRENT.get();
         if (o == null || !o.pay.kindOn(Kind.SLAB)) return null;
@@ -220,27 +194,23 @@ public final class Ordered {
         return w == null ? null : w.slab(e);
     }
 
-    /** Whether the kind may be used now on this thread (switch, kind flag, pay model of the current owner). */
     public static boolean kindOn(Kind k) {
         if (!OrderedFlag.ON) return false;
         Owner o = CURRENT.get();
-        // Outside an owner's loop (chunk phase, the window) only the switch and the kind flag decide.
         return o == null ? OrderedFlag.kind(k) : o.pay.kindOn(k);
     }
 
-    /** The pay model of the loop that runs on this thread now, or null; for use sites that count hits, misses and time. */
     public static PayModel pay() {
         if (!OrderedFlag.ON) return null;
         Owner o = CURRENT.get();
         return o == null ? null : o.pay;
     }
 
-    /** True while this thread gathers inputs for precomputation; the random guard (audit) throws on a draw then. */
+    /** True while gathering precompute inputs; audit random guards throw if RNG is drawn during this window. */
     public static boolean inPrecompute() {
         return PRECOMPUTE.get()[0];
     }
 
-    /** Sets the flag for {@link #inPrecompute()}; the caller resets it in a finally block. */
     public static void precompute(boolean on) {
         PRECOMPUTE.get()[0] = on;
     }

@@ -10,16 +10,13 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import rustcore.region.Phase;
 
-/**
- * What rustcore does at the events of the server. Loader-free: rustcore.loader.forge.RustCoreForge calls it from Forge's events,
- * the mixins in rustcore.mixin.fabric call it on Fabric at the same places of the game.
- */
+/** Loader-agnostic server lifecycle hooks called from Forge events or Fabric mixins. */
 public final class RustCore {
     public static final Logger LOG = LoggerFactory.getLogger("ruby");
 
     private RustCore() {}
 
-    /** Forge: ServerAboutToStartEvent. On the server thread, before the levels load. */
+    /** Called on the Server thread before levels load. */
     public static void start() {
         RubyProperties.warnLegacy(LOG::warn);
         SettledFluids.start(Thread.currentThread());
@@ -30,12 +27,11 @@ public final class RustCore {
         Phase.start();
     }
 
-    /** Forge: ServerStartedEvent. Fabric: right after initServer in runServer. */
     public static void started(MinecraftServer server) {
         rustcore.free.RuntimeDetect.onServerStarted(server);
     }
 
-    /** Forge: RegisterCommandsEvent. Switches the mob search and the path search while the server runs, so that both can be compared on the same mobs. */
+    /** Registers /ruby runtime control and diagnostic commands. */
     public static void commands(CommandDispatcher<CommandSourceStack> dispatcher) {
         var root = Commands.literal("ruby").requires(Commands.hasPermission(Commands.LEVEL_OWNERS));
         for (Mode mode : Mode.values()) {
@@ -46,7 +42,6 @@ public final class RustCore {
         }
         for (Phase.Mode mode : Phase.Mode.values()) root.then(Commands.literal("region").then(Commands.literal(mode.name().toLowerCase(Locale.ROOT)).executes(c -> Phase.ask(mode, c.getSource()))));
         root.then(Commands.literal("region").then(Commands.literal("status").executes(c -> Phase.status(c.getSource()))));
-        // Census of entities and items (rustcore.cells.Census), and the last report of the cells.
         root.then(Commands.literal("cells").then(Commands.literal("census").then(Commands.argument("name", StringArgumentType.word())
             .executes(c -> census(c.getSource(), StringArgumentType.getString(c, "name"), false)))));
         root.then(Commands.literal("cells").then(Commands.literal("compare").then(Commands.argument("name", StringArgumentType.word())
@@ -60,7 +55,6 @@ public final class RustCore {
             LOG.info(rustcore.cells.Cells.last());
             return 1;
         })));
-        // -Druby.free.selftest=on: /ruby free stall|throw|throwstop|error, proofs of the region watchdog and of ISOLATE.
         if (rustcore.free.Free.ON) rustcore.free.SelfTest.register(root);
         root.then(Commands.literal("report").executes(c -> rustcore.free.RuntimeDetect.zipReportsCommand(c.getSource())));
         var ruby = dispatcher.register(root);
@@ -76,11 +70,9 @@ public final class RustCore {
         return 1;
     }
 
-    /** Forge: TagsUpdatedEvent. */
     public static void tags() {
-        // The tables belong to the server thread; another thread clearing them while the server runs breaks them.
+        // Tables belong to the server thread; ignore client-thread tag updates in singleplayer.
         if (PathSearch.otherThread()) {
-            // Singleplayer: the client's own tag updates come on the client thread every time; the server's arrive on its own thread.
             if (Platform.get().dedicatedServer()) LOG.warn("[ruby] tags changed on thread {} while the server runs; tables not cleared", Thread.currentThread().getName());
             else LOG.debug("[ruby] tags changed on thread {} while the server runs; tables not cleared", Thread.currentThread().getName());
             return;
@@ -89,7 +81,6 @@ public final class RustCore {
         PathSearch.tagsChanged();
     }
 
-    /** Forge: ServerTickEvent, phase END. */
     public static void tick(MinecraftServer server) {
         SettledFluids.report(false);
         Crowd.report(false);
@@ -99,7 +90,6 @@ public final class RustCore {
         Phase.tick(server);
     }
 
-    /** Forge: ServerStoppedEvent. */
     public static void stop() {
         rustcore.free.RuntimeDetect.flush();
         Phase.stop();

@@ -27,10 +27,7 @@ pub extern "system" fn Java_rustcore_NativeLib_abi(_env: *mut c_void, _class: *m
     ABI
 }
 
-/// Marks settled fluid positions in a request buffer. Returns 0, or a negative error code.
-///
-/// # Safety
-/// `address` must point to `length` bytes that nobody else uses during the call.
+/// Marks settled fluid positions in a request buffer. Returns 0 or a negative error code.
 #[no_mangle]
 pub unsafe extern "system" fn Java_rustcore_NativeLib_scan(
     _env: *mut c_void,
@@ -50,10 +47,7 @@ pub unsafe extern "system" fn Java_rustcore_NativeLib_scan(
     }
 }
 
-/// Finds the boxes that touch a search box. Returns their number, or a negative error code.
-///
-/// # Safety
-/// `table` must point to `6 * capacity` doubles and `out` to `rows` ints that nobody changes during the call.
+/// Finds boxes overlapping a query box. Returns count or a negative error code.
 #[no_mangle]
 pub unsafe extern "system" fn Java_rustcore_NativeLib_boxes(
     _env: *mut c_void,
@@ -91,13 +85,7 @@ thread_local! {
     static SCRATCH: std::cell::RefCell<path::Scratch> = std::cell::RefCell::new(path::Scratch::new());
 }
 
-/// Finds one path. Returns the number of nodes, plus 65536 if the target was reached; -2 when a
-/// section copy is missing (its place is then in `out`); -3 when Java must do it (`out` says why).
-/// `reads` gets the number of sections that were read (8 bytes), then one `path::Read` for each.
-///
-/// # Safety
-/// The addresses must point to a Request (1.20.1) or a Request1211 (starting with `path::HEADER_1211`), `states_len` states, `columns_len` column pointers and room
-/// for `path::MAX_PATH` nodes and for 1 + `path::MAX_READS` reads. Only the contents of sections may change during the call.
+/// Finds one path: returns node count (+ 65536 if reached), -2 if a section is missing, or -3 for Java fallback.
 #[no_mangle]
 pub unsafe extern "system" fn Java_rustcore_NativeLib_path(
     _env: *mut c_void,
@@ -157,22 +145,17 @@ pub unsafe extern "system" fn Java_rustcore_NativeLib_path(
     }
 }
 
-/// The size of a request, so that Java can check its own layout: the one of 1.20.1.
 #[no_mangle]
 pub extern "system" fn Java_rustcore_NativeLib_pathRequestSize(_env: *mut c_void, _class: *mut c_void) -> i32 {
     std::mem::size_of::<path::Request>() as i32
 }
 
-/// The size of a request of 1.21.1 (`path::Request1211`, with the 1.21.1 path rules). A library without it has only the 1.20.1 rules.
 #[no_mangle]
 pub extern "system" fn Java_rustcore_NativeLib_pathRequestSize1211(_env: *mut c_void, _class: *mut c_void) -> i32 {
     std::mem::size_of::<path::Request1211>() as i32
 }
 
-/// Reads the terrain formulas of a dimension. Returns a handle that stays valid until `terrainFree`, or 0.
-///
-/// # Safety
-/// `words` must point to `length` longs that nobody changes during the call.
+/// Loads terrain density formulas for a dimension; returns a handle valid until `terrainFree`, or 0.
 #[no_mangle]
 pub unsafe extern "system" fn Java_rustcore_NativeLib_terrainLoad(_env: *mut c_void, _class: *mut c_void, words: i64, length: i32) -> i64 {
     if words == 0 || words % 8 != 0 || length <= 0 {
@@ -186,10 +169,7 @@ pub unsafe extern "system" fn Java_rustcore_NativeLib_terrainLoad(_env: *mut c_v
     }
 }
 
-/// Frees what `terrainLoad` returned. 0 is ignored.
-///
-/// # Safety
-/// `program` must come from `terrainLoad`, be freed only once, and nobody may use it during or after the call.
+/// Frees a handle returned by `terrainLoad` (0 is ignored).
 #[no_mangle]
 pub unsafe extern "system" fn Java_rustcore_NativeLib_terrainFree(_env: *mut c_void, _class: *mut c_void, program: i64) {
     if program != 0 {
@@ -198,10 +178,7 @@ pub unsafe extern "system" fn Java_rustcore_NativeLib_terrainFree(_env: *mut c_v
     }
 }
 
-/// The value of a formula at one block. NaN after a failure.
-///
-/// # Safety
-/// `program` must come from `terrainLoad`.
+/// Evaluates a terrain formula at one block (returns NaN on failure).
 #[no_mangle]
 pub unsafe extern "system" fn Java_rustcore_NativeLib_terrainAt(
     _env: *mut c_void,
@@ -221,12 +198,7 @@ pub unsafe extern "system" fn Java_rustcore_NativeLib_terrainAt(
     catch_unwind(AssertUnwindSafe(|| program.at(node as u32, [x, y, z], area))).unwrap_or(f64::NAN)
 }
 
-/// The values of a formula at `count` blocks. With `step` 0, `points` holds x, y and z of each block; otherwise it
-/// holds only those of the first one and each next block is `step` higher. Returns 0, or a negative error code.
-///
-/// # Safety
-/// `program` must come from `terrainLoad`. `points` must hold the ints described above and `out` must have room for
-/// `count` doubles; nobody else may use them during the call.
+/// Evaluates a terrain formula at `count` blocks (explicit points if `step == 0`, else vertical column).
 #[no_mangle]
 pub unsafe extern "system" fn Java_rustcore_NativeLib_terrainFill(
     _env: *mut c_void,
@@ -268,11 +240,7 @@ pub unsafe extern "system" fn Java_rustcore_NativeLib_terrainFill(
     }
 }
 
-/// The highest block from `top` down to `bottom`, in steps of `step`, where a formula is above `limit`.
-/// Returns `i32::MAX` if there is none, as the original does, and `i32::MIN` after a failure.
-///
-/// # Safety
-/// `program` must come from `terrainLoad`.
+/// Finds the highest y from `top` down to `bottom` by `step` where a formula exceeds `limit` (`i32::MAX` if none).
 #[no_mangle]
 pub unsafe extern "system" fn Java_rustcore_NativeLib_terrainHighest(
     _env: *mut c_void,
@@ -299,21 +267,13 @@ pub unsafe extern "system" fn Java_rustcore_NativeLib_terrainHighest(
     found.map_or(i32::MIN, |y| y.unwrap_or(i32::MAX))
 }
 
-// --- Ordered parallel, part B ------------------------------------------------------------
 
-/// `NativeLib.lookAbi()`: the layout version of `look` batches.
 #[no_mangle]
 pub extern "system" fn Java_rustcore_NativeLib_lookAbi(_env: *mut c_void, _class: *mut c_void) -> i64 {
     look::LOOK_ABI
 }
 
-/// Fills the items of one batch. Returns 0, or a negative status for the whole batch
-/// (-1 also for a null or unaligned argument, -5 when the batch itself failed; items not reached keep status -1).
-/// Any thread, at the same time as other `look` and `path` calls.
-///
-/// # Safety
-/// `batch` must point to a batch as in docs/ordered-abi.md whose addresses stay valid during the call, and
-/// `states` to `states_len` states. Only the contents of sections may change during the call.
+/// Evaluates a look-ahead batch concurrently from any thread; returns 0 or a negative batch status.
 #[no_mangle]
 pub unsafe extern "system" fn Java_rustcore_NativeLib_look(_env: *mut c_void, _class: *mut c_void, batch: i64, states: i64, states_len: i32) -> i32 {
     if batch == 0 || batch % 8 != 0 || states == 0 || states % 8 != 0 || states_len < 1 {
@@ -327,8 +287,6 @@ pub unsafe extern "system" fn Java_rustcore_NativeLib_look(_env: *mut c_void, _c
     // SAFETY: the caller's promise.
     catch_unwind(AssertUnwindSafe(|| unsafe { look::run(batch as *mut look::Header, states, &mut find) })).unwrap_or(-5)
 }
-
-// --- end of ordered parallel -----------------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {

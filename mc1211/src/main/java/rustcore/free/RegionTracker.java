@@ -12,36 +12,46 @@ import rustcore.mixin.free.ChunkCacheAccess;
 import rustcore.mixin.free.ChunkMapAccess;
 import rustcore.mixin.free.TrackedAccess;
 
-/**
- * The entity tracker (ChunkMap.tick()) cut by region: at the start of the phase every tracker entry goes to the region that owns its
- * entity; each region then runs the original body for its own entries. Players that changed section are then shown to all entries,
- * as the original does after its first walk. Entries of VOID run at the end of the phase.
- */
+/** Partitions ChunkMap.tick() entity tracking by region so each region ticks its own entries;
+ * players that change sections are broadcast to all entries in the window to match vanilla. */
 final class RegionTracker {
     private RegionTracker() {}
 
     static void bucket(FreeLevel fl) {
-        for (RegionData d : fl.all()) d.tracked.clear();
+        List<RegionData> regions = fl.all();
+        if (!WindowDelta.ON) for (RegionData d : regions) d.tracked.clear();
         ChunkMapAccess chunks = (ChunkMapAccess) fl.level.getChunkSource().chunkMap;
         // Stationary players can change view distance. Refresh once while all workers are parked.
         for (ServerPlayer player : chunks.rustcore$playerMap().getAllPlayers()) chunks.rustcore$updateChunkTracking(player);
         Int2ObjectMap<?> map = chunks.rustcore$entityMap();
-        for (Object o : map.values()) owner(fl, ((TrackedAccess) o).rustcore$entity()).tracked.add(o);
+        if (!WindowDelta.ON) {
+            for (Object o : map.values()) owner(fl, ((TrackedAccess) o).rustcore$entity()).tracked.add(o);
+            return;
+        }
+        // Keep the authoritative map encounter order and tick-list owner check.
+        fl.windowOwners.begin(fl);
+        for (RegionData d : regions) d.trackerWrite = 0;
+        for (Object o : map.values()) {
+            RegionData d = owner(fl, ((TrackedAccess) o).rustcore$entity(), fl.windowOwners);
+            WindowDelta.write(d.tracked, d.trackerWrite++, o);
+        }
+        for (RegionData d : regions) WindowDelta.end(d.tracked, d.trackerWrite);
     }
 
-    /**
-     * R14: with region threads an entry belongs to the region whose tick list has its entity (the one that ticks it), else to the region
-     * of its position, as before.
-     */
+    /** Returns the owning region: in threaded mode the entity's tick-list zone, otherwise its position zone. */
     static RegionData owner(FreeLevel fl, Entity e) {
+        return owner(fl, e, null);
+    }
+
+    private static RegionData owner(FreeLevel fl, Entity e, WindowDelta.Owners owners) {
         if (Global.THREADS) {
             RegionData z = ((FreeEntity) e).rustcore$zone();
             if (z != null && z.fl == fl) return z;
         }
-        return fl.zoneOf(e);
+        return owners == null ? fl.zoneOf(e) : owners.at(e);
     }
 
-    /** R14: on a region thread the entry moves with its entity (FreeLevel.transfer, which already holds the target region). */
+    /** Moves a tracker entry alongside its entity transfer; caller must hold the target region. */
     static void follow(FreeLevel fl, Entity e, RegionData from, RegionData to) {
         if (!Threads.onRegionThread()) return;
         Object o = ((ChunkMapAccess) fl.level.getChunkSource().chunkMap).rustcore$entityMap().get(e.getId());
@@ -57,14 +67,12 @@ final class RegionTracker {
         List<ServerPlayer> all = fl.level.players();
         List<ServerPlayer> moved = null;
         boolean own = Threads.onRegionThread();
-        // R14F: on a region thread walk a copy. A stopAll inside sendChanges (map data) can pause this walk while another region's
-        // transfer enters d (Gate.breakCircle) and follow() changes d.tracked; entries that moved in meanwhile already ran this tick.
+        // Copy on region threads: stopAll inside sendChanges can let another region's transfer
+        // mutate d.tracked via follow().
         for (Object o : own ? new ArrayList<>(d.tracked) : d.tracked) {
             TrackedAccess t = (TrackedAccess) o;
             Entity e = t.rustcore$entity();
-            // Gone from tracking since the phase began: the original would not see it any more.
             if (map.get(e.getId()) != o) continue;
-            // R14: an entity listed by another region is ticked by that region's thread; its entry is not ours to run.
             if (own) {
                 RegionData z = ((FreeEntity) e).rustcore$zone();
                 if (z != null && z != d) continue;
@@ -82,8 +90,6 @@ final class RegionTracker {
             if (changed || e.needsSync || dm.inEntityTickingRange(now.chunk().toLong())) t.rustcore$serverEntity().sendChanges();
         }
         if (Threads.onRegionThread()) {
-            // Part 1e: the entries stay until the window buckets them again (a region may tick more than once between windows), and
-            // all entries of the level, which belong to other regions, see the moved players in the window.
             if (moved != null) fl.movedPlayers.addAll(moved);
             return;
         }
@@ -91,7 +97,7 @@ final class RegionTracker {
         if (moved != null) for (Object o : map.values()) ((TrackedAccess) o).rustcore$updatePlayers(moved);
     }
 
-    /** Part 1e, in the window: players that changed section in a region tick are shown to all tracker entries, as the original does. */
+    /** Broadcasts players that changed section during region ticks to all tracker entries in the window. */
     static void showMoved(FreeLevel fl) {
         if (fl.movedPlayers.isEmpty()) return;
         List<ServerPlayer> moved = new ArrayList<>();

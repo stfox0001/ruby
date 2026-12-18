@@ -26,18 +26,13 @@ import rustcore.mixin.NormalNoiseAccess;
 import rustcore.mixin.PerlinNoiseAccess;
 import rustcore.mixin.SimplexNoiseAccess;
 
-/**
- * Translates the formulas of one dimension for density.rs. Only the original types are translated, all of them from data,
- * so formulas of mods and data packs need no rules of their own. Other types stay in Java, with their parts in Rust.
- */
+/** Translates vanilla DensityFunction graphs into bytecode for density.rs;
+ * unknown or mod-overridden types stay in Java with their subtrees in Rust. */
 final class TerrainProgram {
-    /** How the original samples a formula, because its caches depend on that. */
+    /** Sampling context used to determine which vanilla caches can be translated. */
     enum Use {
-        /** Blocks one by one. */
         SINGLE,
-        /** The corners of the cells, for interpolation. */
         CORNERS,
-        /** All blocks of a cell, where cache_once may return the value of another block. */
         CELL
     }
 
@@ -65,7 +60,6 @@ final class TerrainProgram {
     private final Map<Integer, Info> nodes = new HashMap<>(), splines = new HashMap<>();
     private final Map<Object, Integer> noises = new IdentityHashMap<>();
     private final Map<DensityFunction, Integer> withOnce = new IdentityHashMap<>(), withoutOnce = new IdentityHashMap<>();
-    /** The cache_2d that a flat_cache fills when the NoiseChunk is made, see {@link #fillers}. */
     private final Set<DensityFunction> filled = new HashSet<>();
 
     long[] words() {
@@ -80,12 +74,11 @@ final class TerrainProgram {
         return nodes.get(node).flat;
     }
 
-    /** Whether the formula contains noise. Without it, Java is faster than the way to Rust. */
     boolean heavy(int node) {
         return nodes.get(node).heavy;
     }
 
-    /** The number of the formula in Rust, or -1 if a part of it has to stay in Java. */
+    /** Returns the Rust node ID for a density function, or -1 if it must stay in Java. */
     int node(DensityFunction f, Use use) {
         Map<DensityFunction, Integer> done = use == Use.CELL ? withoutOnce : withOnce;
         Integer old = done.get(f);
@@ -104,7 +97,7 @@ final class TerrainProgram {
         if (f instanceof DensityFunctions.Constant c) return constant(c.value());
         if (f == DensityFunctions.BlendAlpha.INSTANCE) return constant(1);
         if (f == DensityFunctions.BlendOffset.INSTANCE) return constant(0);
-        // Nothing is blended, because chunks next to old terrain are left to the original.
+        // Blending is skipped because chunks bordering old terrain fall back to vanilla.
         if (f instanceof DensityFunctions.BlendDensity b) return node(b.input(), use);
         if (f instanceof DensityFunctions.Marker m) {
             return switch (m.type()) {
@@ -113,12 +106,10 @@ final class TerrainProgram {
                     yield a == NO ? NO : node(35, info(a).tall, true, info(a).heavy, a);
                 }
                 case Cache2D -> {
-                    // A new NoiseChunk.Cache2D returns 0 at block column (1875066, 1875066) until it is asked elsewhere
-                    // (ChunkPos.INVALID_CHUNK_POS); Rust has no such start. It is never seen when a flat_cache fills it first.
+                    // Skip Cache2D unless pre-filled by FlatCache, since vanilla's uninitialized Cache2D returns 0 at INVALID_CHUNK_POS.
                     if (!filled.contains(unwrapped(m))) yield NO;
-                    // Translated the same for every use, like the part in Terrain.Builder.rebuild: equal markers share one cache.
                     int a = node(m.wrapped(), Use.CELL);
-                    // Otherwise it returns the height that was asked for first.
+                    // Reject y-dependent Cache2D because vanilla caches whichever height is sampled first.
                     yield a == NO || info(a).tall ? NO : node(36, false, info(a).flat, info(a).heavy, a);
                 }
                 case CacheOnce -> use == Use.CELL ? NO : node(m.wrapped(), use);
@@ -130,9 +121,8 @@ final class TerrainProgram {
             return a == NO ? NO : of(m.specificType() == DensityFunctions.MulOrAdd.Type.MUL ? 31 : 32, a, bits(m.argument()));
         }
         if (f instanceof DensityFunctions.Ap2 t) {
-            // NoiseChunk unwraps holders, and Ap2.mapAll then makes a MulOrAdd of a constant (TwoArgumentSimpleFunction.create).
+            // Match NoiseChunk folding constant ADD/MUL into MulOrAdd, rejecting if mods altered those classes.
             if (t.type() == DensityFunctions.TwoArgumentSimpleFunction.Type.ADD || t.type() == DensityFunctions.TwoArgumentSimpleFunction.Type.MUL) {
-                // Then the chunk runs a MulOrAdd and a Constant, so a mod must not have changed those either.
                 boolean constant = bare(t.argument1()) instanceof DensityFunctions.Constant || bare(t.argument2()) instanceof DensityFunctions.Constant;
                 if (constant && Foreign.in(DensityFunctions.MulOrAdd.class, DensityFunctions.Constant.class)) return NO;
                 int op = t.type() == DensityFunctions.TwoArgumentSimpleFunction.Type.MUL ? 31 : 32;
@@ -217,11 +207,8 @@ final class TerrainProgram {
         return NO;
     }
 
-    /**
-     * Notes the cache_2d that are the direct part of a flat_cache. NoiseChunk makes all formulas when it starts, and a
-     * flat_cache then asks its part at the corner columns of the chunk (multiples of 4), so the shared Cache2D never shows
-     * its start value. Equal markers share one Cache2D in a NoiseChunk.
-     */
+    /** Records Cache2D markers directly wrapped by FlatCache, which NoiseChunk pre-fills at chunk corners
+     * so their uninitialized sentinel value is never observed. */
     void fillers(NoiseRouter r) {
         r.mapAll(f -> {
             if (f instanceof DensityFunctions.Marker m && m.type() == DensityFunctions.Marker.Type.FlatCache
@@ -230,12 +217,10 @@ final class TerrainProgram {
         });
     }
 
-    /** `f` as NoiseChunk compares it: without registry references. */
     private static DensityFunction unwrapped(DensityFunction f) {
         return f.mapAll(p -> p instanceof DensityFunctions.HolderHolder h ? h.function().value() : p);
     }
 
-    /** `f` without the registry references around it, as NoiseChunk sees it. */
     private static DensityFunction bare(DensityFunction f) {
         while (f instanceof DensityFunctions.HolderHolder h) f = h.function().value();
         return f;
@@ -253,7 +238,6 @@ final class TerrainProgram {
         return new Info(a.tall || b.tall, a.flat || b.flat, a.heavy || b.heavy);
     }
 
-    /** Writes a record once; `counter` is the list in Rust that it goes to. */
     private int write(int counter, long... words) {
         return known.computeIfAbsent(new Words(words), w -> {
             for (long word : words) out.add(word);
@@ -274,7 +258,6 @@ final class TerrainProgram {
         return node(16, false, false, false, bits(v));
     }
 
-    /** An operation whose only part is `a`, followed by numbers; or by `b` for those with two parts. */
     private int of(int op, int a, long... more) {
         Info i = info(a);
         if (op >= 27 && op <= 30) i = join(i, info((int) more[0]));

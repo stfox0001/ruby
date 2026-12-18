@@ -8,22 +8,13 @@ import java.util.Properties;
 
 /** Fixed at startup, because shadow mode needs extra mixins. */
 public enum Mode {
-    /** Original behaviour, only timed. */
     OFF,
-    /** Skips settled fluid ticks, tested in Java. */
     JAVA,
-    /** Skips settled fluid ticks, tested in Rust. */
     RUST,
-    /** Skips nothing. Runs every original tick and checks both tests against it. */
     SHADOW;
 
-    /** -Druby.mode=... wins over config/ruby.properties. */
     public static final Mode CURRENT = read();
 
-    /**
-     * The mode of one feature (fluid, crowd, path, terrain, steps): -Druby.<feature>=off|java|rust, to compare Rust and Java one feature
-     * at a time. It can only lower the feature below -Druby.mode (rust to java or off), never raise it, and shadow ignores it.
-     */
     public static Mode feature(String name) {
         String value = System.getProperty(rustcore.RubyProperties.key("ruby." + name));
         if (value == null || CURRENT == SHADOW) return CURRENT;
@@ -36,11 +27,6 @@ public enum Mode {
         }
     }
 
-    /**
-     * shadow is a developer check (both the original and the Rust result are computed and compared) and only -Druby.mode=shadow starts it.
-     * The mode file offers off, java and rust; a file that says shadow (older versions wrote mode=shadow as their default) runs rust and is
-     * rewritten to mode=rust once, with one line in the log.
-     */
     private static Mode read() {
         String value = System.getProperty(rustcore.RubyProperties.key("ruby.mode"));
         if (value != null) {
@@ -95,7 +81,6 @@ public enum Mode {
             Object loader = c.getMethod("getInstance").invoke(null);
             if (c.getMethod("getGameDir").invoke(loader) instanceof Path p) return p;
         } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
-            // not Fabric
         }
         return Path.of("");
     }

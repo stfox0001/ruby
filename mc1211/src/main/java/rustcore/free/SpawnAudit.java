@@ -23,15 +23,12 @@ import org.objectweb.asm.tree.VarInsnNode;
 public final class SpawnAudit {
     private SpawnAudit() {}
 
-    /** Problems found; empty when the audited methods are the originals. Written by the class loading thread, read later. */
     private static final StringBuilder PROBLEMS = new StringBuilder();
-    /** Runtime names: DistanceManager.hasPlayersNearby, and the one anyPlayerCloseEnoughForSpawning tests first. */
     private static volatile String nearbyName, firstCallName;
-    /** Internal names: the owner of that first call, ChunkMap and DistanceManager as the running game names them. */
     private static volatile String firstCallOwner, chunkMapName, distanceName;
     private static volatile boolean chunkMapSeen, distanceSeen, levelSeen;
 
-    /** From the mixin plugin, for every mixin of ours once all mixins of the target are in. */
+    /** Called by the mixin plugin after all mixins on a target class are applied. */
     public static void applied(String mixin, ClassNode node) {
         try {
             if (mixin.endsWith(".mixin.free.ChunkMapAccess")) {
@@ -75,14 +72,13 @@ public final class SpawnAudit {
         }
     }
 
-    /** Null when the pre-filter is exact; else why not. Call after the level classes are loaded (FreeLevel is made in ServerLevel's constructor). */
+    /** Returns null if the prefilter is exact, or the refusal reason; call after level classes load. */
     public static synchronized String refusal() {
         if (!chunkMapSeen || !distanceSeen || !levelSeen) return "classes not audited (ChunkMap " + chunkMapSeen + ", DistanceManager " + distanceSeen + ", ServerLevel " + levelSeen + ")";
         if (PROBLEMS.length() > 0) return PROBLEMS.toString().trim();
         if (nearbyName == null || !nearbyName.equals(firstCallName))
             return "anyPlayerCloseEnoughForSpawning does not begin with the hasPlayersNearby test (" + firstCallName + " against " + nearbyName + ")";
-        // The test must be on the DistanceManager (as declared) or on ChunkMap's own DistanceManager subclass (the field's type), which
-        // vanilla does not give its own hasPlayersNearby; any other owner is another method of the same name.
+        // Owner must be DistanceManager or ChunkMap's inner DistanceManager subclass.
         String owner = firstCallOwner;
         if (owner == null || !(owner.equals(distanceName) || chunkMapName != null && owner.startsWith(chunkMapName + "$")))
             return "anyPlayerCloseEnoughForSpawning tests " + owner + "." + firstCallName + ", not DistanceManager " + distanceName;
@@ -93,7 +89,6 @@ public final class SpawnAudit {
         PROBLEMS.append(p).append("; ");
     }
 
-    /** The target an invoker calls (its only method call). */
     private static MethodInsnNode invoked(ClassNode node, String invoker) {
         for (MethodNode m : node.methods) {
             if (!m.name.equals(invoker)) continue;
@@ -107,7 +102,7 @@ public final class SpawnAudit {
         return null;
     }
 
-    /** No overwrite (MixinMerged on the method), no lambda, no call into a handler or other mixin-made method. */
+    /** Returns true if the method has no MixinMerged overwrite, invokedynamic, or mixin handler calls. */
     private static boolean original(MethodNode m, String what) {
         if (m.visibleAnnotations != null) for (AnnotationNode a : m.visibleAnnotations) {
             if (a.desc.endsWith("/MixinMerged;")) {
@@ -192,7 +187,6 @@ public final class SpawnAudit {
         return i instanceof MethodInsnNode c && c.owner.equals(chunkPos) && c.desc.equals("()J");
     }
 
-    /** Before {@code end}, local {@code var} is stored once, right after a ChunkPos.toLong() call, and by nothing else. */
     private static boolean storedFromToLong(MethodNode m, AbstractInsnNode end, int var, String chunkPos) {
         boolean found = false;
         for (AbstractInsnNode i = m.instructions.getFirst(); i != null && i != end; i = i.getNext()) {
@@ -205,7 +199,6 @@ public final class SpawnAudit {
         return found;
     }
 
-    /** The next instruction that is not a label, line number or frame. */
     private static AbstractInsnNode real(AbstractInsnNode i) {
         while (i != null && i.getOpcode() < 0) i = i.getNext();
         return i;

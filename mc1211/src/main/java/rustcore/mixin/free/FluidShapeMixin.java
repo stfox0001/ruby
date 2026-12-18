@@ -15,21 +15,9 @@ import org.spongepowered.asm.mixin.injection.Redirect;
 import rustcore.free.Global;
 import rustcore.free.Threads;
 
-/**
- * C7 (plan section 6, LEAF row "fluid shapes"): the shape cache of each FlowingFluid is a plain IdentityHashMap that every level and every
- * region thread fills. When the region threads start (rustcore.free.Global, the start of free regions) it is swapped for a ConcurrentHashMap
- * with the same content. That keeps the identity keys: FluidState
- * is final and neither it nor StateHolder overrides equals or hashCode (vanilla, Fabric and the Forge patches), so equals is ==.
- * A hit is a plain get, without a lock; ConcurrentHashMap orders the put of a shape before every get that sees it.
- *
- * <p>A miss computes the shape outside any lock, because it reads the block above (a chunk access may wait for the Server thread), and not
- * with ConcurrentHashMap.computeIfAbsent, which would hold a bin lock during that read (and throws on a nested fill of the same bin).
- * Then putIfAbsent: the first shape put in wins, as with computeIfAbsent in some serial order.
- *
- * <p>If another mod put its own map into the field, it is left there and its reads and writes take the LEAF lock as before. Until the
- * region threads start (and on a server where they never start, or in single player) the map stays the original IdentityHashMap and the
- * original call runs unchanged.
- */
+/** Shares fluid shapes by identity; final FluidState retains identity equals and hashCode.
+ * Compute misses before publishing with putIfAbsent: a block read may wait for a chunk, so it must not hold a map bin or LEAF lock. Guard
+ * foreign maps with LEAF and leave the pre-start path unchanged. */
 @Mixin(FlowingFluid.class)
 abstract class FluidShapeMixin implements rustcore.free.SafeShapes {
     @Shadow

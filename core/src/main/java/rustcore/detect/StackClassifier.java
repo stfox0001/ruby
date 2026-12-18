@@ -3,10 +3,7 @@ package rustcore.detect;
 import java.util.ConcurrentModificationException;
 import java.util.NoSuchElementException;
 
-/**
- * Classifies exceptions thrown on region threads and identifies the first non-Minecraft / non-loader / non-Ruby frame
- * along with its mod ID and jar filename. Pure Java (no Minecraft or loader classes).
- */
+/** Classifies region-thread exceptions and attributes them to the first non-Minecraft/loader/Ruby stack frame. */
 public final class StackClassifier {
     private StackClassifier() {}
 
@@ -33,10 +30,8 @@ public final class StackClassifier {
     }
 
     public interface MixinResolver {
-        /** Returns the mixin class name merged into {@code targetClass.methodName}, or null. */
         String mixinClassOf(String targetClass, String methodName);
 
-        /** Returns the mod ID embedded in a Fabric Mixin merged method name, or null. */
         String modIdInMethodName(String methodName);
 
         MixinResolver NONE = new MixinResolver() {
@@ -45,10 +40,7 @@ public final class StackClassifier {
         };
     }
 
-    /**
-     * Returns true if {@code t} is a typical concurrency-related exception on a region thread
-     * (never true for VM errors, linkage errors, or Ruby's own invariant IllegalStateExceptions).
-     */
+    /** True for likely concurrency exceptions (excludes VM/linkage errors and rustcore IllegalStateExceptions). */
     public static boolean isConcurrencyError(Throwable t) {
         if (t == null) return false;
         for (Throwable c = t, prev = null; c != null && c != prev; prev = c, c = c.getCause()) {
@@ -72,13 +64,9 @@ public final class StackClassifier {
         return false;
     }
 
-    /**
-     * Unwraps wrapper exceptions (such as Minecraft's ReportedException, or RuntimeException with a concurrency cause)
-     * to return the root concurrency exception, or the original throwable if none in the chain matches.
-     */
+    /** Unwraps wrapper exceptions (e.g. ReportedException) to find the root concurrency exception. */
     public static Throwable unwrap(Throwable t) {
         if (t == null) return null;
-        // First check if a cause is a known concurrency error when the outer wrapper is a generic/ReportedException.
         for (Throwable c = t, prev = null; c != null && c != prev; prev = c, c = c.getCause()) {
             if (c instanceof VirtualMachineError || c instanceof LinkageError || c instanceof ThreadDeath) return c;
             String name = c.getClass().getName();
@@ -88,7 +76,6 @@ public final class StackClassifier {
         return t;
     }
 
-    /** True for classes belonging to Java, Minecraft, Forge, Fabric, NeoForge, Mixin, Ruby, or standard libraries. */
     public static boolean isSkippedClass(String className) {
         if (className == null || className.isEmpty()) return true;
         return className.startsWith("java.")
@@ -114,10 +101,7 @@ public final class StackClassifier {
                 || className.startsWith("oshi.");
     }
 
-    /**
-     * Inspects {@code t} and finds the first mod frame on its stack, mapping it to a mod ID and jar name.
-     * If no mod frame exists on the stack, returns a finding attributed to {@code "minecraft"} at the top non-JDK frame.
-     */
+    /** Finds the first mod frame on t's stack, falling back to "minecraft" at the top non-JDK frame. */
     public static Finding classify(Throwable t, ModResolver modResolver, MixinResolver mixinResolver) {
         Throwable root = unwrap(t);
         if (root == null) return null;
@@ -154,7 +138,6 @@ public final class StackClassifier {
                     root.getClass().getName(), root.getMessage(), stack, false);
         }
 
-        // No mod frame found: fall back to the top non-JDK frame (or top frame).
         StackTraceElement fallback = null;
         for (StackTraceElement f : stack) {
             String cls = f.getClassName();
@@ -176,7 +159,6 @@ public final class StackClassifier {
             try {
                 info = resolver.resolve(className, hintModId);
             } catch (RuntimeException ignored) {
-                // fall back below
             }
         }
         String modId = info != null && info.modId() != null && !info.modId().isBlank() ? info.modId() : hintModId;
@@ -185,13 +167,12 @@ public final class StackClassifier {
         return new ModInfo(modId, jar);
     }
 
-    /** Best-effort fallback mod ID derived from package name when the loader cannot map a class. */
+    /** Fallback mod ID guessed from package name when the loader cannot resolve a class. */
     public static String guessModIdFromClass(String className) {
         if (className == null || className.isEmpty()) return "unknown";
         String[] parts = className.split("\\.");
         if (parts.length >= 3 && (parts[0].equals("com") || parts[0].equals("net") || parts[0].equals("org")
                 || parts[0].equals("io") || parts[0].equals("me") || parts[0].equals("dev") || parts[0].equals("de"))) {
-            // e.g. com.simibubi.create.content... -> create; dev.architectury... -> architectury
             if (parts.length >= 4 && (parts[2].equals("mod") || parts[2].equals("mods") || parts[2].equals("mc"))) {
                 return parts[1].toLowerCase(java.util.Locale.ROOT);
             }
