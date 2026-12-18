@@ -12,6 +12,8 @@ Ruby splits the world into regions that tick on separate threads. Players who ar
 
 When one region gets busy, the other regions are affected much less than before, and a player exploring new land no longer freezes the whole server.
 
+![Two regions on the same server at the same moment: the home base runs at 20 TPS while a region with 1,100 entities runs at 4.7 TPS](docs/region-isolation.png)
+
 ## Installation
 
 Ruby is meant for multiplayer servers; in single player the difference is small.
