@@ -12,7 +12,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import rustcore.ordered.Colliders;
 
 /**
- * C2: collidable counts on EntitySection.add and remove (plan 5.1). Only with kind COLLIDERS (OrderedPlugin). Owner: part A.
+ * collidable counts on EntitySection.add and remove. Only with kind COLLIDERS (OrderedPlugin). 
  * The counts are changed by whoever adds or removes (the thread that owns the entity); Colliders keeps the per-level list.
  */
 @Mixin(EntitySection.class)

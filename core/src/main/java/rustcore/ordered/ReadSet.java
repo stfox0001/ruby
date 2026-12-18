@@ -1,22 +1,12 @@
 package rustcore.ordered;
 
-/**
- * What a precomputed answer read: up to {@link #MAX} (native copy address, version) pairs and the PathTable generation
- *. No locks, no allocation after construction.
- * Frozen interface. Owner: part A. Used by one thread at a time (the owner that checks it); filled before it is handed over
- * (the Claim's DONE store publishes it).
- *
- * <p>Why a check is exact: every writer of a copy stores the state, then a new version (unique for ever, see PathColumn), then
- * raises {@link BlockEpoch}. {@link #valid} reads the epoch first, then the versions. A change whose epoch raise came before that
- * first read has its version stored before it too, so the compare sees it. A change whose raise comes later moves the epoch away
- * from the value remembered here, so the next check compares again. Versions never repeat, so once a check failed the answer stays
- * unusable ({@code broken}) until {@link #clear}.
- */
+/** Records up to {@link #MAX} (native copy address, version) reads and a PathTable generation for lock-free validation.
+ * Writers store state, bump the monotonic version, then raise BlockEpoch; {@link #valid} reads BlockEpoch before
+ * comparing versions so any concurrent write is detected. Single-threaded after publication. */
 public final class ReadSet {
     public static final int MAX = 16;
     private static final long NEVER = -1, BROKEN = -2;
 
-    /** Reads the current version of a native copy (PathColumn on the game side, a fake in tests). */
     public interface Versions {
         long version(long copyAddress);
     }
@@ -25,9 +15,7 @@ public final class ReadSet {
     final long[] versions = new long[MAX];
     int size;
     long generation;
-    /** The BlockEpoch value of the last successful check, NEVER, or BROKEN. */
     long checkedAt = NEVER;
-    /** Checks that had to compare the versions, and those that found a change (for the pay model and tests). */
     long compared, changed;
 
     public void clear() {
@@ -36,7 +24,7 @@ public final class ReadSet {
         checkedAt = NEVER;
     }
 
-    /** False when full: the answer then must not be used. Adding makes the set unchecked again. */
+    /** Records a copy read; returns false and marks broken if full. */
     public boolean add(long copyAddress, long version) {
         if (size == MAX) {
             checkedAt = BROKEN;
@@ -69,12 +57,12 @@ public final class ReadSet {
         return generation;
     }
 
-    /** Marks the answer unusable until clear(), for example when its fill failed. */
+    /** Marks this read set permanently invalid until {@link #clear}. */
     public void broken() {
         checkedAt = BROKEN;
     }
 
-    /** True when nothing that was read has changed. One volatile load when no copy changed anywhere since the last check. */
+    /** Returns true if no recorded copy or table generation has changed; fast-paths on unchanged BlockEpoch. */
     public boolean valid(Versions now, long tableGeneration) {
         long epoch = BlockEpoch.now();
         long at = checkedAt;

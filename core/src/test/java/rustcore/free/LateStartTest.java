@@ -13,20 +13,7 @@ import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
-/**
- * The late install of free regions (mc1201 rustcore.free.LateStart, Global.activateIfReady). A world runs serially, as the original, for K
- * ticks; then everything it holds goes into VOID on VOID's fresh clock (the game time at the install) and every loaded section is added
- * through Land, whose moves bring it from VOID into the regions, as FreeLevel.added does. After that the regions tick in turn. Compared with
- * the same world run serially to the end and with a run that had regions from tick 0:
- * <ul>
- * <li>right after the install every thing and every scheduled tick sits in exactly one holder, with its trigger unchanged (VOID's clock and
- * the regions' clocks equal the game time then, so nothing shifts);
- * <li>every scheduled tick fires exactly once and at the same game time in all three runs, also across a later unload and reload of a
- * section, a section unloaded before the install and loaded after it, and a section loaded for the first time after it.
- * </ul>
- * {@link #lazyStep}: a chunk step queued before the server's loop exists (Global.wrap decides when the body runs) runs as a step once the
- * region threads run, and the violation counters see none; the same body run plainly is counted (the counters work).
- */
+/** Compares late region installation against serial and always-regionized runs, and verifies queued chunk steps bind at execution time. */
 final class LateStartTest {
     private static final int GRID = 40, SECTIONS = 60, MAX_DELAY = 40;
 
@@ -39,10 +26,8 @@ final class LateStartTest {
         lazyStep();
     }
 
-    /** One scheduled tick: id, trigger on the clock of whoever holds it now. */
     private record T(long id, long trigger) {}
 
-    /** The world's script, the same for all runs: which sections are loaded, when one unloads and reloads, and how ticks breed. */
     private static final class Script {
         final List<Long> initial = new ArrayList<>();
         final Map<Long, List<T>> initialTicks = new HashMap<>();
@@ -64,8 +49,6 @@ final class LateStartTest {
                 for (int i = 0, n = r.nextInt(3); i < n; i++) th.add(nextThing++);
                 initialThings.put(s, th);
             }
-            // Unload and reload of loaded sections at random times (each section at most once); a new section at a random time.
-            // Event: {kind, section}.
             Set<Long> moving = new HashSet<>();
             for (int i = 0; i < 8; i++) {
                 long s = initial.get(r.nextInt(initial.size()));
@@ -86,7 +69,6 @@ final class LateStartTest {
             }
         }
 
-        /** A fired tick with an even id schedules its child, with a delay that only depends on the parent. */
         static T child(T parent, long now) {
             if ((parent.id & 1) != 0) return null;
             return new T(mix(parent.id), now + 1 + (int) Math.floorMod(parent.id, MAX_DELAY));
@@ -100,11 +82,10 @@ final class LateStartTest {
         return z ^ (z >>> 31);
     }
 
-    /** The original: one clock (game time), every loaded section ticks once per tick in section order; unloaded ones keep delays. */
+    /** Reference serial model: single game-time clock; unloaded sections store delays. */
     private static final class Serial {
         final TreeMap<Long, List<T>> ticks = new TreeMap<>();
         final TreeMap<Long, List<Long>> things = new TreeMap<>();
-        /** Unloaded sections: delays, as LevelChunkTicks saves them (the disk). */
         final Map<Long, List<T>> disk = new HashMap<>();
         final Map<Long, List<Long>> diskThings = new HashMap<>();
         final Map<Long, Long> fired = new HashMap<>();
@@ -144,16 +125,14 @@ final class LateStartTest {
         }
     }
 
-    /** The regions: Land with VOID; Moves bring what VOID kept for a section into the region (FreeLevel.added), shifted between clocks. */
+    /** Regionized model: Land with VOID, shifting VOID ticks into regions on load. */
     private static final class Regions {
         final Steps steps = new Steps();
         final Gate gate;
         final Clock clock;
         final Land land;
-        /** What VOID keeps per section, on VOID's clock (the install moved the world here; FreeLevel's VOID RegionData). */
         final Map<Long, List<T>> voidTicks = new HashMap<>();
         final Map<Long, List<Long>> voidThings = new HashMap<>();
-        /** Sections unloaded before regions existed: their delays on the disk. */
         final Map<Long, List<T>> disk = new HashMap<>();
         final Map<Long, List<Long>> diskThings = new HashMap<>();
         long doubles;
@@ -177,7 +156,6 @@ final class LateStartTest {
             };
         }
 
-        /** A section loads: land, then what the disk has for it (as LevelChunkTicks.unpack on the owner's clock), or a fresh section. */
         void load(long s, List<T> fresh, List<Long> freshThings) {
             land.add(s);
             Region r = land.owner(s);
@@ -190,7 +168,6 @@ final class LateStartTest {
             else if (freshThings != null && p.things.isEmpty()) p.things.addAll(freshThings);
         }
 
-        /** Mode turn: the shared clock is the game time, then each region ticks once. */
         void tick(long now, Map<Long, Long> fired) {
             clock.sync(now, (int) now);
             for (Region r : land.regions()) {
@@ -209,7 +186,6 @@ final class LateStartTest {
     private static void world(long seed, int k, int ticks) {
         Script script = new Script(seed, ticks);
         String name = "late seed=" + seed + " K=" + k;
-        // 1. The original, to the end.
         Map<Long, Long> ref = new HashMap<>();
         Serial a = new Serial();
         for (long s : script.initial) a.load(s, script.initialTicks.get(s), script.initialThings.get(s));
@@ -217,7 +193,6 @@ final class LateStartTest {
             a.tick(t, ref);
             apply(script, t, a, null);
         }
-        // 2. Regions from tick 0.
         Map<Long, Long> early = new HashMap<>();
         Regions b = new Regions(0);
         for (long s : script.initial) b.load(s, script.initialTicks.get(s), script.initialThings.get(s));
@@ -225,7 +200,6 @@ final class LateStartTest {
             b.tick(t, early);
             apply(script, t, null, b);
         }
-        // 3. The original for K ticks, then the late install, then regions.
         Map<Long, Long> late = new HashMap<>();
         Serial c = new Serial();
         for (long s : script.initial) c.load(s, script.initialTicks.get(s), script.initialThings.get(s));
@@ -247,7 +221,6 @@ final class LateStartTest {
         }
         d.disk.putAll(c.disk);
         d.diskThings.putAll(c.diskThings);
-        // The land replay: every loaded section, in the order the chunk map gives (here: section order).
         for (long s : c.ticks.keySet()) d.load(s, null, null);
         check(d.voidTicks.isEmpty() && d.voidThings.isEmpty(), name + ": VOID holds nothing after the land replay");
         Map<Object, Integer> seenThings = new HashMap<>();
@@ -296,17 +269,13 @@ final class LateStartTest {
         }
     }
 
-    /**
-     * Global.wrap: the executor of a chunk body decides when the body runs. A body queued before the server's loop exists (no Global, no
-     * region threads) runs, once they run, as a step of its section through the gate, and touches its region only while it holds it.
-     */
+    /** Verifies chunk work queued before region startup runs as a gated step once regions are active. */
     static void lazyStep() throws Exception {
         AtomicReference<Sim> current = new AtomicReference<>();
         List<Runnable> chunkExecutor = new ArrayList<>();
         AtomicInteger asStep = new AtomicInteger(), plain = new AtomicInteger();
         Random rnd = new Random(7);
         long section = Land.key(3, 3);
-        // Queued before anything exists (protoChunkToFullChunk of a chunk loading at the late start, for example).
         for (int i = 0; i < 20; i++) {
             chunkExecutor.add(() -> {
                 Sim g = current.get();
@@ -343,7 +312,6 @@ final class LateStartTest {
             sim.window();
         }
         long violationsBefore = sim.violations.get(), overlapsBefore = sim.overlaps.get();
-        // The control: the same body run plainly on the Server thread while the region ticks is counted.
         sim.touch(sim.gate.server, sim.land.owner(section), rnd);
         long counted = sim.violations.get() - violationsBefore;
         sim.stop();

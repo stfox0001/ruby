@@ -8,15 +8,9 @@ import net.minecraft.world.entity.player.Player;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/**
- * Check 4 containment routes unsafe entity adds and tracker removals to the server thread.
- * In lockstep they run once all workers of this level have joined, before the next level.
- * Otherwise they run in the next window. Strict mode refuses the first failure or stops
- * the server on a failed second probe.
- */
+/** Routes unsafe region-thread entity adds and tracker removals to the server thread (at level barrier in lockstep, next window otherwise). */
 public final class Contain {
     private static final Logger LOG = LoggerFactory.getLogger("ruby");
-    /** -Druby.scan.check4: contain (default) or strict. */
     public static final boolean STRICT = "strict".equalsIgnoreCase(System.getProperty(rustcore.RubyProperties.key("ruby.scan.check4"), "contain").trim());
 
     private static volatile String why;
@@ -24,7 +18,6 @@ public final class Contain {
 
     private Contain() {}
 
-    /** Entity adds of region threads go to the Server thread from now on; logs once why. */
     public static synchronized void engage(String run, String failure, String mod) {
         if (why != null) return;
         why = run + ": " + failure;
@@ -48,7 +41,7 @@ public final class Contain {
         return handed;
     }
 
-    /** ServerChunkCache.removeEntity at its head (ContainTrackMixin): true when the untracking was handed to the Server thread. */
+    /** Hook at ServerChunkCache.removeEntity: defers region-thread untracking to the Server thread when engaged. */
     public static boolean handOffUntrack(net.minecraft.server.level.ServerChunkCache cache, Entity entity) {
         if (why == null) return false;
         Thread c = Thread.currentThread();
@@ -65,18 +58,14 @@ public final class Contain {
         return handedUntrack;
     }
 
-    /**
-     * ServerLevel.addEntity at its head: true when the add was handed to the Server thread (the caller answers true, as the add will
-     * happen; vanilla answers the same for an add it accepts). Players are never handed (the Server thread adds them itself).
-     */
+    /** Hook at ServerLevel.addEntity: defers non-player region-thread entity adds to the Server thread, returning true like vanilla. */
     public static boolean handOff(ServerLevel level, Entity entity) {
         if (why == null || entity instanceof Player) return false;
         Thread c = Thread.currentThread();
         if (!(c instanceof RegionThread) && !Probe.isProbe(c)) return false;
         MinecraftServer server = level.getServer();
         handed++;
-        // tell, not execute: execute on a region thread runs the task inline (Global.runHere); tell queues it for the window
-        // (ServerTaskMixin: the window queue once part 1e loops, before that the server's own queue, which the start drains first).
+        // Uses server.tell (not execute) so the task queues for the Server window instead of running inline.
         dispatch(server, () -> {
             if (!entity.isRemoved() && level.getEntity(entity.getUUID()) == null) level.addFreshEntity(entity);
         });

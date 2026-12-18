@@ -32,12 +32,9 @@ import org.objectweb.asm.ClassReader;
 import rustcore.Platform;
 import rustcore.RustCore;
 
-/** Fabric Loader only (no Fabric API). Forge's events and options do not exist here; see each method. */
+/** Fabric Loader platform implementation (no Fabric API dependency). */
 public final class FabricPlatform implements Platform {
-    /**
-     * Intermediary names of the methods that PathGates looks for by name (1.20.1; from net.fabricmc:intermediary:1.20.1 and the Mojang
-     * mappings). Only right in production; a development run with Mojang names has the Mojang ones, which method() then returns.
-     */
+    /** 1.20.1 Intermediary names for PathGates reflection; dev runs return Mojang names. */
     private static final Map<String, String> METHODS = Map.of(
         "getCollisionShape", "method_9549",
         "canStandOnFluid", "method_26319",
@@ -69,13 +66,11 @@ public final class FabricPlatform implements Platform {
         return false;
     }
 
-    /** Fabric API has no chunk forcing of its own; mods force through ServerLevel.setChunkForced, as /forceload does. */
     @Override
     public boolean forcingTicket(net.minecraft.server.level.TicketType<?> type) {
         return type == net.minecraft.server.level.TicketType.FORCED;
     }
 
-    /** Nothing to call; and only Forge fills the list of fresh block entities (free.forge.LevelFreshMixin). */
     @Override
     public void onLoad(net.minecraft.world.level.block.entity.BlockEntity block) {}
 
@@ -89,24 +84,19 @@ public final class FabricPlatform implements Platform {
         return !(entity instanceof rustcore.region.Tracked tracked) || tracked.rustcore$tracked();
     }
 
-    /** Fabric has no PartEntity API: Regions keeps multipart entities serial, so a mod entity that may have parts counts as one. */
+    /** Fabric has no PartEntity API; conservatively flags mod entities that may hold part fields. */
     @Override
     public boolean isMultipartEntity(Entity entity) {
         return entity instanceof net.minecraft.world.entity.boss.enderdragon.EnderDragon || MAY_HAVE_PARTS.get(entity.getClass());
     }
 
-    /** Vanilla Level.getEntities adds parts only for {@code instanceof EnderDragon}; Fabric changes nothing there. */
     @Override
     public boolean partsInEntitySearch(Entity entity) {
         return entity instanceof net.minecraft.world.entity.boss.enderdragon.EnderDragon;
     }
 
-    /**
-     * A mod entity class (or a mod superclass) with an instance field that may hold its parts: an array of entities (as the dragon keeps
-     * its EnderDragonPart[]), any generic type with an entity type argument (List, Map, fastutil maps, wildcards and type variables by their
-     * bounds), a container class whose generic superclass or interfaces name an entity type, or a final field of a mod entity type. Such a
-     * class may have parts in other regions' land. Wrong guesses only make an entity serial (slower, never wrong). Logged once per class.
-     */
+    /** Inspects mod entity classes for instance fields that may hold child parts (arrays, entity generics,
+     * or final mod-entity fields). False positives only force serial ticking. */
     private static final ClassValue<Boolean> MAY_HAVE_PARTS = new ClassValue<>() {
         @Override
         protected Boolean computeValue(Class<?> type) {
@@ -131,7 +121,6 @@ public final class FabricPlatform implements Platform {
                         if (namesEntity(t.getGenericSuperclass(), 0)) return "field " + f.getName();
                         for (java.lang.reflect.Type i : t.getGenericInterfaces()) if (namesEntity(i, 0)) return "field " + f.getName();
                     }
-                    // Parts kept one by one: final, of a mod entity class (owners and targets are set later, so they are not final).
                     if (java.lang.reflect.Modifier.isFinal(f.getModifiers()) && Entity.class.isAssignableFrom(t) && !t.getName().startsWith("net.minecraft.")) {
                         return "final field " + f.getName();
                     }
@@ -139,12 +128,11 @@ public final class FabricPlatform implements Platform {
             }
             return null;
         } catch (LinkageError | RuntimeException e) {
-            // A field type that cannot be loaded here (client only): unknown, so the safe answer.
+            // Unloadable field type (e.g. client-only): conservatively treat as multipart.
             return "fields not readable: " + e;
         }
     }
 
-    /** Whether a generic type has an entity type among its type arguments (also inside arrays, wildcards and type variable bounds). */
     private static boolean namesEntity(java.lang.reflect.Type type, int depth) {
         if (type == null || depth > 4) return false;
         if (type instanceof java.lang.reflect.ParameterizedType p) {
@@ -155,7 +143,6 @@ public final class FabricPlatform implements Platform {
         return false;
     }
 
-    /** An entity type, or a generic type that names one (bounds of wildcards and type variables count). */
     private static boolean isEntity(java.lang.reflect.Type type, int depth) {
         if (type == null || depth > 4) return false;
         if (type instanceof Class<?> c) {
@@ -205,9 +192,8 @@ public final class FabricPlatform implements Platform {
         try {
             for (ModContainer mod : FabricLoader.getInstance().getAllMods()) {
                 net.fabricmc.loader.api.metadata.ModOrigin o = mod.getOrigin();
-                if (o.getKind() == net.fabricmc.loader.api.metadata.ModOrigin.Kind.NESTED) continue; // inside a jar that is listed itself
-                // Fabric's builtin 'java' mod has the JDK folder (java.home) as its path: its classes are the JDK's, which the
-                // cache key already covers with its 'java <version> <vendor>' line. Listed, the folder would turn the cache off.
+                if (o.getKind() == net.fabricmc.loader.api.metadata.ModOrigin.Kind.NESTED) continue;
+                // Skip Fabric's builtin 'java' mod (java.home directory); the cache key already records the JVM.
                 if ("java".equals(mod.getMetadata().getId()) && "builtin".equals(mod.getMetadata().getType())) continue;
                 if (o.getKind() != net.fabricmc.loader.api.metadata.ModOrigin.Kind.PATH) return null;
                 for (Path p : o.getPaths()) {
@@ -221,7 +207,6 @@ public final class FabricPlatform implements Platform {
         return out;
     }
 
-    /** The paths of the builtin mods (BUILTIN: minecraft, fabricloader, ...). */
     @Override
     public Set<Path> builtinModFiles() {
         Set<Path> out = new java.util.HashSet<>();
@@ -266,7 +251,6 @@ public final class FabricPlatform implements Platform {
                 }
             }
         } catch (RuntimeException | LinkageError ignored) {
-            // Cold path: fall back to package heuristic.
         }
         return null;
     }
@@ -276,26 +260,23 @@ public final class FabricPlatform implements Platform {
         return BUILTIN;
     }
 
-    /** Vanilla has no PartEntity; the parts of the dragon are its only parts. */
     @Override
     public boolean isPartEntity(Entity entity) {
         return entity instanceof EnderDragonPart;
     }
 
-    /** There is no event for new fluid sources on Fabric (neither in the game nor in Fabric API). Mixins are still checked by Gates.unknownMixins. */
+    /** Fabric has no fluid-source creation event; mixins are still checked by Gates.unknownMixins. */
     @Override
     public boolean nobodyListensToNewFluidSources() {
         return true;
     }
 
-    /** ExpandAbility has a Fabric callback too. Its listeners are not read here, so it only counts as unread. */
     @Override
     public boolean solidFluidListeners(List<String> problems, String[] reviewedListeners) {
         if (FabricLoader.getInstance().isModLoaded("expandability")) problems.add("ExpandAbility on Fabric: its listeners for solid fluids are not read");
         return false;
     }
 
-    /** Fabric has no getAdjacentBlockPathType on blocks or fluids; mixins into WalkNodeEvaluator are checked by PathGates. */
     @Override
     public boolean plainAdjacentPathType(BlockState state) {
         return true;
@@ -318,7 +299,6 @@ public final class FabricPlatform implements Platform {
         return Thread.currentThread().getThreadGroup();
     }
 
-    /** Fabric has no idea of sides per thread. */
     @Override
     public Object effectiveSide() {
         return "server";
@@ -348,7 +328,7 @@ public final class FabricPlatform implements Platform {
         throw new FileNotFoundException(file);
     }
 
-    /** Fabric keeps no scan of the classes, so this reads the class files of all mods once (not the game and not Java). */
+    /** Scans all non-builtin mod class files once to build a supertype-to-subtype index. */
     @Override
     public Map<String, List<String>> subclassIndex() {
         Map<String, List<String>> below = new HashMap<>();
@@ -365,7 +345,6 @@ public final class FabricPlatform implements Platform {
                             if (reader.getSuperName() != null) below.computeIfAbsent(reader.getSuperName(), n -> new ArrayList<>()).add(type);
                             for (String part : reader.getInterfaces()) below.computeIfAbsent(part, n -> new ArrayList<>()).add(type);
                         } catch (IOException | RuntimeException e) {
-                            // Not a class file we can read.
                         }
                     });
                 } catch (IOException | RuntimeException e) {
@@ -376,7 +355,7 @@ public final class FabricPlatform implements Platform {
         return below;
     }
 
-    /** Intermediary names say nothing (net/minecraft/class_1937), so this asks the classes themselves. */
+    /** Resolves intermediary class names reflectively to check assignability to world types. */
     @Override
     public boolean worldClass(String owner) {
         try {

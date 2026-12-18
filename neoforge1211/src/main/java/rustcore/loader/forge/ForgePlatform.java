@@ -135,7 +135,7 @@ public final class ForgePlatform implements Platform {
             for (var info : ModList.get().getModFiles()) {
                 Path p = info.getFile().getFilePath();
                 if (p == null) return null;
-                if (p.getFileSystem() == java.nio.file.FileSystems.getDefault()) out.add(p); // else inside a jar that is listed itself
+                if (p.getFileSystem() == java.nio.file.FileSystems.getDefault()) out.add(p);
             }
         } catch (RuntimeException | LinkageError e) {
             return null;
@@ -199,7 +199,6 @@ public final class ForgePlatform implements Platform {
                 }
             }
         } catch (RuntimeException | LinkageError ignored) {
-            // Cold path: fall back to package heuristic.
         }
         return null;
     }
@@ -258,7 +257,7 @@ public final class ForgePlatform implements Platform {
         }
     }
 
-    /** ExpandAbility lets mods make fluids solid for a creature. Was PathGates.fluidListeners. */
+    /** Checks ExpandAbility LivingFluidCollisionEvent listeners that can make fluids solid. */
     @Override
     public boolean solidFluidListeners(List<String> problems, String[] reviewedListeners) {
         boolean customNpcs = false;
@@ -355,7 +354,6 @@ public final class ForgePlatform implements Platform {
         return NeoForgeConfig.SERVER.removeErroringEntities.get();
     }
 
-    /** Was in Scan.open, after the class loader. */
     @Override
     public InputStream openModFile(String file) throws IOException {
         for (IModFileInfo mod : ModList.get().getModFiles()) {

@@ -1,7 +1,7 @@
 package rustcore.free;
 
 /**
- * The off-switches of the window items (A3 ruby.free.prefilter, A4 ruby.free.eligibleReuse, A7 ruby.free.broadcastSet), read
+ * switches for the window optimizations (ruby.free.prefilter, ruby.free.eligibleReuse, ruby.free.broadcastSet), read
  * once. Case is ignored; off/false/0/no mean the old path, on/true/1/yes (or no value) the new one, check (only where allowed) both with a
  * comparison. Any other value is reported and gives the old path, so a mistyped switch never leaves the new path on unnoticed.
  */
@@ -40,8 +40,8 @@ final class FreeSwitches {
         synchronized (FreeSwitches.class) {
             if (logged) return;
             logged = true;
-            LOG.info("[free] window switches: prefilter={}, eligibleReuse={}, broadcastSet={}", FreeLevel.PREFILTER,
-                FreeLevel.ELIGIBLE_REUSE ? ON : OFF, SafeMaps.BROADCAST_SET ? ON : OFF);
+            LOG.info("[free] window switches: prefilter={}, eligibleReuse={}, broadcastSet={}, windowDelta={}", FreeLevel.PREFILTER,
+                FreeLevel.ELIGIBLE_REUSE ? ON : OFF, SafeMaps.BROADCAST_SET ? ON : OFF, WindowDelta.ON ? ON : OFF);
         }
     }
 }

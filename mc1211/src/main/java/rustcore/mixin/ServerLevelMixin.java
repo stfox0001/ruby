@@ -21,7 +21,7 @@ abstract class ServerLevelMixin extends Level {
         super(data, key, access, type, profiler, client, debug, seed, updates);
     }
 
-    /** Nobody overrides this default method of EntityGetter in vanilla, so this adds an override. Plugin applies it in no mode (N18). */
+    /** Nobody overrides this default method of EntityGetter in vanilla, so this adds an override. Plugin applies it in no mode. */
     @Override
     public <T extends LivingEntity> T getNearestEntity(List<? extends T> list, TargetingConditions conditions, LivingEntity self, double x, double y, double z) {
         return Crowd.nearest(list, conditions, self, x, y, z);

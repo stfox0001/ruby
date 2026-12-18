@@ -12,18 +12,9 @@ import rustcore.free.Global;
 import rustcore.free.Threads;
 
 /**
- * T9b: Lithium-family ai.poi (SerializingRegionBasedStorageMixin) adds a column index (`columns`, BitSets per chunk column) to the POI
- * section storage and two readers, getWithinChunkColumn and getInChunkColumn, which read that index and the section map directly.
- * The index is written from the section map's listener, inside readColumn / getOrCreate, which hold the POI LEAF lock
- * (PoiLeafMixin); the readers did not, so a region thread reading while another loaded a column corrupted the read
- * (ArrayIndexOutOfBoundsException in getNonEmptySections, S1 OR2). Both readers now hold the LEAF lock; their results are collected
- * inside the lock and returned as a list in the same order (getInChunkColumn's lazy Iterable, getWithinChunkColumn's Stream). The lock
- * does nothing outside free mode (Threads.leafLock), and the methods only exist with one of the mods. Priority 1500: applied after the
- * mods' mixins add them. For 1.21.1 Lithium (Fabric and NeoForge 0.15.x) and Radium 0.13.x name them lithium$getWithinChunkColumn and
- * lithium$getInChunkColumn (same column index `columns`, same readers); the old names stay for older forks.
- *
- * <p>With the column in the index the readers only read (getNonEmptyPOISections reads a missing column with readColumn, a change): they
- * share the read lock then, decided at their start under that lock; otherwise they take the write lock.
+ * Guards Lithium-family POI column readers with the LEAF lock (read lock when the column is already loaded,
+ * upgraded to write lock otherwise) and materializes their lazy results before unlocking.
+ * Priority 1500 ensures application after Lithium-family mixins add these methods.
  */
 @Mixin(value = SectionStorage.class, priority = 1500)
 abstract class PoiColumnsMixin {

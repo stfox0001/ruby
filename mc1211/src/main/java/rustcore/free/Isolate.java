@@ -18,58 +18,29 @@ import net.minecraft.server.level.ServerPlayer;
 import org.slf4j.Logger;
 
 /**
- * ISOLATE: opt-in crash isolation of single regions, -Druby.isolate=on (off by default), part 1e only.
- *
- * <p>Without it, a throw out of a region tick reaches RegionThread.run, which hands it to Global.fail; the Server thread throws it as a
- * ReportedException at the head of its next global tick, and the original runServer writes the crash report and stops the server, as
- * a throw out of the original level tick does. That path is unchanged when this is off ({@link #ON} is a static final false: the
- * region thread runs the same tick method as before, with the same frames and the same catch).
- *
- * <p>With it on, a throw that may be isolated ({@link #mayIsolate}) freezes only that region, before its tick ends (so the window that
- * may open right after sees it): it never ticks again and never merges. In the next window the Server thread writes a crash report for
- * it to crash-reports/ (like the original's, with the system report and a section on the region), disconnects the players standing in
- * frozen regions (not moved to spawn: spawn may itself be frozen or not loaded, and a teleport out of a region whose tick broke would run
- * the broken region's entity code on the way), saves the level as an autosave does (the original's crash path saves all chunks too, in
- * stopServer), and starts a fresh pool thread in place of the one that threw (so no thread state of mods, Forge snapshots or the wire
- * flag is left half set). Later windows disconnect any player found in a frozen region (one who logs in or walks or is teleported in).
- * The frozen land stays as it was until its chunks unload (saved then, as every unload is); loaded again it is a fresh region from the
- * saved state, as after a restart. Forced chunks (spawn chunks, /forceload) stay frozen until the server restarts.
- *
- * <p>Never isolated, the normal crash happens instead: errors of the VM or of class loading (OutOfMemoryError, StackOverflowError,
- * InternalError, LinkageError, ThreadDeath) anywhere in the cause chain; a throw that came back from work of another thread
- * (CompletionException, for example a chunk loaded by the Server thread for this region); a throw from a unit that took more than its
- * own region at any point (an entered region, VOID, the STOP, also the STOP taken for one server task and given back before the throw,
- * a lane) or the LEAF lock; a throw that did not come out of a unit body (between units, or out of beginUnit, endUnit or the LEAF
- * release at a unit's end); an IllegalStateException thrown by rustcore's own code (a broken invariant of the gate or the land); VOID; a folded level; a server that is stopping or
- * failing already; more than -Druby.isolate.max (default 4) isolated regions since the start. Throws on the Server thread (window,
- * steps, chunk part) always take the normal path.
+ * Opt-in crash isolation for individual regions (-Druby.isolate=on, free mode only).
+ * Eligible region-tick throws freeze only that region; on the next full window the Server thread writes a crash report,
+ * disconnects players in frozen regions, saves the level, and replaces the pool thread while other regions keep running.
  */
 public final class Isolate {
     private static final Logger LOG = LogUtils.getLogger();
-    /** Read once: off unless -Druby.isolate=on, and only with the region threads of part 1e. */
+    /** Enabled only when -Druby.isolate=on and region threads are active. */
     public static final boolean ON = Global.THREADS && "on".equals(System.getProperty(rustcore.RubyProperties.key("ruby.isolate"), "off").trim().toLowerCase(Locale.ROOT));
-    /** More isolated regions than this since the start: the next one crashes the server as before. */
     static final int MAX = Math.max(1, Integer.getInteger(rustcore.RubyProperties.key("ruby.isolate.max"), 4));
 
     private record Failed(RegionData d, Throwable t, RegionThread thread, String phase, Object at) {}
 
     private static final AtomicInteger isolated = new AtomicInteger();
     private static final ConcurrentLinkedQueue<Failed> pending = new ConcurrentLinkedQueue<>();
-    /** Server thread only: the crash report file of each frozen region, for the disconnect message of later windows (re-login). */
     private static final java.util.Map<Region, String> files = new java.util.IdentityHashMap<>();
 
     private Isolate() {}
 
-    /** Server thread, when part 1e starts. */
     static void announce() {
         if (ON) LOG.warn("[free] -Druby.isolate=on: a region whose tick throws is frozen alone (at most {}, -Druby.isolate.max); its players are disconnected, the other regions run on", MAX);
     }
 
-    /**
-     * On the region thread, in the catch of RegionThread.tickIsolated: the tick of d threw t and has left all its units (it holds
-     * nothing), but has not ended yet. True if only this region may stop; the caller then freezes it before the tick ends.
-     * Only a throw out of the body of a unit that never took more than its own region (wideUnit, set when taken) qualifies.
-     */
+    /** True if the throw may isolate d alone; rejects VM/linkage/internal invariant errors and units that held wider locks. */
     static boolean mayIsolate(Throwable t, RegionThread thread, RegionData d) {
         Global g = thread.scheduler.global;
         if (!g.looping || g.failed() || d.region.isVoid || d.region.retired() || d.fl.land.folded()) return false;
@@ -87,7 +58,6 @@ public final class Isolate {
         return true;
     }
 
-    /** An IllegalStateException thrown by rustcore itself (gate, land, threads): a broken invariant, never isolated. The self-test throw is not. */
     private static boolean internal(Throwable c) {
         if (!(c instanceof IllegalStateException)) return false;
         StackTraceElement[] st = c.getStackTrace();
@@ -96,7 +66,7 @@ public final class Isolate {
         return cls.startsWith("rustcore.") && !cls.equals(SelfTest.class.getName());
     }
 
-    /** On the region thread, in RegionThread.tickIsolated, after d was frozen and before its tick ends: the next window does the rest. */
+    /** Queues a newly frozen region for Server-thread reporting, disconnect, and save in the next full window. */
     static void failed(RegionData d, Throwable t, RegionThread thread) {
         String phase = RegionWatchdog.ON ? RegionWatchdog.phaseOf(d) : null;
         Object at = RegionWatchdog.ON ? RegionWatchdog.atOf(d) : null;
@@ -105,9 +75,10 @@ public final class Isolate {
         LockSupport.unpark(thread.scheduler.global.thread);
     }
 
+    static boolean hasPending() { return !pending.isEmpty(); }
+
     /** Server thread, at the head of each window (all regions held): what came in, then players in frozen regions. */
     static void window(Global g) {
-        // A server that fails already crashes at the head of its next tick (Global.throwIfFailed); nothing to isolate then.
         if (isolated.get() == 0 || g.failed()) return;
         for (Failed f; (f = pending.poll()) != null; ) handle(g, f);
         disconnectFrozen(g.server);
@@ -141,17 +112,11 @@ public final class Isolate {
         if (file != null) files.put(d.region, file);
         disconnectFrozen(server);
         ServerLevel level = d.fl.level;
-        // As the original autosave (saveAllChunks: level.save(null, false, noSave)); the window holds every region, so the saves of the
-        // frozen region's chunks run at once.
         level.save(null, false, level.noSave);
         LOG.warn("[free] isolate: {} saved after {} froze", level.dimension().location(), d);
         g.scheduler.replace(f.thread);
     }
 
-    /**
-     * Server thread, in the window: every player standing in, or listed by, a frozen region is disconnected, with the crash report file of
-     * that region if one was saved for it.
-     */
     private static void disconnectFrozen(MinecraftServer server) {
         for (ServerPlayer p : new ArrayList<>(server.getPlayerList().getPlayers())) {
             FreeLevel fl = FreeLevel.of(p.level());

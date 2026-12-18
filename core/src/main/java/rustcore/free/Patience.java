@@ -1,22 +1,11 @@
 package rustcore.free;
 
-/**
- * Item 10: how long the Server thread waits for the regions to park before the window. The original gives one tick 60 s (the vanilla
- * ServerWatchdog's max-tick-time) and part 1e used to throw after 60 s of waiting, however busy the regions were. A region with 25k item
- * entities can need longer for one tick and still be working the whole time. So the wait is measured from the last progress, not from its
- * start: the caller passes a progress signature (a number that grows with every entity, block entity, chunk or block event a region
- * thread runs, every gate grant and every chunk step served), and the wait is a stall only when that number has not changed for
- * {@code limitNs}. A wait that goes on with progress gets a note every {@code noteNs}; {@code maxNs} (0 = none) still ends any wait.
- *
- * <p>Pure bookkeeping on the caller's clock: no thread, no lock. One instance per wait loop; {@link #begin} starts each wait.
- */
+/** Tracks whether a Server-thread park wait is making progress (via a caller-supplied signature)
+ * instead of timing out on total duration alone; single-threaded bookkeeping on the caller's clock. */
 public final class Patience {
     public enum Verdict {
-        /** Keep waiting. */
         WAIT,
-        /** Keep waiting, and log how the wait stands (once per note period). */
         NOTE,
-        /** No progress for the limit, or the wait passed the cap: end it as a hang (with the stacks). */
         STALLED
     }
 
@@ -31,7 +20,7 @@ public final class Patience {
         this.maxNs = maxNs;
     }
 
-    /** A new wait starts at {@code now} with the progress signature {@code sig}. */
+    /** Starts a new wait at {@code now} with initial progress signature {@code sig}. */
     public void begin(long sig, long now) {
         this.sig = sig;
         start = lastChange = lastNote = now;
@@ -39,7 +28,7 @@ public final class Patience {
         capped = false;
     }
 
-    /** The verdict at {@code now}, with the progress signature as it stands. */
+    /** Evaluates the wait at {@code now}: STALLED after limitNs idle or maxNs total, NOTE every noteNs. */
     public Verdict check(long sig, long now) {
         if (sig != this.sig) {
             this.sig = sig;
@@ -58,22 +47,19 @@ public final class Patience {
         return Verdict.WAIT;
     }
 
-    /** How long this wait has run. */
     public long waited(long now) {
         return now - start;
     }
 
-    /** How long ago the signature last changed (the start if it never did). */
     public long idle(long now) {
         return now - lastChange;
     }
 
-    /** How many times the signature changed in this wait. */
     public long changes() {
         return changes;
     }
 
-    /** True if the last STALLED came from the cap, not from a lack of progress. */
+    /** True if the last STALLED verdict was caused by maxNs rather than idle time. */
     public boolean capped() {
         return capped;
     }

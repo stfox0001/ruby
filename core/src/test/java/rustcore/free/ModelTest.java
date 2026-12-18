@@ -4,11 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
 
-/**
- * Offline tests of the free regions model (plan part 1b), without a server. Run:
- * java -cp classes/java/main;classes/java/test rustcore.free.ModelTest [ruby] [clock] [fold] [toggle] [order] [lend] [stall] [patience] [frozen] [late] [mail] [gate seconds seeds] [land merges seeds] [pin steps seeds] [leaf]
- * Exit code 0 only if every test passed.
- */
+/** Offline test runner for the free-regions model; exits 0 only if all selected suites pass. */
 public final class ModelTest {
     static final List<String> FAILED = java.util.Collections.synchronizedList(new ArrayList<>());
 

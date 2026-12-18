@@ -17,21 +17,9 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import net.minecraft.world.entity.Entity;
 
-/**
- * Item 16: what the original EntityTickList's active map would hold (every entity of the level that ticks), for mods that read it.
- *
- * <p>With free regions ServerLevel.entityTickList is a RegionTickList, whose entities sit in the lists of their regions; the active map it
- * inherits stayed empty. Mods read that map through an accessor, often from a thread of their own. Immersive Optimization 0.3.0 computes
- * its entity priorities from it on its worker thread (TickScheduler.tickLevel, EntityTickListAccessor.getActive): with the empty map every
- * entity got the default priority and ticked every tick, so its distance throttle did nothing under regions.
- *
- * <p>RegionTickList keeps this map next to the region lists (put on add, remove on remove), so the inherited field holds the same entities as
- * in vanilla. It is a concurrent map: region threads change it at the same time and a mod's thread may walk it meanwhile (weakly consistent,
- * never a ConcurrentModificationException). a walk sees the vanilla order, the order of insertion (Int2ObjectLinkedOpenHashMap:
- * a put of a key already there keeps its place, a key put again after its remove goes to the end), from a copy sorted when the walk starts;
- * walking it ticks nothing. Writes from a mod change only
- * this view, not which entities tick (vanilla code never writes it from outside EntityTickList).
- */
+/** Exposes a concurrent view of entities that tick so mods reading the inherited active map still see vanilla membership and insertion
+ * order.
+ * Walk a snapshot; external writes affect only the compatibility view, not tick ownership. */
 final class Listed extends AbstractInt2ObjectMap<Entity> {
     /** An entity with its place in the insertion order. */
     private record Slot(long seq, Entity e) {}

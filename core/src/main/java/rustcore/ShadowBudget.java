@@ -1,15 +1,8 @@
 package rustcore;
 
-/**
- * Shadow mode runs the original code and, next to it, the faster version only to compare. The comparisons are extra work on the thread
- * that ticks, so each kind of comparison may use only a share of the wall time: after a comparison that took t, the next one of that
- * kind is allowed only after t * (1 / share - 1). In between, the original code runs alone, exactly as with a comparison (shadow mode
- * never uses the answer of the faster version). With -Druby.shadow.share=1 every call is compared, as before.
- *
- * <p>Read and written without a lock: two threads may both start a comparison at the edge, which only makes the share a bit larger.
- */
+/** Caps shadow-mode comparison overhead to a configured wall-time share (default 1%).
+ * Lock-free: concurrent edge calls may slightly exceed the share without affecting correctness. */
 public final class ShadowBudget {
-    /** Share of the wall time per kind of comparison; default 1 % (0.5 ms of a 50 ms tick). */
     public static final double SHARE = share();
 
     private final String name;
@@ -33,7 +26,7 @@ public final class ShadowBudget {
         }
     }
 
-    /** True if this call may be compared now. */
+    /** Returns true if a shadow comparison is within budget now. */
     public boolean allow() {
         if (wait == 0 || System.nanoTime() >= nextAllowed) {
             compared++;
@@ -43,14 +36,13 @@ public final class ShadowBudget {
         return false;
     }
 
-    /** After a compared call that started at {@code startNanos} (System.nanoTime). */
+    /** Records a completed comparison starting at startNanos and sets the next allowed time. */
     public void spent(long startNanos) {
         if (wait == 0) return;
         long now = System.nanoTime();
         nextAllowed = now + (long) ((now - startNanos) * wait);
     }
 
-    /** For the report lines. */
     @Override
     public String toString() {
         return String.format(java.util.Locale.ROOT, "%s compared %d, not compared %d (share %.3f)", name, compared, skipped, SHARE);

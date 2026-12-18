@@ -16,7 +16,7 @@ import rustcore.ordered.PayModel;
 import net.minecraft.util.profiling.InactiveProfiler;
 
 /**
- * C2: getEntityCollisions in Entity.collide (plan 5.1). Only with kind COLLIDERS (OrderedPlugin). Owner: part A.
+ * getEntityCollisions in Entity.collide. Only with kind COLLIDERS (OrderedPlugin). 
  * A skip returns List.of(), what vanilla returns when nothing matches, after the same profiler count. A compared skip (audit, or
  * 1 in 256 in on) runs the original and returns its result.
  */

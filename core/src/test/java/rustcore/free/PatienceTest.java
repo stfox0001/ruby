@@ -3,7 +3,7 @@ package rustcore.free;
 import static rustcore.free.ModelTest.check;
 
 /**
- * Item 10: the Server thread's wait for the regions (Patience) ends as a stall only after the limit without progress (or the cap), keeps
+ * The Server thread's wait for the regions (Patience) ends as a stall only after the limit without progress (or the cap), keeps
  * waiting as long as there is progress, however long, and notes a long wait once per note period.
  */
 final class PatienceTest {

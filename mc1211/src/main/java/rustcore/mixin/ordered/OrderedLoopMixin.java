@@ -10,10 +10,10 @@ import org.spongepowered.asm.mixin.injection.Redirect;
 import rustcore.ordered.Ordered;
 
 /**
- * Regions off (no -Druby.regions): the level's own entity loop gets the ordered window and the lockstep hash (plan 5.2, 9.4).
+ * Regions off (no -Druby.regions): the level's own entity loop gets the ordered window and the lockstep hash.
  * Applied by OrderedPlugin only when no region mode redirects this call itself (region.ServerLevelMixin calls Phase.run, which has
  * the same hook) and ordered is on or the hash is asked for. The original consumer ticks every entity in the original order.
- * Owner: part C.
+ * 
  */
 @Mixin(ServerLevel.class)
 abstract class OrderedLoopMixin {
