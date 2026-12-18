@@ -9,27 +9,21 @@ import net.minecraft.world.phys.AABB;
 import rustcore.region.RegionThread;
 import sun.misc.Unsafe;
 
-/**
- * The bounding boxes of one crowded entity section, side by side in memory, in the order of the section. For the server thread, or the
- * region which owns the section. With ordered stage 0 (Crowd.FREE) also for the free region thread whose region owns the section's
- * land right now ({@link #regionOwns}); each such thread writes its rows into its own {@link Rows}.
- */
+/** Native SoA table of entity bounding boxes for one crowded section, in section order.
+ * Owned by the server thread or the region owning the section; non-owners only mark it stale. */
 public final class BoxTable {
     private static final Unsafe UNSAFE = SettledFluids.UNSAFE;
     private static final Cleaner CLEANER = Cleaner.create();
     private static final Entity[] NONE = {};
     private static final Rows SERVER = new Rows();
-    /** Stage 0: the rows of each free region thread. Their memory is freed by the cleaner when the thread is gone. */
     private static final ThreadLocal<Rows> FREE_ROWS = ThreadLocal.withInitial(Rows::cleaned);
 
-    /** Where the searches of one thread write their rows. Copied out before anything else runs. */
+    /** Per-thread scratch buffer for matched row indices, freed by Cleaner when a thread exits. */
     public static final class Rows {
         private long address;
         private int size;
-        /** Stage 0: the same address, for the cleaner, which must not hold the Rows object itself. */
         private long[] cleaned;
 
-        /** Stage 0: rows whose memory is freed when they are no longer reachable (the free region thread ended). */
         static Rows cleaned() {
             Rows rows = new Rows();
             long[] address = rows.cleaned = new long[1];
@@ -57,7 +51,7 @@ public final class BoxTable {
         }
     }
 
-    /** Kept apart from the table, or the cleaner would keep the table alive. */
+    /** Static Cleaner action; must not hold a reference to the owning BoxTable. */
     private static final class Memory implements Runnable {
         final long address;
 
@@ -78,24 +72,16 @@ public final class BoxTable {
     private int rows;
     private int alive;
     private final Thread owner = Crowd.owner();
-    /** Stage 0: the level's regions and the land key (FreeLevel.sectionOfBlock) of the section, or null when the level has none. */
     private final rustcore.free.FreeLevel free;
     private final long land;
     volatile boolean stale;
-    /** Counts every change: a search walking this table knows when a callback changed the section. */
     int mods;
-    /** Shared by the searches that started since the last change of the lists of the section; see before(). */
     private Before before;
 
-    /** Per row: the entity a remove took out, and the change count then. Kept until the next resize, so a holder can still see the row. */
     private Entity[] gone;
     private int[] goneAt;
 
-    /**
-     * The entities of the section in order, as they were when the searches holding this started. Set at the first change
-     * after that, without a copy: the rows as they were then are the first {@code rows} rows of {@code entities} (an add only
-     * appends, a resize puts in a new array), plus those emptied by a remove since that change.
-     */
+    /** Lazy snapshot of section entities at search start, populated only if a callback mutates the table. */
     static final class Before {
         private Entity[] entities;
         private Entity[] gone;
@@ -103,12 +89,10 @@ public final class BoxTable {
         private int rows;
         private int mods;
 
-        /** False while no list of the section was changed through the table since the searches holding this started. */
         boolean set() {
             return entities != null;
         }
 
-        /** Only for a walk a callback changed. */
         Entity[] entities() {
             List<Entity> was = new ArrayList<>(rows);
             for (int i = 0; i < rows; i++) {
@@ -119,13 +103,11 @@ public final class BoxTable {
         }
     }
 
-    /** For a search that starts now. Copying only when a list really changes keeps the searches cheap. */
     Before before() {
         if (before == null) before = new Before();
         return before;
     }
 
-    /** Called before the rows change: the rows still are the section the waiting searches started on. */
     private void changing() {
         if (before == null) return;
         before.entities = entities;
@@ -146,10 +128,7 @@ public final class BoxTable {
         resize(Math.max(32, size * 2));
     }
 
-    /**
-     * Stage 0: a table that knows the land of its section, so that free region threads can tell whether it is theirs. All entities
-     * of one section stand in one land (a land is 4x4 chunks, a section one chunk wide); null if they do not (then no table).
-     */
+    /** Builds a land-tagged table so free region threads can verify ownership; null if entities span lands. */
     static BoxTable inLand(java.util.Collection<?> all) {
         rustcore.free.FreeLevel fl = null;
         long land = 0;
@@ -168,7 +147,7 @@ public final class BoxTable {
         return new BoxTable(all.size(), fl, fl == null ? 0 : land);
     }
 
-    /** Stage 0: true on the free region thread whose region owns this table's land now. Land changes only while every region is parked. */
+    /** True on the free region thread owning this land (land ownership only changes while all regions are parked). */
     boolean regionOwns() {
         return free != null && Thread.currentThread() instanceof rustcore.free.RegionThread && free.zoneOfSection(land) == rustcore.free.RegionData.current();
     }
@@ -177,7 +156,6 @@ public final class BoxTable {
         return alive;
     }
 
-    /** Returns false when the entity already is in a table, so the one-row-per-entity rule cannot hold. */
     boolean add(Entity entity) {
         Boxed boxed = (Boxed) entity;
         if (boxed.rustcore$table() != null) return false;
@@ -191,12 +169,11 @@ public final class BoxTable {
         return true;
     }
 
-    /** Leaves an empty row, so the others keep their place and order. */
     boolean remove(Entity entity) {
         Boxed boxed = (Boxed) entity;
         if (boxed.rustcore$table() != this) return false;
         int row = boxed.rustcore$row();
-        // The section's List.remove took the first entity equal to this one (Entity.equals: same id), maybe another one.
+        // Reject if an earlier equal entity exists because List.remove removes the first equal entry.
         for (int i = 0; i < row; i++) {
             if (entities[i] != null && entity.equals(entities[i])) return false;
         }
@@ -222,7 +199,6 @@ public final class BoxTable {
         cleanable.clean();
     }
 
-    /** Also drops the empty rows. */
     private void resize(int newCapacity) {
         Entity[] old = entities;
         int oldRows = rows;
@@ -244,17 +220,15 @@ public final class BoxTable {
         if (oldMemory != null) oldMemory.clean();
     }
 
-    /** True when this thread may change the table. Any other thread only marks it as out of date. */
+    /** Returns true if this thread may mutate the table; otherwise marks it stale so non-owners never touch freeing memory. */
     boolean mine() {
         Thread thread = Thread.currentThread();
-        // A region only moves its own entities, or stops all others before.
         if (thread == owner || thread instanceof RegionThread) return true;
         if (Crowd.FREE && regionOwns()) return true;
         stale = true;
         return false;
     }
 
-    /** Another thread could write into memory that is being freed, so it only marks the table as out of date. */
     public void moved(int row, AABB box) {
         if (!mine()) return;
         write(row, box);
@@ -264,7 +238,7 @@ public final class BoxTable {
     private void write(int row, AABB box) {
         long p = address + row * 8L;
         long column = capacity * 8L;
-        // The caller tests every match again in Java, so an unusual box only has to match always.
+        // Non-standard AABB subclasses are stored as infinite so Java re-tests them.
         boolean plain = box != null && box.getClass() == AABB.class;
         UNSAFE.putDouble(p, plain ? box.minX : Double.NEGATIVE_INFINITY);
         UNSAFE.putDouble(p + column, plain ? box.minY : Double.NEGATIVE_INFINITY);
@@ -274,7 +248,7 @@ public final class BoxTable {
         UNSAFE.putDouble(p + 5 * column, plain ? box.maxZ : Double.POSITIVE_INFINITY);
     }
 
-    /** The entities whose box touches the given one, in section order. Null when Rust reports an error. */
+    /** Returns entities intersecting q in section order, or null if native search fails. */
     Entity[] find(AABB q, boolean rust) {
         Thread thread = Thread.currentThread();
         long found = (thread instanceof RegionThread worker ? worker.rows : Crowd.FREE && thread instanceof rustcore.free.RegionThread ? FREE_ROWS.get() : SERVER).atLeast(rows, capacity);

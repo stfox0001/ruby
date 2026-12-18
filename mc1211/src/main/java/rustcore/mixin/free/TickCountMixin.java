@@ -6,7 +6,7 @@ import org.spongepowered.asm.mixin.Overwrite;
 import org.spongepowered.asm.mixin.Shadow;
 import rustcore.free.RegionData;
 
-/** Plan section 7: a region tick sees its own tick count (Mob chooses full AI ticks by its parity); everybody else the real one. */
+/** A region tick sees its own tick count (Mob chooses full AI ticks by its parity); everybody else the real one. */
 @Mixin(MinecraftServer.class)
 abstract class TickCountMixin {
     @Shadow

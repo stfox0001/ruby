@@ -6,7 +6,7 @@ import net.minecraft.util.profiling.ProfilerFiller;
 import net.minecraft.util.profiling.metrics.MetricCategory;
 
 /**
- * R15: a profiler captured on the Server thread that a region thread may call later (the entity consumer of ServerLevel.tick captures
+ * A profiler captured on the Server thread that a region thread may call later (the entity consumer of ServerLevel.tick captures
  * its profiler local). Off region threads every call goes to the original profiler unchanged; on a region thread nothing happens, as
  * the shared ActiveProfiler is not thread-safe and the Server thread uses it at the same time.
  */

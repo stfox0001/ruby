@@ -39,36 +39,21 @@ import rustcore.mixin.free.ChunkCacheAccess;
 import rustcore.mixin.free.TorchToggleAccess;
 
 /**
- * The regions of one level in the game (plan sections 5 to 7, mode turn). Owns the model's Land, its clock and gate, the forwarding
- * objects put into the level's fields, and the map from section to region data. Land follows the chunks: a section (4x4 chunks) has
- * land while at least one of its chunks is loaded at FULL (LevelChunk.setLoaded(true) until ServerLevel.unload).
- *
- * <p>Land changes that happen inside a region tick (a chunk loaded by a mob, for example) wait until that tick ends; until then what
- * belongs to the section goes to VOID and moves with the land afterwards. All of this runs on the Server thread.
+ * Manages regions, clocks, forwarding hooks, and section ownership for one ServerLevel.
+ * Land follows loaded chunks (4x4 sections); land changes during a region tick wait until it ends.
  */
 public final class FreeLevel implements Land.Moves {
     private static final Logger LOG = LogUtils.getLogger();
     private static final int ADD = 1, REMOVE = 2;
 
-    /** The server tick of the phase that runs now (the real count); entities remember it when ticked. */
+    /** Current phase server tick; entities record this when ticked. */
     public static volatile int tickNow;
-    /**
-     * The audit of double ticks, per level, so each is reported once, in its own level: Entity.tick called twice in
-     * one tick (one region tick on a region thread) with the same vehicle at both ticks, or none at both; the last such entity.
-     */
     final java.util.concurrent.atomic.LongAdder doubles = new java.util.concurrent.atomic.LongAdder();
     volatile String lastDouble = "";
-    /**
-     * Twice in one tick with a mount or a dismount between the two ticks. The original does this too, so it is no fault: a vehicle that
-     * takes a rider in its own tick (Boat.tick and AbstractMinecart.tick call startRiding) then ticks it as its passenger
-     * (ServerLevel.tickNonPassenger), although the entity loop ticked that rider earlier in the same tick; and a rider that leaves its
-     * vehicle during the vehicle's tick (under water: LivingEntity.baseTick) is ticked again when the loop reaches it. Counted, not
-     * audited; FreeCheck logs the count at debug.
-     */
+    /** Double ticks separated by a mount or dismount; matches vanilla behavior, so counted but not audited. */
     final java.util.concurrent.atomic.LongAdder remounts = new java.util.concurrent.atomic.LongAdder();
     private static final java.util.concurrent.atomic.AtomicBoolean DOUBLE_STACK = new java.util.concurrent.atomic.AtomicBoolean();
 
-    /** From Entity.tick HEAD (rustcore.mixin.free.EntityMixin): the entity was ticked already in this tick. */
     public static void doubleTick(Entity e, boolean remounted) {
         FreeLevel fl = of(e.level());
         if (fl == null) return;
@@ -80,7 +65,6 @@ public final class FreeLevel implements Land.Moves {
         Entity v = e.getVehicle();
         String what = e + " on " + Thread.currentThread().getName() + (v == null ? ", riding nothing at both ticks" : ", riding " + v + " at both ticks");
         fl.lastDouble = what;
-        // The first one with its stack: which call ticked it the second time.
         if (DOUBLE_STACK.compareAndSet(false, true)) LOG.error("[free] AUDIT entity ticked twice in one tick, the second time here (logged once): {}", what, new Throwable("second tick"));
         if (RuntimeDetect.ON) RuntimeDetect.onDoubleTick(e, fl);
     }
@@ -89,7 +73,6 @@ public final class FreeLevel implements Land.Moves {
     final MinecraftServer server;
     final LongPredicate tickCheck;
     final Gate gate;
-    /** The server's loop, gate and steps, shared by all levels. */
     final Global global;
     final Land land;
     final Clock clock;
@@ -99,14 +82,21 @@ public final class FreeLevel implements Land.Moves {
     final RegionData VOID;
     public final RegionRandom random;
     public final RegionNeighbors neighbors;
-    /** Section to region; replaced as a whole after each land change, so a reader never sees half of one. Absent means VOID. */
-    private volatile Long2ObjectOpenHashMap<RegionData> owners = new Long2ObjectOpenHashMap<>();
-    /** Section to the positions of its loaded chunks. Server thread only. */
+    /** Section owners and their generation are published together; a published map is never mutated. */
+    private record Owners(Long2ObjectOpenHashMap<RegionData> map, long generation) {}
+    private volatile Owners owners = new Owners(new Long2ObjectOpenHashMap<>(), 0L);
+    private static final boolean PLAYER_ZONE_CACHE = !"off".equalsIgnoreCase(System.getProperty(rustcore.RubyProperties.key("ruby.free.playerZoneCache"), "on").trim());
+    private static final boolean PLAYER_ZONE_STATS = PLAYER_ZONE_CACHE
+        && "on".equalsIgnoreCase(System.getProperty(rustcore.RubyProperties.key("ruby.free.playerZoneStats"), "off").trim());
+    private final java.util.concurrent.atomic.LongAdder playerZoneHits = PLAYER_ZONE_STATS ? new java.util.concurrent.atomic.LongAdder() : null;
+    private final java.util.concurrent.atomic.LongAdder playerZoneMisses = PLAYER_ZONE_STATS ? new java.util.concurrent.atomic.LongAdder() : null;
+    /** Section to loaded chunk positions; Server thread only. */
     final Long2ObjectOpenHashMap<LongArrayList> chunks = new Long2ObjectOpenHashMap<>();
-    /** Part 1e: a copy of {@link #chunks} for the region threads, published by the window. */
+    /** Snapshot of {@link #chunks} for region threads, published during the window. */
     volatile Long2ObjectOpenHashMap<long[]> chunksView = new Long2ObjectOpenHashMap<>();
     private boolean chunksChanged;
-    /** Part 1e: double-buffered ticking range snapshot published to DistanceManager in each window. */
+    private final it.unimi.dsi.fastutil.longs.LongOpenHashSet changedChunkSections = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
+    final WindowDelta.Owners windowOwners = new WindowDelta.Owners();
     private it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap tickingSnapActive;
     private it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap tickingSnapSpare;
     private final it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<net.minecraft.util.TriState> nearbyView =
@@ -114,38 +104,30 @@ public final class FreeLevel implements Land.Moves {
     /** The TickingRangeSnap.Version of the last snapshot, and whether the loaded chunks changed since. */
     private long tickingSnapVersion = -1;
     private boolean tickingSnapKeysChanged = true;
-    /** Part 1e: players whose tracker entry changed section in a region tick; shown to all entries in the window. */
+    /** Players whose tracker entry changed section in a region tick; shown to all entries in the window. */
     final java.util.concurrent.ConcurrentLinkedQueue<net.minecraft.server.level.ServerPlayer> movedPlayers = new java.util.concurrent.ConcurrentLinkedQueue<>();
-    /**
-     * Part 1e visible entities (-Druby.cells=on): every entity of this level that became visible to searches (startTracking), or left
-     * the tick lists while staying visible (stopTicking, for example into a loaded chunk that does not tick entities), since the window
-     * counted the entities. A region may tick several times between two windows; its cells presence adds these to its tick list and the
-     * window's count, so that an entity added in an earlier region tick to a chunk that does not tick entities is not missed.
-     */
+    /** Entities that became visible or left tick lists while staying visible since the last window count,
+     * so multi-tick regions do not miss entities in non-ticking loaded chunks. */
     final java.util.concurrent.ConcurrentLinkedQueue<Entity> visibleSince = new java.util.concurrent.ConcurrentLinkedQueue<>();
     private final Queue<long[]> pending = new ArrayDeque<>();
-    /** The region whose tick runs now. */
     RegionData ticking;
     int stamp;
     public boolean phaseRan;
-    /** Entities in all region lists, kept by RegionTickList (from several threads in part 1e). */
+    /** Entities in all region lists, updated across threads by RegionTickList. */
     final java.util.concurrent.atomic.AtomicInteger listed = new java.util.concurrent.atomic.AtomicInteger();
     private int spins;
-    /** Part 1d: what the level tick of this window left for the regions (the entity consumer, whether entities run), and when. */
+    /** Entity tick consumer and flag handed off by the level tick for the current window. */
     volatile Consumer<Entity> windowTick;
     public volatile boolean windowEntities;
     public int windowStamp = Integer.MIN_VALUE;
     final FreeCheck check;
 
-    /** Pinning: when the pinned boxes were last looked at (server tick), and what they were. */
     private int pinsAt;
     private boolean pinsLooked;
     private long[] pinSignature = new long[0];
     private Pins pinsNow = Pins.NONE;
-    /** Pinning with cells off: the pinned sections whose entities never go into a cell wave; null when none. Set in the window. */
     volatile Pins cellPins;
 
-    // Counters.
     public long chunkLoads, chunkUnloads, falseLoads;
     long landOps, deferredOps, phases, regionTicks, phaseNanos;
     long transfers;
@@ -165,31 +147,17 @@ public final class FreeLevel implements Land.Moves {
         VOID = new RegionData(this, land.VOID);
         land.VOID.game = VOID;
         land.moves = this;
-        // Lockstep: the level keeps one region, so its ticks walk the original order (Land.single, Lockstep.oneRegion).
         land.single = Lockstep.oneRegion();
         blockTicks = new RegionTicks<>(this, true, tickCheck);
         fluidTicks = new RegionTicks<>(this, false, tickCheck);
         tickList = new RegionTickList(this);
-        // A level made while the verdict was pending got the passthrough ones already (passthrough); they are kept, not wrapped twice.
         random = level.random instanceof RegionRandom r && r.level == level ? r : new RegionRandom(level.random, level);
         neighbors = originalNeighbors instanceof RegionNeighbors n && n.level == level ? n : new RegionNeighbors(originalNeighbors, level);
         check = new FreeCheck(this);
         LOG.info("[free] {}: regions in mode {}", level.dimension().location(), Free.MODE);
     }
 
-    /**
-     * A level made while the mod scan has no verdict yet (rustcore.free.Global, late install): the region random and neighbour updater go
-     * into its fields at once, before Forge's LevelEvent.Load and other mods can keep the original objects. Without regions both pass every
-     * call to the original, so the level runs as before; when regions start, FreeLevel keeps these objects.
-     *
-     * <p>The passthrough window: from here until the verdict, Level.random and neighborUpdater are rustcore classes (RegionRandom,
-     * RegionNeighbors), not LegacyRandomSource / CollectingNeighborUpdater. Every draw and call goes to the original object in the same
-     * order, so gameplay is the same; but a mod that tests or casts their class (for example casts neighborUpdater to
-     * CollectingNeighborUpdater) sees the difference while the verdict is pending. When it refuses free regions, {@link #noPassthrough}
-     * puts the originals back into the fields; a reference a mod took meanwhile (at LevelEvent.Load, for example) keeps the passthrough
-     * object, which still passes every call through. For a pack that gets the verdict NO this window is the one deviation from the pure
-     * server; it lasts until the static checks end (up to about a minute after Done on a rescan, much shorter on a scan cache hit).
-     */
+    /** Installs passthrough random and neighbor routers before Forge load listeners cache those fields. */
     public static void passthrough(ServerLevel level) {
         rustcore.mixin.free.FreeLevelAccess a = (rustcore.mixin.free.FreeLevelAccess) level;
         if (!(level.random instanceof RegionRandom)) a.rustcore$setRandom(new RegionRandom(level.random, level));
@@ -197,7 +165,6 @@ public final class FreeLevel implements Land.Moves {
         if (!(n instanceof RegionNeighbors)) a.rustcore$setNeighbors(new RegionNeighbors(n, level));
     }
 
-    /** Free regions will not start in this run: a level that got the passthrough objects gets its originals back. */
     public static void noPassthrough(ServerLevel level) {
         if (of(level) != null) return;
         rustcore.mixin.free.FreeLevelAccess a = (rustcore.mixin.free.FreeLevelAccess) level;
@@ -205,18 +172,15 @@ public final class FreeLevel implements Land.Moves {
         if (a.rustcore$neighbors() instanceof RegionNeighbors n && n.level == level) a.rustcore$setNeighbors(n.before);
     }
 
-    /** Part 1e, when the level is made: safe replacements for the maps that region threads share. */
+    /** Installs thread-safe replacements for maps shared across region threads. */
     public void installSafeMaps() {
         SafeMaps.install(level);
         broadcastSet = SafeMaps.broadcastSet(level);
         publishTickingRange();
     }
 
-    /**
-     * Publishes a lock-free snapshot of DistanceManager's block- and entity-ticking ranges for all loaded chunks.
-     * Runs on the Server thread while regions are parked (or before they start), so the double-buffered spare map
-     * is never read concurrently while being rebuilt.
-     */
+    /** Publishes a lock-free ticking-range snapshot to DistanceManager.
+     * Server thread only while regions are parked, so the spare buffer is never read concurrently. */
     void publishTickingRange() {
         net.minecraft.server.level.DistanceManager dm = ((ChunkCacheAccess) level.getChunkSource()).rustcore$distanceManager();
         if (!(dm instanceof TickingRangeSnap target)) return;
@@ -259,9 +223,9 @@ public final class FreeLevel implements Land.Moves {
         target.rustcore$setTickingSnap(next);
     }
 
-    /** A7: ServerCore's broadcast set of this level, made safe by SafeMaps; null without ServerCore. Cleared in every window. */
+    /** ServerCore's broadcast set (if present), made thread-safe and cleared each window. */
     private java.util.Set<?> broadcastSet;
-    /** K2 (Carpet): this level's /spawn tracking cycle (local_spawns, first_chunk_marker) and its game time; Server thread, or a region holding the STOP. */
+    /** Carpet /spawn tracking cycle state; Server thread or a region holding STOP only. */
     java.util.HashMap<Object, Object> carpetLocal;
     java.util.HashSet<Object> carpetFirst;
     long carpetTime;
@@ -270,14 +234,12 @@ public final class FreeLevel implements Land.Moves {
         return level instanceof FreeHolder h ? h.rustcore$free() : null;
     }
 
-    /** Part 1e visible entities, from the entity manager hooks (rustcore.mixin.cells.VisibleMixin), on any thread. */
     public static void becameVisible(Object entity) {
         if (!(entity instanceof Entity e) || e.isRemoved()) return;
         FreeLevel fl = of(e.level());
         if (fl != null && !fl.synchronizedTicks()) fl.visibleSince.add(e);
     }
 
-    // Positions.
 
     public static long sectionOfChunk(int cx, int cz) {
         return Land.key(cx >> 2, cz >> 2);
@@ -288,8 +250,7 @@ public final class FreeLevel implements Land.Moves {
     }
 
     public RegionData zoneAt(int x, int z) {
-        RegionData d = owners.get(Land.key(x >> 6, z >> 6));
-        return d != null ? d : VOID;
+        return zoneOfSection(sectionOfBlock(x, z));
     }
 
     public RegionData zoneAt(BlockPos pos) {
@@ -297,17 +258,41 @@ public final class FreeLevel implements Land.Moves {
     }
 
     public RegionData zoneOfChunk(int cx, int cz) {
-        RegionData d = owners.get(Land.key(cx >> 2, cz >> 2));
-        return d != null ? d : VOID;
+        return zoneOfSection(sectionOfChunk(cx, cz));
     }
 
     public RegionData zoneOfSection(long s) {
-        RegionData d = owners.get(s);
+        return zoneOfSection(owners, s);
+    }
+
+    private RegionData zoneOfSection(Owners snapshot, long s) {
+        RegionData d = snapshot.map().get(s);
         return d != null ? d : VOID;
     }
 
+    /** Cached lookup keyed by level, section, and owners generation; volatile read is the linearization point. */
+    RegionData zoneAt(Entity entity, int x, int z) {
+        if (!PLAYER_ZONE_CACHE || !(entity instanceof PlayerZoneAccess access) || entity.level() != level) return zoneAt(x, z);
+        long section = sectionOfBlock(x, z);
+        Owners snapshot = owners;
+        PlayerZoneAccess.Entry last = access.rustcore$playerZone();
+        if (last != null && last.section() == section && last.generation() == snapshot.generation() && last.zone().fl == this) {
+            if (PLAYER_ZONE_STATS) playerZoneHits.increment();
+            return last.zone();
+        }
+        RegionData d = zoneOfSection(snapshot, section);
+        access.rustcore$playerZone(new PlayerZoneAccess.Entry(section, snapshot.generation(), d));
+        if (PLAYER_ZONE_STATS) playerZoneMisses.increment();
+        return d;
+    }
+
     RegionData zoneOf(Entity e) {
-        return zoneAt(e.getBlockX(), e.getBlockZ());
+        return zoneAt(e, e.getBlockX(), e.getBlockZ());
+    }
+
+    String playerZoneStats() {
+        return PLAYER_ZONE_STATS ? ", player zone hits " + playerZoneHits.sumThenReset()
+            + " misses " + playerZoneMisses.sumThenReset() : "";
     }
 
     static long sectionOf(Entity e) {
@@ -319,7 +304,6 @@ public final class FreeLevel implements Land.Moves {
         return zoneOfSection(section).region.clock().tickTime();
     }
 
-    /** VOID first, then the live regions. */
     List<RegionData> all() {
         List<Region> rs = land.regions();
         List<RegionData> out = new ArrayList<>(rs.size() + 1);
@@ -329,15 +313,10 @@ public final class FreeLevel implements Land.Moves {
     }
 
     Long2ObjectOpenHashMap<RegionData> owners() {
-        return owners;
+        return owners.map();
     }
 
-    // Routing of what the level adds.
-
-    /**
-     * The position of a block entity ticker. A sleeping block entity of Canary / Radium / Lithium has a wrapper whose getPos() is null
-     * while it sleeps; its position is then the one the wrapper was made for (TickerPos).
-     */
+    /** Sleeping block-entity wrappers (Canary/Radium/Lithium) return null from getPos(); fall back to TickerPos. */
     static BlockPos posOf(TickingBlockEntity t) {
         BlockPos p = t.getPos();
         return p == null && t instanceof TickerPos w ? w.rustcore$pos() : p;
@@ -363,7 +342,6 @@ public final class FreeLevel implements Land.Moves {
         d.events.add(e);
     }
 
-    /** ServerLevel.isHandlingTick for a region tick of this level; null elsewhere. */
     public Boolean handlingTick() {
         RegionData d = RegionData.current();
         return d != null && d.fl == this ? d.handlingTick : null;
@@ -379,7 +357,6 @@ public final class FreeLevel implements Land.Moves {
         transfersThisPhase++;
     }
 
-    // Land.
 
     public void chunkLoaded(LevelChunk c) {
         ChunkPos p = c.getPos();
@@ -390,6 +367,7 @@ public final class FreeLevel implements Land.Moves {
         if (l.contains(pos)) return;
         l.add(pos);
         chunksChanged = true;
+        if (WindowDelta.ON) changedChunkSections.add(s);
         tickingSnapKeysChanged = true;
         if (l.size() == 1) op(ADD, s);
     }
@@ -401,6 +379,7 @@ public final class FreeLevel implements Land.Moves {
         LongArrayList l = chunks.get(s);
         if (l == null || !l.rem(p.toLong())) return;
         chunksChanged = true;
+        if (WindowDelta.ON) changedChunkSections.add(s);
         tickingSnapKeysChanged = true;
         if (l.isEmpty()) {
             chunks.remove(s);
@@ -414,8 +393,7 @@ public final class FreeLevel implements Land.Moves {
     }
 
     private void op(int kind, long s) {
-        // Part 1e: land changes only in the window, with all regions held at the end of their tick; until then what belongs to the
-        // section stays in VOID (or in the region that loses it).
+        // Defer land changes until the window holds all regions; items stay in VOID or their old region meanwhile.
         if (ticking != null || Global.THREADS && !global.windowOpen) {
             pending.add(new long[] {kind, s});
             deferredOps++;
@@ -429,11 +407,8 @@ public final class FreeLevel implements Land.Moves {
         while ((o = pending.poll()) != null) apply((int) o[0], o[1]);
     }
 
-    /**
-     * R19: after a region tick inside a phase, the land changes in order, up to the first that would merge regions on different tick
-     * clocks (one has ticked in this phase, the other not yet): the moved area would tick twice or not at all. That one and all after it
-     * wait for the end of the phase ({@link #runPhase}).
-     */
+    /** Applies queued land changes after a region tick, stopping before any merge of regions on
+     * different tick clocks (which waits for {@link #runPhase} to avoid double or skipped ticks). */
     private void drainInPhase() {
         long[] o;
         while ((o = pending.peek()) != null && !mergesApart((int) o[0], o[1])) {
@@ -442,12 +417,11 @@ public final class FreeLevel implements Land.Moves {
         }
     }
 
-    /** Whether adding this section would merge regions whose clocks differ (Land.add merges all regions within JOIN or of its pin group). */
     private boolean mergesApart(int kind, long s) {
         if (kind != ADD || land.hasLand(s)) return false;
         Region first = null;
         for (Region r : land.joining(s)) {
-            clock.follow(r.clock()); // GameJump: compare clocks that followed the same game time jumps
+            clock.follow(r.clock());
             if (first == null) first = r;
             else if (r != first && r.clock().tickTime() != first.clock().tickTime()) return true;
         }
@@ -465,9 +439,10 @@ public final class FreeLevel implements Land.Moves {
     }
 
     private void publishOwners() {
-        Long2ObjectOpenHashMap<RegionData> m = new Long2ObjectOpenHashMap<>(owners.size() + 4);
+        Owners previous = owners;
+        Long2ObjectOpenHashMap<RegionData> m = new Long2ObjectOpenHashMap<>(previous.map().size() + 4);
         for (Region r : land.regions()) for (long sec : r.sections()) m.put(sec, (RegionData) r.game);
-        owners = m;
+        owners = new Owners(m, previous.generation() + 1L);
         landOps++;
     }
 
@@ -478,12 +453,11 @@ public final class FreeLevel implements Land.Moves {
 
     @Override
     public void merged(Region survivor, Region victim) {
-        // R18: part 1e paces regions on their own and its shared time is the game's, so the victim may show a later time; never go back.
-        // GameJump: both on the same game time jumps first (the core already shifted its parts; they hold no ticks here).
+        // Align both clocks to the game time and never move the survivor's clock backward.
         clock.follow(survivor.clock());
         clock.follow(victim.clock());
         if (Global.THREADS) Clock.join(survivor.clock(), victim.clock());
-        // fix: later posts to the victim go to the owner of their place (TickMail.close); move drains what came before.
+        // Close victim mailbox before moving so later posts reroute to the new owner.
         ((RegionData) victim.game).tickMail.close();
         move((RegionData) victim.game, (RegionData) survivor.game, null);
         if (rustcore.ordered.OrderedFlag.ON) {
@@ -496,7 +470,6 @@ public final class FreeLevel implements Land.Moves {
     public void split(Region from, Region to, Set<Long> sections) {
         LongArraySet set = new LongArraySet(sections.size());
         for (long s : sections) set.add(s);
-        // The new region has the old one's clock; if the old one already ran in this phase, so has the new one (RegionTick.entities).
         ((RegionData) to.game).ranAt = ((RegionData) from.game).ranAt;
         move((RegionData) from.game, (RegionData) to.game, set::contains);
         if (rustcore.ordered.OrderedFlag.ON) rustcore.ordered.Ordered.inherit(from.game, to.game);
@@ -516,10 +489,8 @@ public final class FreeLevel implements Land.Moves {
     public void ended(Region r) {
         RegionData d = (RegionData) r.game;
         if (rustcore.ordered.OrderedFlag.ON) rustcore.ordered.Ordered.retire(d);
-        // fix: posted tick writes of the ended region go into its maps (moved to VOID below if any), later posts go on to the new owner.
         d.tickMail.close();
         RegionTicks.drainMail(d);
-        // Entities that stood outside the land when it went (moved by others after their own tick) find their owner by position.
         for (Entity e : new ArrayList<>(d.ents.values())) {
             RegionData to = (RegionData) land.owner(sectionOf(e)).game;
             d.ents.remove(e);
@@ -534,17 +505,15 @@ public final class FreeLevel implements Land.Moves {
         }
     }
 
-    /** Moves everything of the given sections (all if null) from one region to another, shifting scheduled ticks between their clocks. */
+    /** Moves state for the given sections (all if null) between regions, shifting scheduled ticks between clocks. */
     private void move(RegionData from, RegionData to, LongPredicate sections) {
         if (from == to) return;
         if (from.ents.walking() || to.ents.walking()) throw new IllegalStateException("land change while a region walks its entities");
-        // fix: tick writes posted to either region are applied before the ticks move (the Server thread holds both here).
+        // Drain posted tick writes while the Server thread holds both regions.
         RegionTicks.drainMail(from);
         RegionTicks.drainMail(to);
-        // Tickers of unloaded block entities are dropped here, as the original drops them on its next walk; VOID never walks its lists.
         from.tickers.removeIf(TickingBlockEntity::isRemoved);
         from.pendingTickers.removeIf(TickingBlockEntity::isRemoved);
-        // GameJump: scheduled ticks move between clocks that followed the same game time jumps, so none skips or repeats a jump.
         clock.follow(from.region.clock());
         clock.follow(to.region.clock());
         long delta = to.region.clock().tickTime() - from.region.clock().tickTime();
@@ -571,7 +540,6 @@ public final class FreeLevel implements Land.Moves {
             from.events.addAll(keep);
         }
         if (!from.toggles.isEmpty()) {
-            // R2: the torch toggle history goes with its positions, onto the new holder's clock.
             long fromNow = toggleNow(from);
             Toggles.move(from.toggles, to.toggles, sections == null ? null : t -> {
                 BlockPos p = ((TorchToggleAccess) t).rustcore$pos();
@@ -582,10 +550,7 @@ public final class FreeLevel implements Land.Moves {
         }
     }
 
-    /**
-     * R2: the time a holder's torch toggles are stamped on. VOID never ticks, so its own clock stands still; its toggles are kept on the
-     * shared clock instead, which moves on in every window (where land changes), so parked toggles age while their land is unloaded.
-     */
+    /** VOID never ticks, so its torch toggles use the shared clock to keep aging while unloaded. */
     private long toggleNow(RegionData d) {
         return d == VOID ? clock.global() : d.region.clock().tickTime();
     }
@@ -618,8 +583,8 @@ public final class FreeLevel implements Land.Moves {
             LevelChunkTicks<T> c = cs.get(keys.getLong(i));
             from.removeContainer(pos);
             if (delta != 0) {
-                // T2: only through the container's own methods (Lithium replaces its queue and sets the vanilla field to null). Out of
-                // every LevelTicks here (no onTickAdded), so schedule only fills the container; addContainer below reads the new head.
+                // Use only the container's own methods (Lithium replaces its queue and nulls the vanilla field);
+                // the container is detached here so schedule only refills it before addContainer reads the new head.
                 List<ScheduledTick<T>> old = c.getAll().toList();
                 c.removeIf(t -> true);
                 for (ScheduledTick<T> t : old) c.schedule(new ScheduledTick<>(t.type(), t.pos(), t.triggerTick() + delta, t.priority(), t.subTickOrder()));
@@ -628,9 +593,7 @@ public final class FreeLevel implements Land.Moves {
         }
     }
 
-    // Part 1e: the window of this level (all regions held by the Server thread) and its chunk part.
-
-    /** Who calls Entity.tick now: the number of the region tick on a pool thread, else the server tick of the phase. */
+    /** Returns the active region tick serial on pool threads, or the server tick during a phase. */
     public static int tickId() {
         RegionData d = RegionData.current();
         return d != null && Global.THREADS ? d.serial : tickNow;
@@ -673,7 +636,6 @@ public final class FreeLevel implements Land.Moves {
         if (owner != null) owner.fl.moved.add(entity);
     }
 
-    /** Includes entities moved by another entity after their own turn (e.g. a pearl). */
     void finishTransfers() {
         drain();
         if (ticketsChanged) {
@@ -702,16 +664,12 @@ public final class FreeLevel implements Land.Moves {
     void windowBegin() {
         pruneBroadcasts();
         if (!synchronizedTicks() && SPAWN_STATE_TOTAL) spawnStateTotal();
-        // fix: all regions are held: posted tick writes go into their maps before land changes move them (RegionTicks mailbox).
+        // Regions are held; drain posted tick writes before land changes move them.
         RegionTicks.drainAll(this);
         drain();
         pins();
     }
 
-    /**
-     * Pinning, once per second, where land may change (no region ticks): the boxes of config/ruby/pinned-areas
-     * and the forced chunks of this level. When they changed, the land follows (merges and splits); with none, nothing changes.
-     */
     private void pins() {
         if (rustcore.Pinned.OFF) return;
         int now = server.getTickCount();
@@ -736,16 +694,13 @@ public final class FreeLevel implements Land.Moves {
             p.size(), p.groups(), boxes.size(), land.merges - merges, land.splits - splits, land.regions().size());
     }
 
-    /**
-     * Last in the window: entity management, then what the region ticks read until the next window (clock, tracker entries per region,
-     * the mob cap counts, which chunks may tick, the chunk lists), the tracker of VOID and the audit.
-     */
+    /** Window end: ticks entity management, publishes snapshots for region ticks, and runs the audit in full windows. */
     void windowEnd() {
         ProfilerFiller p = Profiler.get();
         p.push("rustcore-window");
         if (!synchronizedTicks()) ((rustcore.mixin.free.FreeServerLevelAccess) level).rustcore$entityManager().tick();
         else finishTransfers();
-        // A7: as ServerCore's tickChunks ends with clear(); nothing reads the set in free mode (no tickChunks), so only the clear is left.
+        // Matches ServerCore's tickChunks clear(); nothing reads the set in free mode.
         if (broadcastSet != null) broadcastSet.clear();
         drain();
         if (Global.THREADS) publishTickingRange();
@@ -787,34 +742,45 @@ public final class FreeLevel implements Land.Moves {
     }
 
     private void prepareRegionChunks() {
-        // Lockstep already counted the level for spawning and never runs per-region cells.
         RegionTracker.bucket(this);
         countEntities();
-        if (chunksChanged) {
-            chunksChanged = false;
-            Long2ObjectOpenHashMap<long[]> view = new Long2ObjectOpenHashMap<>(chunks.size());
-            for (Long2ObjectMap.Entry<LongArrayList> e : chunks.long2ObjectEntrySet()) view.put(e.getLongKey(), e.getValue().toLongArray());
-            chunksView = view;
-        }
+        publishChunkView();
         rememberSpawnOrder();
         eligible();
-        // K2: Carpet's /spawn tracking cycle of this level (needs the chunk counts of eligible()).
+        // Carpet's /spawn tracking cycle needs the chunk counts from eligible().
         if (Carpet.SPAWN_TRACKING) Carpet.spawnWindow(this, runsNormally());
         RegionTracker.tick(this, VOID);
         RegionTracker.showMoved(this);
     }
 
-    /** A3: only an audited, definitive proximity result may skip the exact distance test. */
+    private void publishChunkView() {
+        if (!chunksChanged) return;
+        Long2ObjectOpenHashMap<long[]> view;
+        if (WindowDelta.ON) {
+            // Clone the table; published section arrays are immutable so regions never see in-place edits.
+            view = chunksView.clone();
+            for (var i = changedChunkSections.iterator(); i.hasNext(); ) {
+                long section = i.nextLong();
+                LongArrayList list = chunks.get(section);
+                if (list == null) view.remove(section);
+                else view.put(section, list.toLongArray());
+            }
+            changedChunkSections.clear();
+        } else {
+            view = new Long2ObjectOpenHashMap<>(chunks.size());
+            for (Long2ObjectMap.Entry<LongArrayList> e : chunks.long2ObjectEntrySet()) view.put(e.getLongKey(), e.getValue().toLongArray());
+        }
+        chunksView = view;
+        chunksChanged = false;
+    }
+
+    /** Only an audited, definitive proximity result may skip the exact distance test. */
     static final String PREFILTER = FreeSwitches.mode("ruby.free.prefilter", true);
-    /** A4 (-Druby.free.eligibleReuse=off for the old path): the eligible sets of a region are two kept sets, swapped as ChunkSnap. */
     static final boolean ELIGIBLE_REUSE = !FreeSwitches.OFF.equals(FreeSwitches.mode("ruby.free.eligibleReuse", false));
-    /** A3: decided once, when the first window runs (all level classes are in by then). */
     private static volatile Boolean prefilterOk;
-    /** A3: the decision with its reason, for the Global report line ("not decided" until the first window). */
     private static volatile String prefilterState = "not decided";
-    /** A3: once a level of another class than ServerLevel was refused (a subclass may override canSpawnEntitiesInChunk; the call is virtual). */
+    /** Once a level of another class than ServerLevel was refused (a subclass may override canSpawnEntitiesInChunk; the call is virtual). */
     private static volatile boolean subclassLogged;
-    /** A3 check mode: positions where the pre-filter and the old path disagreed (should stay 0). */
     static final java.util.concurrent.atomic.AtomicLong prefilterMisses = new java.util.concurrent.atomic.AtomicLong();
 
     private static boolean prefilter() {
@@ -841,14 +807,13 @@ public final class FreeLevel implements Land.Moves {
         return ok;
     }
 
-    /** A3 for the Global report line: "pre-filter on", "pre-filter on, check (differences N)", or "pre-filter off: reason". */
     static String prefilterReport() {
         Boolean ok = prefilterOk;
         if (Boolean.TRUE.equals(ok) && FreeSwitches.CHECK.equals(PREFILTER)) return "pre-filter on, check (differences " + prefilterMisses.get() + ")";
         return "pre-filter " + prefilterState;
     }
 
-    /** Which own chunks may tick (as ServerChunkCache.tickChunks decides), computed here because hasPlayersNearby runs updates. */
+    /** Computes each parked region's eligible chunks (matching ServerChunkCache.tickChunks) while regions are held. */
     private void eligible() {
         long t0 = System.nanoTime();
         rustcore.mixin.free.ChunkMapAccess map = (rustcore.mixin.free.ChunkMapAccess) level.getChunkSource().chunkMap;
@@ -856,7 +821,7 @@ public final class FreeLevel implements Land.Moves {
         rustcore.Platform platform = rustcore.Platform.get();
         boolean pre = prefilter();
         if (pre && level.getClass() != ServerLevel.class) {
-            // A3: the audit saw only ServerLevel.canSpawnEntitiesInChunk; a subclass's own override was not audited, so the old path.
+            // The audit saw only ServerLevel.canSpawnEntitiesInChunk; a subclass's own override was not audited, so the old path.
             pre = false;
             if (!subclassLogged) {
                 subclassLogged = true;
@@ -866,28 +831,24 @@ public final class FreeLevel implements Land.Moves {
         boolean check = pre && FreeSwitches.CHECK.equals(PREFILTER);
         for (Region r : land.regions()) {
             RegionData d = (RegionData) r.game;
-            // A4: the spare set, cleared. It was published two windows ago; region ticks read only the set published by the last window.
-            it.unimi.dsi.fastutil.longs.LongOpenHashSet set;
-            if (ELIGIBLE_REUSE && d.eligibleSpare != null) {
-                set = d.eligibleSpare;
-                set.clear();
-            } else {
-                set = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
-            }
-            // Every position in walk order with its holder and bit, for RegionTick.chunks (ChunkSnap); the spare copy, not the published one.
-            ChunkSnap snap = d.snapSpare != null ? d.snapSpare : new ChunkSnap();
-            snap.begin(map.rustcore$visibleMap());
+            // Preserve the current version's spawnOrder, proximity, and forced-tick predicates and their order.
+            Object mapBefore = map.rustcore$visibleMap();
+            ChunkSnap before = WindowDelta.ON ? d.chunkSnap : null;
+            ChunkSnap snap = before == null ? beginChunkSnap(d, mapBefore) : null;
+            it.unimi.dsi.fastutil.longs.LongOpenHashSet set = before == null ? spareEligible(d) : null;
+            int at = 0;
             for (long s : r.sections()) {
                 LongArrayList l = chunks.get(s);
                 if (l == null) continue;
                 long[] a = l.elements();
                 for (int i = 0, size = l.size(); i < size; i++) {
                     long pos = a[i];
-                    net.minecraft.server.level.ChunkHolder h = map.rustcore$visible(pos);
+                    boolean samePos = before != null && at < before.n && before.pos[at] == pos;
+                    net.minecraft.server.level.ChunkHolder h = samePos && before.map != null && before.map == map.rustcore$visibleMap()
+                        ? before.holders[at] : map.rustcore$visible(pos);
                     boolean e = false;
                     LevelChunk c = h == null ? null : h.getTickingChunk();
                     if (c != null) {
-                        // The chunk's own ChunkPos, as ServerChunkCache.tickChunks passes it (no new one per chunk); the same position.
                         ChunkPos cp = c.getPos();
                         if (spawnOrder.containsKey(pos)) {
                             var nearby = pre ? nearbyView.getOrDefault(pos, net.minecraft.util.TriState.DEFAULT) : net.minecraft.util.TriState.DEFAULT;
@@ -901,14 +862,35 @@ public final class FreeLevel implements Land.Moves {
                             }
                             e = close || platform.shouldForceTicks(dm, pos);
                         }
+                    }
+                    if (snap == null && (!samePos || before.holders[at] != h || before.near[at] != e)) {
+                        snap = beginChunkSnap(d, mapBefore);
+                        set = spareEligible(d);
+                        copyEligiblePrefix(before, at, snap, set);
+                    }
+                    if (snap != null) {
+                        snap.add(pos, h, e);
                         if (e) set.add(pos);
                     }
-                    snap.add(pos, h, e);
+                    at++;
                 }
             }
-            snap.end(map.rustcore$visibleMap());
-            // A4: give back a table kept from a larger past (clear() costs its whole capacity); rehashes only when the table is above twice
-            // what the content needs, so a steady region keeps its table. Region ticks only ask contains(), so the table size is not visible.
+            Object mapAfter = map.rustcore$visibleMap();
+            if (snap == null) {
+                if (at == before.n) {
+                    // The original window already parks the readers of this region; only refresh the validity token.
+                    Object token = mapAfter == mapBefore ? mapAfter : null;
+                    if (before.map != token) {
+                        before.map = token;
+                        d.chunkSnap = before;
+                    }
+                    continue;
+                }
+                snap = beginChunkSnap(d, mapBefore);
+                set = spareEligible(d);
+                copyEligiblePrefix(before, at, snap, set);
+            }
+            snap.end(mapAfter);
             if (ELIGIBLE_REUSE) set.trim(Math.max(16, set.size() * 2));
             d.eligibleSpare = ELIGIBLE_REUSE ? d.eligible : null;
             d.eligible = set;
@@ -921,46 +903,86 @@ public final class FreeLevel implements Land.Moves {
         global.spawnChunksNanos += System.nanoTime() - t1;
     }
 
-    /**
-     * The chunk count of the mob cap, as DistanceManager.getNaturalSpawnChunkCount gives it to ServerChunkCache.tickChunks: every chunk
-     * within 8 (a 17 x 17 square) of a chunk with a player, ticking or not, counted once; each region gets those on its land, so the caps
-     * of all regions add up to the original cap. Server thread, regions parked (or not running).
-     */
-    /** spawnChunks(): the chunks counted so far and the owners of the sections around one player chunk, kept between calls. */
+    private static ChunkSnap beginChunkSnap(RegionData d, Object map) {
+        ChunkSnap snap = d.snapSpare != null ? d.snapSpare : new ChunkSnap();
+        snap.begin(map);
+        return snap;
+    }
+
+    private static it.unimi.dsi.fastutil.longs.LongOpenHashSet spareEligible(RegionData d) {
+        if (ELIGIBLE_REUSE && d.eligibleSpare != null) {
+            d.eligibleSpare.clear();
+            return d.eligibleSpare;
+        }
+        return new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
+    }
+
+    private static void copyEligiblePrefix(ChunkSnap before, int size, ChunkSnap out, it.unimi.dsi.fastutil.longs.LongOpenHashSet set) {
+        for (int i = 0; i < size; i++) {
+            long pos = before.pos[i];
+            boolean near = before.near[i];
+            out.add(pos, before.holders[i], near);
+            if (near) set.add(pos);
+        }
+    }
+
     private final it.unimi.dsi.fastutil.longs.LongOpenHashSet spawnCounted = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
     private final RegionData[] spawnZones = new RegionData[25];
+    // Same published owner map and ordered nonempty player-chunk sources imply identical nearChunks.
+    private Object spawnOwners;
+    private LongArrayList spawnSources = new LongArrayList();
+    private LongArrayList spawnSourcesSpare = new LongArrayList();
 
+    /** Splits vanilla's 17x17 natural-spawn chunk count around players across regions so caps sum to vanilla. */
     private void spawnChunks() {
-        for (Region r : land.regions()) ((RegionData) r.game).nearChunks = 0;
         net.minecraft.server.level.DistanceManager dm = ((ChunkCacheAccess) level.getChunkSource()).rustcore$distanceManager();
-        it.unimi.dsi.fastutil.longs.LongOpenHashSet counted = spawnCounted;
-        counted.clear();
-        RegionData[] near = spawnZones;
-        for (Long2ObjectMap.Entry<it.unimi.dsi.fastutil.objects.ObjectSet<net.minecraft.server.level.ServerPlayer>> e
-                : ((rustcore.mixin.free.DistanceAccess) dm).rustcore$playersPerChunk().long2ObjectEntrySet()) {
-            if (e.getValue() == null || e.getValue().isEmpty()) continue;
-            int x = ChunkPos.getX(e.getLongKey()), z = ChunkPos.getZ(e.getLongKey());
-            // Counter chunks on no region's land (not loaded: small view distance, still loading) count for the players' region.
-            RegionData home = zoneOfChunk(x, z);
-            // The square covers at most 5 x 5 sections; each owner is looked up once (owners does not change during this walk).
-            java.util.Arrays.fill(near, null);
-            int sx = (x - 8) >> 2, sz = (z - 8) >> 2;
-            for (int dx = -8; dx <= 8; dx++) {
-                int cx = x + dx, row = ((cx >> 2) - sx) * 5;
-                for (int dz = -8; dz <= 8; dz++) {
-                    int cz = z + dz;
-                    if (!counted.add(ChunkPos.asLong(cx, cz))) continue;
-                    int k = row + (cz >> 2) - sz;
-                    RegionData d = near[k];
-                    if (d == null) near[k] = d = zoneOfChunk(cx, cz);
-                    if (d == VOID) d = home;
-                    if (d != VOID) d.nearChunks++;
-                }
+        var players = ((rustcore.mixin.free.DistanceAccess) dm).rustcore$playersPerChunk();
+        if (WindowDelta.ON) {
+            Object ownerMap = owners();
+            LongArrayList sources = spawnSourcesSpare;
+            sources.clear();
+            for (var e : players.long2ObjectEntrySet()) {
+                if (e.getValue() != null && !e.getValue().isEmpty()) sources.add(e.getLongKey());
+            }
+            if (spawnOwners == ownerMap && spawnSources.equals(sources)) return;
+            resetSpawnCounts();
+            for (int i = 0; i < sources.size(); i++) countSpawnSquare(sources.getLong(i));
+            spawnOwners = ownerMap;
+            spawnSourcesSpare = spawnSources;
+            spawnSources = sources;
+        } else {
+            resetSpawnCounts();
+            for (var e : players.long2ObjectEntrySet()) {
+                if (e.getValue() != null && !e.getValue().isEmpty()) countSpawnSquare(e.getLongKey());
             }
         }
     }
 
-    /** After the window, without the regions: the chunk system (tickChunks is skipped by false). Entity management ran in the window. */
+    private void resetSpawnCounts() {
+        for (Region r : land.regions()) ((RegionData) r.game).nearChunks = 0;
+        spawnCounted.clear();
+    }
+
+    private void countSpawnSquare(long source) {
+        int x = ChunkPos.getX(source), z = ChunkPos.getZ(source);
+        RegionData home = zoneOfChunk(x, z);
+        RegionData[] near = spawnZones;
+        java.util.Arrays.fill(near, null);
+        int sx = (x - 8) >> 2, sz = (z - 8) >> 2;
+        for (int dx = -8; dx <= 8; dx++) {
+            int cx = x + dx, row = ((cx >> 2) - sx) * 5;
+            for (int dz = -8; dz <= 8; dz++) {
+                int cz = z + dz;
+                if (!spawnCounted.add(ChunkPos.asLong(cx, cz))) continue;
+                int k = row + (cz >> 2) - sz;
+                RegionData d = near[k];
+                if (d == null) near[k] = d = zoneOfChunk(cx, cz);
+                if (d == VOID) d = home;
+                if (d != VOID) d.nearChunks++;
+            }
+        }
+    }
+
     void chunkPartFree(java.util.function.BooleanSupplier haveTime) {
         ProfilerFiller p = Profiler.get();
         p.push("chunkSource");
@@ -968,32 +990,25 @@ public final class FreeLevel implements Land.Moves {
         p.pop();
     }
 
-    // The phase: all regions of this level, one after another (mode turn).
-
-    /**
-     * Runs where the original level tick walks its entity list (or, when the level is empty for a while and skips its entities, just
-     * before entity management). Each region tick does what the original level tick did for its land.
-     */
+    /** Runs all regions of this level sequentially on the Server thread. */
     public void phase(Consumer<Entity> entityTick, boolean entities) {
         if (phaseRan) return;
         phaseRan = true;
         runPhase(entityTick, entities, true, null);
     }
 
-    /** Part 1d, in the window: the level tick hands over its entity consumer instead of walking its entities. */
     public void windowEntities(Consumer<Entity> entityTick) {
         windowTick = entityTick;
         windowEntities = true;
     }
 
-    /** Part 1d: after the window, the region ticks of this level, in turn on the Server thread, through the gate. */
+    /** Runs this level's region ticks sequentially on the Server thread through the gate. */
     void windowPhase(Global g) {
-        // A level that did not tick in this window (added meanwhile) waits for its first window.
         if (windowStamp != server.getTickCount()) return;
         runPhase(windowEntities ? windowTick : null, windowEntities, false, g);
     }
 
-    /** Part 1d, after the region ticks, without STOP: the chunk system (tickChunks is skipped by false) and entity management. */
+    /** Runs chunk source (skipping tickChunks) and entity management without holding STOP. */
     void chunkPart(java.util.function.BooleanSupplier haveTime) {
         ProfilerFiller p = Profiler.get();
         p.push("chunkSource");
@@ -1020,27 +1035,26 @@ public final class FreeLevel implements Land.Moves {
         spawnChunks();
         if (Carpet.SPAWN_TRACKING) Carpet.spawnWindow(this, runsNormally());
         for (Region r : land.regions()) tickRegion((RegionData) r.game, entityTick, entities, g);
-        // A region split off during this phase from one that had not ticked yet is behind; it ticks now. Fresh land starts now.
         boolean more = true;
         while (more) {
             more = false;
             for (Region r : land.regions()) {
                 RegionData d = (RegionData) r.game;
-                if (d.phase != stamp) clock.follow(r.clock()); // GameJump: a jump back must not leave it ahead of the shared time
+                if (d.phase != stamp) clock.follow(r.clock());
                 if (d.phase != stamp && r.clock().tickTime() < clock.global()) {
-                    // A parked region does not tick (part 1d); do not try it again in this phase.
+                    // A parked region does not tick; do not retry it in this phase.
                     if (tickRegion(d, entityTick, entities, g)) more = true;
                     else d.phase = stamp;
                 }
             }
         }
-        // K1: Carpet's frozen tickChunks runs no custom spawners.
+        // Carpet's frozen tickChunks runs no custom spawners.
         if (spawners && !level.isDebug() && level.getGameRules().getBoolean(GameRules.RULE_DOMOBSPAWNING) && Carpet.runsNormally(server)) {
             ChunkCacheAccess ca = (ChunkCacheAccess) level.getChunkSource();
             level.tickCustomSpawners(ca.rustcore$spawnEnemies(), ca.rustcore$spawnFriendlies());
         }
         if (SPAWN_STATE_TOTAL) spawnStateTotal();
-        // R19: land changes held back by drainInPhase (a merge of regions on different ticks), now that the phase has run.
+        // Apply deferred merges of regions that were on different ticks now that the phase ended.
         drain();
         RegionTracker.tick(this, VOID);
         p.pop();
@@ -1049,15 +1063,10 @@ public final class FreeLevel implements Land.Moves {
         check.afterPhase(entities);
     }
 
-    /** R1 (-Druby.free.spawnStateTotal=off: each region writes its own state, the last one stays): see {@link #spawnStateTotal}. */
     static final boolean SPAWN_STATE_TOTAL = !FreeSwitches.OFF.equals(FreeSwitches.mode("ruby.free.spawnStateTotal", false));
 
-    /**
-     * R1: ServerChunkCache.lastSpawnState (read by /spawn mobcaps, the debug screen and mods) is the level's mob cap state of the last
-     * tickChunks. Each region made its own and wrote it there, from several threads, so readers saw one region. Here, with no region
-     * ticking: one region gives its state as it is (as the original's); several give a state with the chunk count and the mob counts
-     * of all of them summed (no spawn potential or per-player caps: only spawning reads those, and regions spawn with their own states).
-     */
+    /** Publishes a combined SpawnState to ServerChunkCache.lastSpawnState while no region ticks,
+     * summing chunk and mob counts across regions for /spawn mobcaps, debug screen, and mods. */
     private void spawnStateTotal() {
         net.minecraft.world.level.NaturalSpawner.SpawnState one = null;
         int states = 0, chunks = 0;
@@ -1085,21 +1094,31 @@ public final class FreeLevel implements Land.Moves {
         ca.rustcore$lastSpawnState(total);
     }
 
-    /** Like the original, the mob cap counts every loaded entity, not only those in tick lists; each region counts those on its land. */
+    /** Counts all loaded entities per region to match vanilla mob caps; safe in stop windows because no reader yields inside createState. */
     private void countEntities() {
-        // C2 (NoTickCompat): with C2ME notickvd the original mob cap leaves out entities in no-tick-only chunks; d.counted stays complete
-        // (entity searches of the cells use it), the mob cap reads d.capCounted.
         it.unimi.dsi.fastutil.longs.LongSet noTick = NoTickCompat.noTickOnly(level);
-        for (RegionData d : all()) {
-            d.counted.clear();
+        List<RegionData> regions = all();
+        for (RegionData d : regions) {
+            if (WindowDelta.ON) d.countWrite = d.capWrite = 0;
+            else d.counted.clear();
             d.countedAt = stamp;
             if (noTick == null) d.capCounted = null;
             else if (d.capCounted == null) d.capCounted = new java.util.ArrayList<>();
-            else d.capCounted.clear();
+            else if (!WindowDelta.ON) d.capCounted.clear();
         }
-        // Cleared before the count, on the server thread with no region tick running: what becomes visible after it is in the queue.
         visibleSince.clear();
-        if (noTick == null) {
+        if (WindowDelta.ON) {
+            windowOwners.begin(this);
+            for (Entity e : level.getAllEntities()) {
+                RegionData z = windowOwners.at(e);
+                WindowDelta.write(z.counted, z.countWrite++, e);
+                if (noTick != null && !noTick.contains(e.chunkPosition().toLong())) WindowDelta.write(z.capCounted, z.capWrite++, e);
+            }
+            for (RegionData d : regions) {
+                WindowDelta.end(d.counted, d.countWrite);
+                if (d.capCounted != null) WindowDelta.end(d.capCounted, d.capWrite);
+            }
+        } else if (noTick == null) {
             for (Entity e : level.getAllEntities()) zoneOf(e).counted.add(e);
         } else {
             for (Entity e : level.getAllEntities()) {
@@ -1112,7 +1131,7 @@ public final class FreeLevel implements Land.Moves {
 
     private boolean tickRegion(RegionData d, Consumer<Entity> entityTick, boolean entities, Global g) {
         if (d.region.retired() || d.phase == stamp) return false;
-        clock.follow(d.region.clock()); // GameJump: a jump back must not leave it ahead of the shared time
+        clock.follow(d.region.clock());
         if (d.region.clock().tickTime() >= clock.global()) return false;
         if (g != null && !g.beginTurn(d.region)) return false;
         d.phase = stamp;

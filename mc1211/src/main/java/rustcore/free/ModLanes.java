@@ -6,13 +6,12 @@ import java.util.Map;
 import java.util.Set;
 import rustcore.scan.ScanPolicy;
 
-/** Published before the first region starts. A lane belongs to shared state, not to the calling thread. */
+/** Per-mod serialization lanes published before regions start; lanes belong to shared state, not threads. */
 public final class ModLanes {
     private ModLanes() {}
 
     private record Route(boolean server, Gate.Lane[] lanes) {}
-    // A mod may implement tick in a base class or a default interface method.
-    // Publish the cache and its lane identities together, once per scan.
+    // Publish the ClassValue cache and lane identities together once per scan.
     private static final class Routes extends ClassValue<Route> {
         final Map<String, Route> direct;
 
@@ -37,12 +36,7 @@ public final class ModLanes {
         }
     }
 
-    /**
-     * -Druby.free.modLaneShort (default true). A region thread holds a mod lane (scan check 5, item 18) as item 23 holds a
-     * saved data lane: given back at the end of the entity, block entity or scheduled tick that took it once another region waits and the
-     * slice (-Druby.free.savedDataSliceUs) is used up. false: held to the unit's end, as in an earlier version. On the cloud adastra
-     * group test the ad_astra lane held for whole units cost 154 s of waits per 33 s and dropped every group to 8 to 11 TPS.
-     */
+    /** When true, region threads yield a mod lane after each entity, block entity, or tick if another region waits. */
     static final boolean SHORT = !"false".equals(System.getProperty(rustcore.RubyProperties.key("ruby.free.modLaneShort")));
 
     private static volatile Routes routes = new Routes(Map.of());
@@ -67,10 +61,8 @@ public final class ModLanes {
     }
 
     private static volatile Map<String, Integer> laneClasses = Map.of();
-    /** defaults-perf: Gate names ("lane " + name) of the installed mod lanes, for the wait report. */
     static volatile Set<String> NAMES = Set.of();
 
-    /** defaults-perf (work 9, item 18): one start line: each mod lane and how many classes take it. */
     public static String describe() {
         Map<String, Integer> c = laneClasses;
         if (c.isEmpty()) return "mod lanes: none (no scan check 5 lane is needed)";
@@ -86,8 +78,8 @@ public final class ModLanes {
 
     static volatile boolean callbacks;
 
-    /** Only complete, replayable ticks can move to the window. Never wait for a
-     * server task from a region unit, and never retry a partially executed tick. */
+    /** Only complete, replayable ticks may move to the server window;
+     * never wait for a server task from a region unit or retry a partial tick. */
     public static boolean needsServer(Object task) {
         return serverRoute(task) && Threads.regionThread() != null;
     }
@@ -104,23 +96,17 @@ public final class ModLanes {
         if (task != null) enter(routes.get(task.getClass()).lanes);
     }
 
-    /** Called from merged mod methods, and from the region tick for direct mod overrides. */
+    /** Enters the mod lanes for {@code owner} (called from merged mod methods and region ticks). */
     public static void enter(String owner) {
         Route route = routes.direct.get(owner);
         if (route != null) enter(route.lanes);
     }
 
-    /**
-     * defaults-perf (work 9, item 18): -Druby.free.modLaneScoped (default true). A merged mod method that returns nothing or a primitive
-     * gives the lanes it took back when it returns (ModRewrite puts {@link #leave} before every return and in a catch-all), instead of
-     * holding them to the end of the entity or the unit. The shared state it reached is not handed out of the method (no reference returned),
-     * so nothing of it is used after the return. On an Ad Astra group test the gravity and oxygen mixins of every living entity, also
-     * the armor stands of the slow region D (2.5 ms each), held the ad_astra lane for the whole entity tick, so every region queued behind
-     * region D. false: as integrate-8 (held to the entity's end).
-     */
+    /** When true, merged mod methods returning void or a primitive release their acquired lanes on return
+     * (via {@link #leave}), since no reference to shared state escapes the call. */
     public static final boolean SCOPED = !"false".equals(System.getProperty(rustcore.RubyProperties.key("ruby.free.modLaneScoped")));
 
-    /** Called first in merged mod methods that return nothing or a primitive; the result goes to {@link #leave} at every exit. */
+    /** Acquires scoped lanes at method entry; returns a token to pass to leave() on every exit. */
     public static int scope(String owner) {
         Route route = routes.direct.get(owner);
         if (route == null || route.lanes.length == 0) return 0;
@@ -164,7 +150,7 @@ public final class ModLanes {
         return d + 1;
     }
 
-    /** The lanes {@link #scope} took for this call go back (and those of inner calls that never got here). */
+    /** Releases lanes acquired by scope() for this call and any unwound inner calls. */
     public static void leave(int token) {
         if (token <= 0 || !(Thread.currentThread() instanceof RegionThread t) || token > t.scopeDepth) return;
         for (int d = t.scopeDepth - 1; d >= token - 1; d--) {
@@ -218,15 +204,13 @@ public final class ModLanes {
                 var constructor = type.getConstructor(type);
                 d.modWire = constructor.isSynthetic() ? constructor.newInstance(original) : original;
             } catch (ReflectiveOperationException | LinkageError e) {
-                // Unsupported version: the mixin entry already took the shared lane.
                 d.modWire = original;
             }
         }
         return d.modWire;
     }
 
-    // A constant setter handle is resolved in the transformed owner, including for private fields.
-    // A region write never leaks into the original field used by the server window.
+    // Region writes stay in modScratch so they never leak into the field read by the server window.
     public static void put(Object level, Object value, String key, MethodHandle original) throws Throwable {
         RegionData d = local(level);
         if (d == null) original.invoke(level, value);

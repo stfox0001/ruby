@@ -19,7 +19,7 @@ abstract class ServerLevelMixin extends Level implements net.minecraft.server.le
         super(data, key, access, type, client, debug, seed, updates);
     }
 
-    /** Nobody overrides this default method of ServerEntityGetter in vanilla, so this adds an override. Plugin applies it in no mode (N18). */
+    /** Nobody overrides this default method of ServerEntityGetter in vanilla, so this adds an override. Plugin applies it in no mode. */
     @Override
     public <T extends LivingEntity> T getNearestEntity(List<? extends T> list, TargetingConditions conditions, LivingEntity self, double x, double y, double z) {
         return Crowd.nearest((ServerLevel) (Object) this, list, conditions, self, x, y, z);

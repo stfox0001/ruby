@@ -9,7 +9,7 @@ public interface ServerTimes {
     int rustcore$tickCountField();
 
     /**
-     * Item 10: the Server thread waits for regions that are still working: moves the original's next-tick time up to at most
+     * The Server thread waits for regions that are still working: moves the original's next-tick time up to at most
      * {@code behindMs} behind now, so the vanilla ServerWatchdog (max-tick-time) does not end a server that is making progress.
      */
     void rustcore$keepAlive(long behindMs);

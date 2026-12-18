@@ -8,7 +8,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import rustcore.free.Threads;
 
 /**
- * Item 21 (Create railway network): EdgePointManager adds and removes stations, signals and observers on TrackEdge EdgeData and
+ * EdgePointManager adds and removes stations, signals and observers on TrackEdge EdgeData and
  * queues sync packets.
  */
 @Pseudo

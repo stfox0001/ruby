@@ -9,10 +9,7 @@ import java.util.Iterator;
 import java.util.NavigableSet;
 import java.util.concurrent.ConcurrentSkipListSet;
 
-/**
- * Part 1e, safe map of plan section 6: a LongSortedSet on a ConcurrentSkipListSet, for the section ids of the entity storage, which
- * region threads walk (entity searches) while others add and remove sections. Views are live, iteration never fails.
- */
+/** Concurrent section IDs; prefix scans retain signed packed-coordinate ordering. */
 final class SafeLongSortedSet extends AbstractLongSortedSet {
     private final NavigableSet<Long> set;
 

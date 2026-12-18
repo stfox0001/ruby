@@ -4,17 +4,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
 
-/**
- * Offline tests of the "never slower" model (plan section 10) and of Claim. Run:
- * java -Druby.ordered=on -Druby.ordered.kinds=crowd,path,colliders,slab -cp classes/java/main;classes/java/test rustcore.ordered.PayModelTest [seeds]
- * (kind path is opt-in; without it in the list the path parts of the kinds test are skipped)
- * Exit code 0 only if every test passed.
- *
- * <p>The never-slower test drives one PayModel through simulated ticks. The cost per entity of a tick with ordered off is noisy
- * (log-normal, sigma 0.15, plus rare 3x spikes, roughly what region ticks show); a tick with ordered on costs that times a fixed
- * factor. A slow fake kind (factor above 1) must cost at most 1 % more than never turning ordered on; a fast one must keep most of
- * its gain.
- */
+/** Exercises paired timing decisions and claim reuse offline. A failing kind must not erase the benefit of a paying one; optional
+ * native-path cases are switch-gated. */
 public final class PayModelTest {
     static final List<String> FAILED = java.util.Collections.synchronizedList(new ArrayList<>());
 
@@ -49,7 +40,7 @@ public final class PayModelTest {
         finish();
     }
 
-    /** A failure with few entities does not keep a later crowd waiting; the same crowd does not retry before its backoff ends. */
+    /** A small-group failure does not block a later crowd; the same crowd waits out its backoff. */
     static void grown() {
         PayModel m = new PayModel();
         long t = 0;
@@ -71,7 +62,7 @@ public final class PayModelTest {
         System.exit(FAILED.isEmpty() ? 0 : 1);
     }
 
-    /** A baseline tick with everything off every DENSE_EVERY ticks for the first DENSE ticks of a judge window, then every 32nd. */
+    /** Verifies dense-then-sparse baseline cadence and sparse-only cadence after passing. */
     static void flip() {
         PayModel m = new PayModel();
         int on = 0;
@@ -86,7 +77,6 @@ public final class PayModelTest {
         }
         check(on == 292, "flip: 292 of 320 ticks on (24 dense and 4 sparse baselines), was " + on);
 
-        // A window that passes: the next one has only the sparse baselines (19 of 600, not 24 + 13).
         PayModel p = new PayModel();
         int[] offIn = new int[4];
         for (long t = 0; t < 4 * PayModel.JUDGE; t++) {
@@ -99,13 +89,12 @@ public final class PayModelTest {
         for (int w = 1; w < 4; w++) check(offIn[w] <= PayModel.JUDGE / PayModel.BASELINE_EVERY + 1, "flip: after a pass only sparse baselines (" + offIn[w] + " in window " + w + ")");
     }
 
-    /** Off cost of one tick, per entity, in ns. */
     static double base(Random r) {
         double c = 1000 * Math.exp(0.15 * r.nextGaussian());
         return r.nextInt(200) == 0 ? c * 3 : c;
     }
 
-    /** Runs {@code ticks} ticks with on ticks costing {@code factor} times as much; returns cost with the model / cost always off. */
+    /** Simulates ticks where on-ticks cost factor * off; returns model cost / always-off cost. */
     static double simulate(long seed, int ticks, java.util.function.LongToDoubleFunction factor) {
         Random r = new Random(seed);
         PayModel m = new PayModel();
@@ -133,22 +122,18 @@ public final class PayModelTest {
         check(worst <= limit, String.format("never slower: %s kind x%.2f cost x%.4f, limit x%.2f", what, factor, worst, limit));
     }
 
-    /** Fast for 10,000 ticks, then slow: the model must keep the gain first and then back off. */
+    /** Fast then slow workload: model must keep early gain and then back off. */
     static void changing(int seeds) {
         double worst = 0;
         for (int s = 1; s <= seeds; s++) {
             double ratio = simulate(100 + s, 30_000, t -> t < 10_000 ? 0.7 : 1.3);
             worst = Math.max(worst, ratio);
         }
-        // Oracle: 10,000 ticks at about 0.71, 20,000 at 1.0 = 0.903.
         System.out.printf("never slower: fast then slow -> worst x%.4f (oracle about x0.903)%n", worst);
         check(worst <= 0.92, String.format("never slower: fast then slow cost x%.4f", worst));
     }
 
-    /**
-     * A real 7 % gain under slowly drifting tick times (a horde that moves) must be kept most of the time: the paired judge cancels
-     * the drift. Before the paired judge about a third of the ticks were backed off here.
-     */
+    /** Paired judge must keep a modest gain under drifting tick times. */
     static void smallGain(int seeds) {
         double worst = 0;
         for (int s = 1; s <= seeds; s++) {
@@ -170,10 +155,7 @@ public final class PayModelTest {
         check(worst <= 0.956, String.format("small gain: a 7 %% gain kept only x%.4f", worst));
     }
 
-    /**
-     * A failed window backs off only the counted kind that did not prove its pay: here slab (used, never timed) makes ticks 25 %
-     * slower while colliders (timed, paying) makes them 15 % faster. Colliders must stay on for most on ticks.
-     */
+    /** Failed window backs off only the unproved kind while keeping a paying kind active. */
     static void blame() {
         Random r = new Random(77);
         PayModel m = new PayModel();
@@ -202,7 +184,7 @@ public final class PayModelTest {
         check(slabOn < 0.25 * onTicks, "blame: the losing kind goes off, for longer each time (" + slabOn + " of " + onTicks + ")");
     }
 
-    /** A kind that does not pay is turned off for KIND_OFF ticks and probed again; one that pays stays on. */
+    /** Losing kinds turn off and probe again; paying kinds stay on. */
     static void kinds() {
         PayModel m = new PayModel();
         int slabOn = 0, colliderOn = 0, pathOn = 0, crowdOn = 0, onTicks = 0;
@@ -210,7 +192,6 @@ public final class PayModelTest {
         for (long t = 0; t < ticks; t++) {
             boolean on = m.tickOn(t);
             if (on) onTicks++;
-            // Fast kind: 95 % hits, the original costs 2 us, overhead 20 us per tick.
             if (m.kindOn(Kind.COLLIDERS)) {
                 colliderOn++;
                 for (int i = 0; i < 100; i++) {
@@ -219,7 +200,6 @@ public final class PayModelTest {
                 }
                 m.spent(Kind.COLLIDERS, 20_000);
             }
-            // Slow kind: 90 % hits, but the original costs only 100 ns, overhead 20 us per tick.
             if (m.kindOn(Kind.SLAB)) {
                 slabOn++;
                 for (int i = 0; i < 100; i++) {
@@ -228,7 +208,6 @@ public final class PayModelTest {
                 }
                 m.spent(Kind.SLAB, 20_000);
             }
-            // Low hit rate: 30 %.
             if (m.kindOn(Kind.PATH)) {
                 pathOn++;
                 for (int i = 0; i < 10; i++) {
@@ -236,7 +215,6 @@ public final class PayModelTest {
                     else m.miss(Kind.PATH, PayModel.MISS_KEY, -1);
                 }
             }
-            // Crowd has no use counts (stage 0): only the tick flip decides.
             if (m.kindOn(Kind.CROWD)) crowdOn++;
             m.tickEnd(t, on, 0, 0);
         }
@@ -246,11 +224,9 @@ public final class PayModelTest {
         check(slabOn > 0 && slabOn < onTicks / 10, "kinds: overhead above savings turns the kind off (" + slabOn + " of " + onTicks + ")");
         if (OrderedFlag.kind(Kind.PATH)) {
             check(pathOn > 0 && pathOn < onTicks / 10, "kinds: hit rate below 50 % turns the kind off (" + pathOn + " of " + onTicks + ")");
-            // Probes: after KIND_OFF ticks (doubled each time) the kind comes back for a new window.
             check(pathOn >= 5, "kinds: a kind that is off is probed again (" + pathOn + " on ticks)");
         }
 
-        // Spent time but never used: off at the end of the judge window.
         PayModel u = new PayModel();
         int unused = 0;
         for (long t = 0; t < 2000; t++) {
@@ -264,11 +240,6 @@ public final class PayModelTest {
         check(unused < 2000 / 3, "kinds: a kind that only costs is turned off (" + unused + " of 2000 ticks)");
     }
 
-    /**
-     * A high-volume kind (slab, 30,000 hits per tick) whose overhead per tick is noisy (Gaussian, sd {@code noise} of its mean) and
-     * costs {@code cost} times what it saves. Colliders pays and keeps the tick judge passing. Returns the share of on ticks with slab
-     * on, and counts its kind-offs in {@code offs[0]}.
-     */
     static double slabShare(long seed, double cost, double noise, int ticks, int[] offs) {
         Random r = new Random(seed);
         PayModel m = new PayModel();
@@ -287,7 +258,6 @@ public final class PayModelTest {
             if (m.kindOn(Kind.SLAB)) {
                 slabOn++;
                 for (int i = 0; i < 30_000; i++) m.hit(Kind.SLAB, 0);
-                // The original's time, timed over 1000 reads at a time, a little noisy too.
                 for (int i = 0; i < 4; i++) m.vanilla(Kind.SLAB, Math.round(perHit * Math.exp(0.1 * r.nextGaussian())));
                 m.spent(Kind.SLAB, Math.max(0, Math.round(cost * saved * (1 + noise * r.nextGaussian()))));
             }
@@ -299,7 +269,7 @@ public final class PayModelTest {
         return (double) slabOn / onTicks;
     }
 
-    /** The per-kind judge must not throw out a kind that pays because of noise in short samples (fixed windows, two early looks). */
+    /** Per-kind judge must tolerate noisy per-tick overhead without dropping a paying kind. */
     static void kindNoise() {
         double[][] cases = {{0.95, 0.3, 0.80}, {0.90, 0.3, 0.90}, {0.80, 0.3, 0.95}, {0.90, 0.5, 0.80}, {0.80, 0.5, 0.90}};
         int[] offs = new int[1];
@@ -321,9 +291,8 @@ public final class PayModelTest {
         check(losing < 0.10, String.format("kind noise: a losing slab stays on %.1f %%", 100 * losing));
     }
 
-    /** A region made by a split keeps its parent's backoff (in its own tick numbers), not a fresh probe. */
+    /** Split child inherits its parent's remaining backoff in its own tick coordinates. */
     static void inherit() {
-        // A parent that never failed passes on nothing (its offUntil is Long.MIN_VALUE, at a tick above 0).
         PayModel fine = new PayModel(), none = new PayModel();
         for (long i = 0; i < 100; i++) fine.tickEnd(i, fine.tickOn(i), 1000L * 2000, 2000);
         none.inherit(fine, 100, 0);
@@ -336,7 +305,6 @@ public final class PayModelTest {
         check(anyOn && anyKind, "inherit: the child and its kinds are tried");
         PayModel parent = new PayModel();
         long t = 0;
-        // On ticks 3x slower than baseline ticks: the first probe fails and backs off.
         for (; t < 400 && !parent.backedOff(t); t++) {
             boolean on = parent.tickOn(t);
             parent.tickEnd(t, on, on ? 3_000_000 : 1_000_000, 100);

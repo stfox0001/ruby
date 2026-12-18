@@ -7,7 +7,7 @@ import org.spongepowered.asm.mixin.Pseudo;
 import org.spongepowered.asm.mixin.Unique;
 
 /**
- * Optimisation plan item 6, CreateLazyTick 2.4.9 (cdr): the recipe caches of RecipeCacheTool are plain LinkedHashMaps with an eviction
+ *, CreateLazyTick 2.4.9 (cdr): the recipe caches of RecipeCacheTool are plain LinkedHashMaps with an eviction
  * rule ($1 CAN_FILL_CACHE and $2 AMOUNT_CACHE of the spout, $3 CrafterRecipeCache of the mechanical crafter, access ordered). Crafters
  * and spouts of several regions use them at once, so every call takes the map's lock. The mod asks containsKey and then get; if another
  * region evicted the key in between, get would answer null (crafter: "no recipe", spout: unboxing NPE). So a containsKey that finds the

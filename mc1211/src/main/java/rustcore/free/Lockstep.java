@@ -13,28 +13,9 @@ import net.minecraft.server.MinecraftServer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/**
- * Whether the server runs in lockstep, decided once per run when the first level is made (the registries are frozen and the
- * datapack registries loaded by then), and printed as {@code [ruby] lockstep: on/off (reason: ...)}.
- *
- * <ul>
- * <li>{@code -Druby.lockstep=on|off} decides when given.</li>
- * <li>Forge (and NeoForge): never.</li>
- * <li>Fabric with Carpet, or with any mod whose fabric.mod.json requires {@code carpet}: on.</li>
- * <li>Fabric where blocks, items, entity types, block entity types, fluids, enchantments, mob effects, biomes and dimensions all come only
- * from the {@code minecraft} namespace (an optimization-only pack: Lithium, FerriteCore, ...): on.</li>
- * <li>Anything else: off.</li>
- * </ul>
- *
- * <p>In free mode, lockstep runs each level inside its vanilla tick, one level after the other, and each level as one region
- * ({@link #oneRegion}, Land.single): the original level tick is one ordered walk that draws one level random, one sub-tick counter
- * and one entity id counter, and two regions of one level running at the same time interleave those draws differently (a far machine
- * changed the TNT kick of a duper near spawn). The next level cannot start until the current batch and its handoffs finish. All levels
- * share Carpet's tick decision. Default: several regions per level stay parallel (each machine
- * plays as in vanilla; only the order of random draws between far-apart regions differs). {@code -Druby.lockstep.oneRegion=on} keeps all
- * land of a level in one region for exact vanilla order, at the cost of parallel ticking inside a level.
- * Off keeps independent region clocks.
- */
+/** Selects lockstep after registries load; an explicit setting wins over loader and mod defaults.
+ * Lockstep preserves the vanilla level/batch order and shares Carpet's tick decision. One region per level also preserves its random,
+ * sub-tick and entity-ID order, trading away within-level parallelism. */
 public final class Lockstep {
     private static final Logger LOG = LoggerFactory.getLogger("ruby");
     private static volatile MinecraftServer decidedFor;

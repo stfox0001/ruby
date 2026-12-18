@@ -34,7 +34,7 @@ public interface FreeServerLevelAccess {
     @Accessor("blockEvents")
     it.unimi.dsi.fastutil.objects.ObjectLinkedOpenHashSet<BlockEventData> rustcore$blockEvents();
 
-    /** A3: only for rustcore.free.SpawnAudit, which reads from this invoker the running name of canSpawnEntitiesInChunk(ChunkPos). */
+    /** Only for rustcore.free.SpawnAudit, which reads from this invoker the running name of canSpawnEntitiesInChunk(ChunkPos). */
     @Invoker("canSpawnEntitiesInChunk")
     boolean rustcore$naturalSpawningAllowed(net.minecraft.world.level.ChunkPos pos);
 

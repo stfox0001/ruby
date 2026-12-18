@@ -15,12 +15,8 @@ import rustcore.detect.ReportStore;
 import rustcore.detect.StackClassifier;
 import static rustcore.free.ModelTest.check;
 
-/**
- * Offline unit tests for item 28 (runtime concurrency detection, privacy sanitization,
- * report deduplication, mod mapping, auto-lane gating, zip packaging, and -Druby.detect=off).
- */
+/** Unit tests for concurrency detection, privacy sanitization, report deduplication, auto-lanes, and zip packaging. */
 final class DetectTest {
-    /** Fake mod work class (outside skipped packages, via a custom class name check in test). */
     private DetectTest() {}
 
     static void run() throws Exception {
@@ -92,7 +88,6 @@ final class DetectTest {
                 "location is TrackGraph#connectNodes, got " + f.location());
         check(StackClassifier.isConcurrencyError(cme), "CME is concurrency error");
 
-        // Mixin frame in a net.minecraft class (Fabric style)
         NullPointerException npe = new NullPointerException("null in mixin");
         npe.setStackTrace(new StackTraceElement[] {
                 new StackTraceElement("net.minecraft.server.level.ServerLevel", "handler$zbl000$ruby$internal", "ServerLevel.java", 100),
@@ -110,7 +105,6 @@ final class DetectTest {
         check(mf != null && "examplemod".equals(mf.modId()) && mf.mixinFrame(),
                 "mixin frame skips ruby and maps to examplemod, got " + mf);
 
-        // VM Error and rustcore internal IllegalStateException are NOT concurrency errors
         check(!StackClassifier.isConcurrencyError(new OutOfMemoryError("oom")), "OOM is not concurrency error");
         IllegalStateException internal = new IllegalStateException("gate invariant");
         internal.setStackTrace(new StackTraceElement[] {
@@ -135,14 +129,12 @@ final class DetectTest {
                     new StackTraceElement("net.minecraft.server.level.ServerLevel", "tickBlock", "ServerLevel.java", 680)
             });
 
-            // 1st occurrence (non-lockstep, tickerType = "create:track")
             DetectEngine.Outcome o1 = engine.onException(cme, "region 5 (blockTicks)", false, null, "create:track", false, env, List.of("SecretPlayer"));
             check(o1.handled() && o1.firstTime() && o1.laneAdded() && o1.absorbException(), "1st error handled, lane added, absorbed");
             check(o1.occurrences() == 1, "1st occurrence count == 1");
             check(engine.hasLanes() && engine.laneFor(null, "create:track") == o1.lane(), "dynamic lane bound to tickerType");
             check("lane detect-create".equals(o1.lane().name), "lane named after mod: " + o1.lane().name);
 
-            // 2nd and 3rd occurrence of exact same (mod, location, exception): deduplicated to same file!
             DetectEngine.Outcome o2 = engine.onException(cme, "region 5 (blockTicks)", false, null, "create:track", false, env, List.of("SecretPlayer"));
             DetectEngine.Outcome o3 = engine.onException(cme, "region 5 (blockTicks)", false, null, "create:track", true, env, List.of("SecretPlayer"));
             check(!o2.firstTime() && o2.occurrences() == 2 && o2.reportFile().equals(o1.reportFile()), "2nd occurrence updates same file");
@@ -160,14 +152,12 @@ final class DetectTest {
                     && !content.contains("C:\\Users\\Admin") && !content.contains("10.20.30.40"),
                     "report file contains no PII");
 
-            // Different exception type at same location -> writes a 2nd report
             ArrayIndexOutOfBoundsException aioobe = new ArrayIndexOutOfBoundsException("index 5");
             aioobe.setStackTrace(cme.getStackTrace());
             DetectEngine.Outcome o4 = engine.onException(aioobe, "region 5 (blockTicks)", false, null, "create:track", false, env, List.of());
             check(o4.handled() && o4.firstTime() && !o4.reportFile().equals(o1.reportFile()), "different exception writes separate report");
             check(ReportStore.countExistingReports(reportsDir) == 2, "two distinct issues -> 2 report files");
 
-            // Zip packaging
             Path zip = ReportStore.zipReports(reportsDir);
             check(zip != null && Files.isRegularFile(zip) && zip.getFileName().toString().endsWith(".zip"), "zipReports creates zip");
             List<String> entries = new ArrayList<>();
@@ -194,7 +184,6 @@ final class DetectTest {
                     new StackTraceElement("com.example.somemod.SharedCache", "update", "SharedCache.java", 42)
             });
 
-            // Lockstep = true: records report, NEVER adds lane
             Path lockstepDir = tempDir.resolve("lockstep");
             DetectEngine lockEngine = new DetectEngine(true, true, true, lockstepDir, resolver, StackClassifier.MixinResolver.NONE);
             DetectEngine.Outcome lo = lockEngine.onException(cme, "region 1", true, null, "somemod:tile", false, sampleEnv(), List.of());
@@ -203,7 +192,6 @@ final class DetectTest {
             String lockText = Files.readString(lo.reportFile(), StandardCharsets.UTF_8);
             check(lockText.contains("Auto Lane Added: no (lockstep mode (report only))"), "lockstep reason in report");
 
-            // -Druby.detect.lane=off: records report, NEVER adds lane
             Path laneOffDir = tempDir.resolve("lane-off");
             DetectEngine offLaneEngine = new DetectEngine(true, false, true, laneOffDir, resolver, StackClassifier.MixinResolver.NONE);
             DetectEngine.Outcome lfo = offLaneEngine.onException(cme, "region 1", false, null, "somemod:tile", false, sampleEnv(), List.of());

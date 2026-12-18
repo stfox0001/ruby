@@ -21,15 +21,11 @@ import net.minecraft.world.level.levelgen.blending.Blender;
 import rustcore.TerrainProgram.Use;
 import sun.misc.Unsafe;
 
-/**
- * Gives chunks formulas that Rust calculates. Works for every dimension that uses the original noise generator, also those
- * of mods. The first chunks of a dimension and a few later ones run both and compare; after one difference the dimension
- * stays with Java.
- */
+/** Offloads vanilla-compatible NoiseRouter density formulas to Rust per dimension.
+ * Shadow-compares initial and periodic chunks; falls back permanently to Java on any mismatch. */
 public final class Terrain {
     private static final Unsafe U = SettledFluids.UNSAFE;
     private static final int FIRST = 16, EVERY = 256, PATIENCE = 4096, TRIAL = 32;
-    /** Formulas in Rust are freed only when the server stops. Far more than this per server only happens if a mod makes new ones again and again. */
     private static final int MOST = 256;
 
     private static volatile Mode mode = Mode.OFF;
@@ -37,10 +33,7 @@ public final class Terrain {
     private static final ThreadLocal<long[]> STARTS = ThreadLocal.withInitial(() -> new long[1]);
     private static volatile int made;
     private static long lastReport = System.nanoTime(), reported;
-    /**
-     * Programs in Rust that no new chunk gets any more, freed at the next server start (a client starts one per world): a
-     * chunk task of the stopped server may still be running for a moment after the stop.
-     */
+    /** Native handles retired on stop and freed on the next start once in-flight chunk tasks finish. */
     private static long[] retired = {};
 
     private Terrain() {}
@@ -62,7 +55,7 @@ public final class Terrain {
         }
     }
 
-    /** Holding the lock. */
+    /** Caller must hold Terrain.class monitor. */
     private static void retire(Formulas f) {
         if (f.handle == 0) return;
         retired = java.util.Arrays.copyOf(retired, retired.length + 1);
@@ -79,21 +72,18 @@ public final class Terrain {
         return mode == wanted ? 1 : 0;
     }
 
-    /** The formulas that a new chunk uses in place of `router`. */
+    /** Selects the Rust, checking, or original NoiseRouter for a new chunk. */
     public static NoiseRouter choose(NoiseRouter router, Blender blender, boolean whole) {
         Mode now = mode;
         if (now == Mode.OFF || blender != Blender.empty()) return router;
         Formulas f = find(router);
         if (f == null || f.wrong) return router;
         int chunk = f.chunks.getAndIncrement();
-        // The default mode must cost what the pack costs without rustcore: it checks only a few chunks, the others get the
-        // original formulas unchanged (N27).
         if (now == Mode.SHADOW) return chunk >= 0 && (chunk < FIRST || chunk % EVERY == 0) ? f.checking : router;
         if (f.finished.get() < FIRST && chunk >= 0 && chunk < PATIENCE || chunk % EVERY == 0) return f.checking;
         return f.rust(chunk, whole) ? f.fast : router;
     }
 
-    /** The formulas that a chunk was given, and its time so far. */
     public interface Timed {
         NoiseRouter rustcore$original();
 
@@ -121,7 +111,6 @@ public final class Terrain {
         }
     }
 
-    /** A whole chunk has run all formulas of `used`. */
     public static void finished(NoiseRouter used) {
         for (Formulas f : all) if (f.checking == used && used != null) {
             f.finished.incrementAndGet();
@@ -159,12 +148,11 @@ public final class Terrain {
         for (Formulas f : all) if (f.chunks.get() > 0) RustCore.LOG.info("[ruby] terrain {}", f);
     }
 
-    /** The formulas of one dimension. */
+    /** Compiled Rust formulas, verification state, and timing statistics for one dimension. */
     static final class Formulas {
         final WeakReference<NoiseRouter> router;
         final AtomicInteger chunks = new AtomicInteger(), finished = new AtomicInteger();
         private final LongAdder compared = new LongAdder(), different = new LongAdder(), rustNanos = new LongAdder(), javaNanos = new LongAdder();
-        /** Average time of whole chunks, with the formulas of the original and with those in Rust. */
         private final double[] average = new double[2];
         private final int[] samples = new int[2];
         private volatile boolean javaFaster;
@@ -207,14 +195,8 @@ public final class Terrain {
             }
         }
 
-        /**
-         * Classes that the translation copies besides the formulas themselves: the chunk and its caches (flat_cache, cache_2d,
-         * cache_once; a RustDensity also hides its parts from NoiseChunk.wrap), noise holders, the rarity tables of
-         * weird_scaled_sampler and their mapper, Mth, registry references, the spline coordinate (op 37 reads it as
-         * Coordinate.apply does) and point, the gradients of SimplexNoise that ImprovedNoise uses, and the blender a chunk
-         * without old terrain has (blend_density). The formula types themselves, CubicSpline and the noises are checked
-         * where TerrainProgram translates them.
-         */
+        /** Vanilla classes whose behaviour Rust replicates; if a mod patches any of them,
+         * this dimension stays in Java. */
         private static Class<?>[] copied() {
             java.util.List<Class<?>> all = new java.util.ArrayList<>(java.util.List.of(NoiseChunk.class, DensityFunction.NoiseHolder.class, Mth.class,
                 DensityFunctions.HolderHolder.class, DensityFunctions.Spline.Coordinate.class, DensityFunctions.Spline.Point.class,
@@ -233,7 +215,6 @@ public final class Terrain {
             RustCore.LOG.error("[ruby] terrain {} differs at {} {} {}: Rust {} original {} in {}", number, x, y, z, mine, right, f);
         }
 
-        /** A Rust error: these formulas go back to Java for new chunks, logged once. */
         void failed(RustDensity f, String what) {
             if (wrong) return;
             wrong = true;
@@ -247,7 +228,6 @@ public final class Terrain {
 
         synchronized void sample(int kind, double nanos) {
             int count = ++samples[kind];
-            // One chunk that had to wait for a core says nothing about the formulas.
             if (count > 8) nanos = Math.min(nanos, 3 * average[kind]);
             average[kind] += (nanos - average[kind]) / Math.min(count, 24);
             if (samples[0] < TRIAL || samples[1] < TRIAL) return;
@@ -256,7 +236,7 @@ public final class Terrain {
             javaFaster = now;
         }
 
-        /** Whether the next chunk uses Rust. Now and then the slower side gets one, because Java gets faster while it runs. */
+        /** Chooses Rust vs Java for the next chunk, periodically re-sampling the slower side. */
         boolean rust(int chunk, boolean whole) {
             if (!whole) return !javaFaster;
             if (samples[0] < TRIAL || samples[1] < TRIAL) return (chunk & 1) == 0;
@@ -269,16 +249,11 @@ public final class Terrain {
         }
     }
 
-    /**
-     * A checking RustDensity runs its original, and a fast one runs it after a Rust error, so a leaf is only shared by equal
-     * originals: one node can stand for originals with and without cache_once (CacheOnce is transparent outside the cell part).
-     */
+    /** Cache key for RustDensity leaves; includes original because CacheOnce identity differs by context. */
     private record Leaf(int node, boolean cell, double min, double max, DensityFunction original) {}
 
-    /**
-     * The original keeps one copy of equal cache_once. Asked for all blocks of a cell, it may return the value that a corner or
-     * an ore vein left in it. Formulas that depend on this stay in Java.
-     */
+    /** Detects CacheOnce markers shared between cell and single-point uses;
+     * such routers stay in Java to preserve vanilla cross-call cache state. */
     private static final class Once {
         private final Map<Use, Map<DensityFunction, Boolean>> seen = new java.util.EnumMap<>(Use.class);
         private final Set<DensityFunction> cell = new HashSet<>(), other = new HashSet<>();
@@ -303,7 +278,7 @@ public final class Terrain {
         }
     }
 
-    /** Puts formulas in Rust in place of the largest parts that can be translated. */
+    /** Replaces the largest translatable density subtrees with RustDensity leaves. */
     private static final class Builder {
         private final Formulas formulas;
         private final TerrainProgram program;
@@ -334,11 +309,8 @@ public final class Terrain {
             return result;
         }
 
-        /**
-         * Whether f holds a cache_2d or cache_once. A chunk must make those when vanilla makes them (while it wraps the router),
-         * so that they share the state vanilla gives them: a Cache2D made later answers 0.0 at its start column (1875066, 1875066),
-         * and a CacheOnce made later has its own counters. Their wrappers calculate nothing when made, so wrapping early is cheap.
-         */
+        /** True if f contains Cache2D or CacheOnce, which must be wrapped eagerly during chunk setup
+         * to preserve vanilla initial column and counter state. */
         private static boolean caches(DensityFunction f) {
             boolean[] found = {false};
             f.mapAll(g -> {
@@ -348,7 +320,7 @@ public final class Terrain {
             return found[0];
         }
 
-        /** Leaves under a flat_cache that stays in Java: the chunk computes them while it is still wrapping (equal copies count). */
+        /** Leaves under a Java FlatCache that are evaluated while the chunk wraps its router. */
         private final Set<DensityFunction> eager = new HashSet<>();
         private final Set<DensityFunction> seenFlat = Collections.newSetFromMap(new IdentityHashMap<>()), seenOther = Collections.newSetFromMap(new IdentityHashMap<>());
 
@@ -377,7 +349,7 @@ public final class Terrain {
 
         private DensityFunction replaceNew(DensityFunction f, Use use) {
             if (f instanceof RustDensity) return f;
-            // One NoiseChunk cache serves all equal markers; a marker that a type of a mod also holds stays whole in Java.
+            // Keep markers shared with mod density functions in Java so NoiseChunk caches stay shared.
             if (f instanceof DensityFunctions.Marker && foreign.contains(copy(f))) return f;
             int node = program.node(f, use);
             if (node < 0) return mod(f) ? f : rebuild(f, use, this::replace);
@@ -386,16 +358,11 @@ public final class Terrain {
             return leaves.computeIfAbsent(new Leaf(node, use == Use.CELL, f.minValue(), f.maxValue(), f), l -> new RustDensity(formulas, node, f, check, l.cell));
         }
 
-        /**
-         * A type of a mod stays as it is, with all its parts (N26): its parts are only reachable through mapAll, which gives
-         * copies from the inside out, so replacing them made leaves inside of leaves, and fast leaves that kept this builder as
-         * the visitor of their chunk. Nothing in Rust can share a NoiseChunk cache with the parts it hides.
-         */
+        /** Mod density functions stay untouched because mapAll copies bottom-up and hides shared caches. */
         private static boolean mod(DensityFunction f) {
             return !f.getClass().getName().startsWith("net.minecraft.");
         }
 
-        /** Markers under types of mods, as mapAll copies (equal to the copies NoiseChunk.wrap compares). */
         private final Set<DensityFunction> foreign = new HashSet<>();
 
         private static DensityFunction copy(DensityFunction f) {
@@ -404,10 +371,7 @@ public final class Terrain {
 
         private final Set<DensityFunction> walked = Collections.newSetFromMap(new IdentityHashMap<>());
 
-        /**
-         * Walks the formula itself (a type of a mod need not hand itself to visitors) and collects the markers below every type
-         * of a mod through its mapAll.
-         */
+        /** Collects markers reachable inside mod density functions. */
         private void findForeign(DensityFunction f) {
             if (!walked.add(f)) return;
             if (f instanceof RustDensity) return;
@@ -426,7 +390,6 @@ public final class Terrain {
 
         private final Map<DensityFunction, Boolean> holds = new IdentityHashMap<>();
 
-        /** Whether f holds a marker that a type of a mod also holds; once per node. */
         private boolean holdsForeign(DensityFunction f) {
             if (foreign.isEmpty()) return false;
             Boolean known = holds.get(f);
@@ -441,7 +404,6 @@ public final class Terrain {
             return found[0];
         }
 
-        /** The same formula with other parts. */
         static DensityFunction rebuild(DensityFunction f, Use use, BiFunction<DensityFunction, Use, DensityFunction> replace) {
             if (f instanceof DensityFunctions.HolderHolder h) return replace.apply(h.function().value(), use);
             if (f instanceof DensityFunctions.Marker m) {
@@ -449,8 +411,7 @@ public final class Terrain {
                     case Interpolated -> Use.CORNERS;
                     case FlatCache -> Use.SINGLE;
                     case CacheAllInCell -> Use.CELL;
-                    // One NoiseChunk.Cache2D serves all equal markers, so the part must become the same object in every
-                    // use; CELL keeps any cache_once in it as the original, which is right wherever it is asked.
+                    // Cache2D is shared across equal markers; Use.CELL preserves inner CacheOnce semantics.
                     case Cache2D -> Use.CELL;
                     default -> use;
                 };
@@ -471,7 +432,6 @@ public final class Terrain {
             if (f instanceof DensityFunctions.Spline s) {
                 return new DensityFunctions.Spline(s.spline().mapAll(c -> new DensityFunctions.Spline.Coordinate(new Holder.Direct<>(replace.apply(c.function().value(), use)))));
             }
-            // A type of a mod, or one without parts. Mods show their parts to visitors, from the inside out.
             return f.mapAll(part -> part.getClass() == f.getClass() ? part : replace.apply(part, Use.CELL));
         }
     }

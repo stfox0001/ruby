@@ -6,7 +6,7 @@ import net.minecraft.world.level.levelgen.MarsagliaPolarGaussian;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.gen.Accessor;
 
-/** Item 11: see RandomSeedAccess. */
+/** see RandomSeedAccess. */
 @Mixin(LegacyRandomSource.class)
 public interface LegacySeedAccess {
     @Accessor("seed")

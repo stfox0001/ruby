@@ -7,7 +7,7 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.gen.Accessor;
 
 /**
- * Kind pathspec (part B): what NodeEvaluator.prepare sets, so a prediction prepares its own evaluator without the mob's
+ * Kind pathspec: what NodeEvaluator.prepare sets, so a prediction prepares its own evaluator without the mob's
  * onPathfindingStart hook (Sniffer and mods override it). Applies only with kind pathspec on (OrderedPlugin, rule "PathSpec").
  * 1.21: prepare sets {@code currentContext = new PathfindingContext(region, mob)} instead of a level field.
  */

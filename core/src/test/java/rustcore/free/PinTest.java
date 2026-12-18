@@ -8,12 +8,8 @@ import java.util.List;
 import java.util.Random;
 import java.util.Set;
 
-/**
- * Pinned areas: random land changes (add, remove, split checks, FOLD and unfold) and random changes of the pinned
- * boxes. After every step: the land rules hold (Land.audit, which also checks that every pin group's land is in one region), each
- * region is one part under the pinned links, no region pair is closer than JOIN + 1, scheduled ticks are neither lost nor doubled, and
- * empty pins change nothing: a twin land that is given only empty pins splits exactly as one that never had any. Single thread, as the Server thread changes land.
- */
+/** Exercises random land changes and pinned box updates on a single thread, verifying land
+ * invariants, pin grouping, scheduled tick preservation, and empty-pin equivalence. */
 final class PinTest {
     private static final int GRID = 40;
 
@@ -36,7 +32,6 @@ final class PinTest {
                 long s = Land.key(random.nextInt(GRID), random.nextInt(GRID));
                 if (loaded.add(s)) {
                     land.add(s);
-                    // Some land carries a scheduled tick, which must survive every move.
                     if (random.nextInt(3) == 0) {
                         Region r = land.owner(s);
                         r.part(s).schedule(nextId++, r.clock().tickTime() + 1 + random.nextInt(50), r.clock(), null);
@@ -93,7 +88,7 @@ final class PinTest {
         unpinnedSame(seed, steps);
     }
 
-    /** The same random adds and removes on two lands; one also gets empty pins now and then. Their regions must be the same. */
+    /** Verifies that applying empty pins produces the exact same regions as never pinning. */
     private static void unpinnedSame(long seed, int steps) {
         Land[] lands = new Land[2];
         for (int i = 0; i < 2; i++) {
@@ -114,7 +109,6 @@ final class PinTest {
                 else l.remove(s);
             }
             if (random.nextInt(10) == 0) lands[1].setPins(random.nextBoolean() ? Pins.NONE : Pins.of(new ArrayList<>()));
-            // Same partition: every region of one land has its twin in the other, with the same sections.
             boolean same = lands[0].regions().size() == lands[1].regions().size();
             for (Region r : lands[0].regions()) {
                 if (!same) break;
@@ -127,7 +121,7 @@ final class PinTest {
         check(lands[0].regions().size() == lands[1].regions().size(), "pin seed " + seed + ": empty pins changed the region count");
     }
 
-    /** Every pin group's land in one region; and every region one part under the pinned links (also when folded, at most one region). */
+    /** Checks that every pin group's land stays in one region and folded mode has at most one. */
     private static String pinsHeld(Land land) {
         Pins p = land.pins();
         for (int g = 0; g < p.groups(); g++) {
@@ -149,7 +143,6 @@ final class PinTest {
         throw new IllegalStateException();
     }
 
-    /** 0 to 5 boxes, long thin ones too, so that groups reach across gaps wider than KEEP. */
     private static Pins randomPins(Random random) {
         int n = random.nextInt(6);
         List<int[]> boxes = new ArrayList<>();
@@ -161,7 +154,7 @@ final class PinTest {
         return Pins.of(boxes);
     }
 
-    /** A fixed case: two loaded ends of one long pinned box, 20 sections apart, stay one region; unpinned they split. */
+    /** Fixed scenario verifying merge, split, touching-box grouping, and unpinning across a wide gap. */
     private static void groupKeptApart() {
         Steps st = new Steps();
         st.serverIs(Thread.currentThread());
@@ -175,10 +168,8 @@ final class PinTest {
         land.add(c);
         land.remove(c);
         check(land.owner(a) == land.owner(b), "pin: a removal inside the box does not split it");
-        // Two boxes that touch are one group.
         land.setPins(Pins.of(List.of(Pins.box(0, 0, 9, 0), Pins.box(10, 0, 20, 0))));
         check(land.owner(a) == land.owner(b) && land.pins().groups() == 1, "pin: touching boxes are one group");
-        // Boxes with a gap of a section are two groups, and the land splits.
         land.setPins(Pins.of(List.of(Pins.box(0, 0, 8, 0), Pins.box(10, 0, 20, 0))));
         check(land.pins().groups() == 2 && land.owner(a) != land.owner(b), "pin: boxes apart are two groups, their land splits");
         land.setPins(Pins.NONE);

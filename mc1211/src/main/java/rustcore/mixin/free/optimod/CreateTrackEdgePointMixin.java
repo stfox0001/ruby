@@ -8,7 +8,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import rustcore.free.Threads;
 
 /**
- * Item 21 (Create railway network): TrackEdgePoint.removeFromAllGraphs iterates Create.RAILWAYS.trackNetworks and removes edge points
+ * TrackEdgePoint.removeFromAllGraphs iterates Create.RAILWAYS.trackNetworks and removes edge points
  * when a station, signal or observer block entity is broken on a region thread.
  */
 @Pseudo

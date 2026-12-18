@@ -3,14 +3,8 @@ package rustcore.free;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 
-/**
- * Per-region stall detection (WATCHDOG): one {@link Slot} per pool thread. The thread marks when its region tick begins and ends; a
- * single low-priority monitor thread asks {@link #check} now and then. A tick that has been running longer than the limit is reported
- * once ({@link Verdict#STALLED}); when that tick ends, its end is reported once ({@link Verdict#ENDED}). The thread's two writes per tick
- * are opaque stores (plain moves on x86): no fence, no lock, never waits for the monitor. The monitor never touches the region.
- *
- * <p>A stall of the whole server (the Server thread, the window) is not this class's business: the original ServerWatchdog handles it.
- */
+/** Lock-free per-region stall detector: each pool thread writes opaque tick start/end timestamps
+ * to its Slot, and a monitor thread polls check() to report STALLED and ENDED once per stall. */
 public final class Stall {
     public enum Verdict { NONE, STALLED, ENDED }
 
@@ -26,29 +20,25 @@ public final class Stall {
         }
     }
 
-    /** One pool thread. Written by that thread (begin, end), read by the monitor. */
+    /** Per-worker slot: begin/end written by the pool thread (opaque); monitor fields by monitor only. */
     public static final class Slot {
-        /** System.nanoTime when the running tick began; 0 between ticks. Opaque. */
         private long began;
-        /** What the tick runs (the region's data); for the report only. Opaque. */
         private Object what;
-        // The monitor's own state, touched only by the monitor thread.
         private long reported;
         private Object reportedWhat;
         private long endedAfter;
 
-        /** The pool thread, before a region tick. */
+        /** Pool thread: records tick start (0 is remapped to 1). */
         public void begin(Object what, long now) {
             WHAT.setOpaque(this, what);
             BEGAN.setOpaque(this, now == 0 ? 1 : now);
         }
 
-        /** The pool thread, after the tick (also after a throw). */
+        /** Pool thread: clears running tick marker after tick end or failure. */
         public void end() {
             BEGAN.setOpaque(this, 0L);
         }
 
-        /** The monitor: when the running tick began, 0 if none. */
         public long began() {
             return (long) BEGAN.getOpaque(this);
         }
@@ -57,33 +47,28 @@ public final class Stall {
             return WHAT.getOpaque(this);
         }
 
-        /** The monitor: what the stall it reported last was about (null if none is open). */
         public Object reportedWhat() {
             return reportedWhat;
         }
 
-        /** The monitor, after ENDED: how long that tick ran, at most one look late. */
         public long endedAfter() {
             return endedAfter;
         }
 
-        /** The monitor: when the stall it reported last began (0 if none is open). */
         public long reportedBegan() {
             return reported;
         }
     }
 
-    /** Stall limit in nanoseconds; 0 or less: never stalled. */
+    /** Stall threshold in nanoseconds; <= 0 disables detection. */
     public final long limit;
 
     public Stall(long limitNanos) {
         this.limit = limitNanos;
     }
 
-    /**
-     * The monitor thread, for one slot. STALLED once for each tick that runs longer than the limit; ENDED once when such a tick is over
-     * (the slot is idle or runs another tick); NONE otherwise.
-     */
+    /** Monitor thread: returns STALLED once when a tick exceeds limit, ENDED once after it finishes,
+     * and NONE otherwise. */
     public Verdict check(Slot s, long now) {
         long b = s.began();
         if (s.reported != 0 && b != s.reported) {
@@ -98,7 +83,7 @@ public final class Stall {
         return Verdict.STALLED;
     }
 
-    /** The interval at which the monitor should look: a quarter of the limit, between 100 ms and 1 s. */
+    /** Polling interval for the monitor (quarter of limit, clamped to 100 ms..1 s). */
     public long period() {
         return Math.max(100_000_000L, Math.min(1_000_000_000L, limit / 4));
     }

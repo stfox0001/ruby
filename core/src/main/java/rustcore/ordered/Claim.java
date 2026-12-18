@@ -2,19 +2,8 @@ package rustcore.ordered;
 
 import java.util.concurrent.atomic.AtomicInteger;
 
-/**
- * The state of one job. The CAS is the only synchronisation. Frozen interface. Owner: part C.
- *
- * <pre>
- *   GATHERING --publish()--> NEW --claim()--> RUNNING --done()--> DONE
- *                             \--cancel()--> CANCELLED
- *   DONE / CANCELLED --reset()--> GATHERING     (owner only, before it writes the job again)
- * </pre>
- *
- * A new claim starts in GATHERING, so nobody can take a job whose inputs are still being written: the owner gathers, then publishes.
- * A helper that still holds a reference to an old job of the same object can only ever claim it after it was published again, when
- * it is complete. claim() therefore never sees half-written inputs.
- */
+/** Publishes ordered jobs by CAS only after the owner has written every input.
+ * A helper may claim a reused job only after it has been published again, never while it is being gathered. */
 public final class Claim {
     public static final int NEW = 0, RUNNING = 1, DONE = 2, CANCELLED = 3, GATHERING = 4;
     private final AtomicInteger state = new AtomicInteger(GATHERING);
@@ -43,10 +32,7 @@ public final class Claim {
         if (!state.compareAndSet(GATHERING, NEW)) throw new IllegalStateException("publish in state " + state.get());
     }
 
-    /**
-     * Back to GATHERING, by the owner before it writes the job again. Allowed from DONE, CANCELLED and GATHERING; a NEW job must be
-     * cancelled first, a RUNNING one must be waited for. Throws otherwise, because that would be a race with a helper.
-     */
+    /** Only the owner resets a claim. Cancel a NEW job first and wait for any RUNNING job before rewriting inputs. */
     public void reset() {
         int s = state.get();
         if (s == NEW || s == RUNNING || !state.compareAndSet(s, GATHERING)) throw new IllegalStateException("reset in state " + s);

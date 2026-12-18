@@ -18,7 +18,7 @@ abstract class LevelChunkMixin {
         else fl.falseLoads++;
     }
 
-    /** Part 1e (plan section 10): a region thread changing a chunk of another region enters that region first. */
+    /** A region thread changing a chunk of another region enters that region first. */
     @Inject(method = {"setBlockEntity", "removeBlockEntity"}, at = @At("HEAD"))
     private void rustcore$foreign(CallbackInfo ci) {
         rustcore$touch();
