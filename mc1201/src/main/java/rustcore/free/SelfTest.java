@@ -8,18 +8,8 @@ import net.minecraft.commands.Commands;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.Entity;
 
-/**
- * In-game proofs of WATCHDOG and ISOLATE, only with -Druby.free.selftest=on (off by default; part 1e only). The command arms a trap
- * in the region the caller stands in; that region's next entity phase springs it at its first entity:
- * <ul>
- * <li>{@code /ruby free stall <ms>}: sleeps that long inside the unit (the region watchdog reports it after stallMs);
- * <li>{@code /ruby free throw}: throws an IllegalStateException inside the unit (isolated with -Druby.isolate=on);
- * <li>{@code /ruby free throwstop}: takes the STOP (as a command does), then throws (never isolated: normal crash);
- * <li>{@code /ruby free throwtask}: a server task (server.execute, run at once under a STOP taken for it alone) throws (never
- * isolated: normal crash, although that STOP is given back before the unit ends);
- * <li>{@code /ruby free error}: throws an OutOfMemoryError (not a real one; never isolated: normal crash).
- * </ul>
- */
+/** Arms watchdog or isolation probes only by explicit opt-in in free mode. A normal throw may isolate; broader STOP, scoped task STOP and
+ * VM-error probes must use the normal crash path. */
 public final class SelfTest {
     public static final boolean ON = Global.THREADS && "on".equals(System.getProperty(rustcore.RubyProperties.key("ruby.free.selftest"), "off").trim().toLowerCase(Locale.ROOT));
     static final int STALL = 1, THROW = 2, THROW_STOP = 3, ERROR = 4, THROW_TASK = 5;

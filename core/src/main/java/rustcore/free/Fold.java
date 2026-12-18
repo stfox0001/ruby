@@ -1,7 +1,7 @@
 package rustcore.free;
 
 /**
- * FOLD (plan section 9): all parts go back into one object on the shared clock, as without regions. Used for stop, /reload,
+ * FOLD: all parts go back into one object on the shared clock, as without regions. Used for stop, /reload,
  * "region off", and when one region was alone for 10 s; unfolds again after 5 s with two regions. The land does the moving; this
  * class only decides when.
  */

@@ -15,10 +15,10 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import rustcore.free.Global;
 
 /**
- * Part 1d, the body of protoChunkToFullChunk (LevelChunk made, setLoaded(true), block entities, tick containers, ChunkEvent.Load)
+ * The body of protoChunkToFullChunk (LevelChunk made, setLoaded(true), block entities, tick containers, ChunkEvent.Load)
  * becomes a step of its owner region: the executor of its thenApplyAsync is wrapped. A @ModifyArg, not a @Redirect, applied before the
  * default priority: ModernFix (bugfix.chunk_deadlock.ChunkMapLoadMixin) redirects the same call to its createSurrogateFuture, and two
- * redirects on one call fail (COL1). With ModernFix see Global.wrapCarrying. Without ModernFix this is exactly
+ * redirects on one call fail. With ModernFix see Global.wrapCarrying. Without ModernFix this is exactly
  * f.thenApplyAsync(body, Global.wrap(level, pos, ex)).
  */
 @Mixin(value = ChunkMap.class, priority = 900)

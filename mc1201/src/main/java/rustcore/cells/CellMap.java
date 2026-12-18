@@ -1,35 +1,17 @@
 package rustcore.cells;
 
-/**
- * Cuts the plane of one level into rectangles of whole chunks, one per cell. Built anew for every wave from the positions of the entities
- * that wave ticks, and fixed while it runs, so owners never change under a reader. The cuts are k-d cuts along chunk borders: each one
- * goes where it leaves the halves about equal in work and puts little work into the band beside it.
- *
- * <p>Work is the measured tick time of each entity (see {@code Owned.rustcore$cost}), not the number of entities: a zombie that walks to a
- * player and hits it costs many times more than one that stands far away. Every entity still counts once for {@code min}.
- *
- * <p>Every position belongs to exactly one cell, loaded or not, near the entities or far away: the outer cells reach to infinity.
- * An entity is ticked in its cell only if it stands at least {@code band} blocks from every cut; the others wait for the next wave.
- *
- * <p>What cannot be cut: one chunk column (16 x 16 blocks, all heights) is the smallest cell. Its entities share entity sections, and in a
- * dense horde they push and hit each other every tick, so two threads in one chunk would stop each other on almost every entity. The
- * heaviest chunk is therefore a floor for the longest cell; {@link #densest} measures it.
- */
+/** Builds a chunk-aligned spatial BSP of cells by measured work, fixed for one wave.
+ * Entities in cut bands wait for a later wave; whole chunk columns stay indivisible. */
 public final class CellMap {
-    /** Why no map was made. */
     public enum Refused { FEW, NO_CUT }
 
-    /** Share of its time an entity pushed into a band costs: it is ticked in a later wave, also on several threads, or at the end. */
     public static final double DEFER = Double.parseDouble(System.getProperty(rustcore.RubyProperties.key("ruby.cells.price"), "0.5"));
-    /** A cut must save at least this share of the time of its part, or the part stays whole. */
     public static final double GAIN = Double.parseDouble(System.getProperty(rustcore.RubyProperties.key("ruby.cells.gain"), "0.15"));
 
-    // Nodes of the tree. axis 0 cuts x, 1 cuts z; chunks below the line go to lo. A child below 0 is the leaf of cell -child - 1.
+    // BSP nodes: axis 0 cuts x, 1 cuts z; negative child indices are leaf cells (-child - 1).
     private final int[] axis, line, lo, hi;
     private int nodes;
-    /** Leaf rectangles in blocks; infinite at the outside. */
     private final double[] x0, x1, z0, z1;
-    /** Entities given to each cell when the map was made, and their work. */
     final int[] sizes;
     final double[] work;
     public final int count;
@@ -63,7 +45,7 @@ public final class CellMap {
         this.count = count;
     }
 
-    /** The cell of a chunk. */
+    /** Returns the cell index owning the given chunk. */
     public int owner(int chunkX, int chunkZ) {
         int node = nodes == 0 ? -1 : 0;
         while (node >= 0) node = (axis[node] == 0 ? chunkX : chunkZ) < line[node] ? lo[node] : hi[node];
@@ -74,13 +56,12 @@ public final class CellMap {
         return owner((int) Math.floor(x) >> 4, (int) Math.floor(z) >> 4);
     }
 
-    /** How far it is from this position to the land of another cell. Everything closer belongs to the same cell. */
+    /** Returns the distance from (x, z) to the nearest other cell boundary. */
     public double reach(double x, double z) {
         int c = ownerAt(x, z);
         return Math.max(0, Math.min(Math.min(x - x0[c], x1[c] - x), Math.min(z - z0[c], z1[c] - z)));
     }
 
-    /** Entities and work given to a cell when the map was made. */
     public int size(int cell) {
         return sizes[cell];
     }
@@ -89,29 +70,24 @@ public final class CellMap {
         return work[cell];
     }
 
-    /** Cuts once per cut line, for the report. */
     public String describe() {
         StringBuilder out = new StringBuilder();
         for (int i = 0; i < nodes; i++) out.append(axis[i] == 0 ? 'x' : 'z').append('=').append(line[i] * 16).append(' ');
         return out.toString().trim();
     }
 
-    /** The same with equal work for every entity. */
     public static CellMap build(double[] xs, double[] zs, int n, int max, double band, int min, Refused[] why) {
         double[] ws = new double[n];
         java.util.Arrays.fill(ws, 1);
         return build(xs, zs, ws, n, max, band, min, why);
     }
 
-    /**
-     * Makes at most {@code max} cells from the positions xs, zs (blocks) with the work ws (any unit, above 0). Every cell must keep at least
-     * {@code min} entities away from the bands. Returns null and puts the reason into {@code why[0]} when not even two cells come out.
-     */
+    /** Builds up to {@code max} cells from entity positions and work weights, keeping at least
+     * {@code min} band-free entities per cell, or returns null with the reason in {@code why[0]}. */
     public static CellMap build(double[] xs, double[] zs, double[] ws, int n, int max, double band, int min, Refused[] why) {
         return build(xs, zs, ws, n, max, band, min, DEFER, GAIN, why);
     }
 
-    /** The same with another price for the work pushed into a band and another least gain of a cut. */
     public static CellMap build(double[] xs, double[] zs, double[] ws, int n, int max, double band, int min, double defer, double gain, Refused[] why) {
         if (n < 2 * min || max < 2) {
             why[0] = Refused.FEW;
@@ -130,10 +106,7 @@ public final class CellMap {
         return new CellMap(map, cells[0]);
     }
 
-    /**
-     * Share of all work that stands in the heaviest chunk column, 0 to 1. One chunk is never cut, so with all cells on their own threads the
-     * longest cell takes at least this share and the wave can use at most 1 / share threads.
-     */
+    /** Returns the fraction of total work in the heaviest chunk column (upper bound on chunk-aligned speedup). */
     public static double densest(double[] xs, double[] zs, double[] ws, int n) {
         if (n == 0) return 0;
         long[] keys = new long[n];
@@ -153,7 +126,6 @@ public final class CellMap {
         return total > 0 ? best / total : 0;
     }
 
-    /** Chunk columns that hold at least one of the positions. */
     public static int chunks(double[] xs, double[] zs, int n) {
         java.util.HashSet<Long> seen = new java.util.HashSet<>();
         for (int i = 0; i < n; i++) seen.add((long) ((int) Math.floor(xs[i]) >> 4) << 32 | (((int) Math.floor(zs[i]) >> 4) & 0xFFFFFFFFL));
@@ -174,15 +146,10 @@ public final class CellMap {
         }
     }
 
-    /**
-     * Returns the node: 0 or more for a cut, below 0 for a leaf. Chunk bounds are [xLo, xHi) and [zLo, zHi); MIN and MAX mean open.
-     * A cut is taken when it shortens this part of the wave: the heavier half runs at the same time as the lighter one, and every
-     * entity it pushes into a band costs DEFER of its work in a later wave. Only entities clear of all edges of this part count.
-     */
+    /** Recursively splits a chunk-bounded rectangle while a cut improves max(left, right) + defer * band. */
     private int split(double[] xs, double[] zs, double[] ws, int[] index, int from, int to, int xLo, int xHi, int zLo, int zHi, int budget, double band,
         int min, double defer, double gain, int[] cells, Scratch s) {
         int n = to - from;
-        // Clear of the edges this part has already.
         double ex0 = xLo == Integer.MIN_VALUE ? Double.NEGATIVE_INFINITY : xLo * 16.0 + band, ex1 = xHi == Integer.MAX_VALUE ? Double.POSITIVE_INFINITY : xHi * 16.0 - band;
         double ez0 = zLo == Integer.MIN_VALUE ? Double.NEGATIVE_INFINITY : zLo * 16.0 + band, ez1 = zHi == Integer.MAX_VALUE ? Double.POSITIVE_INFINITY : zHi * 16.0 - band;
         int clear = 0;
@@ -235,7 +202,6 @@ public final class CellMap {
             work[c] = partWork;
             return -c - 1;
         }
-        // Entities below the line to the front.
         double[] p = bestAxis == 0 ? xs : zs;
         double b = bestLine * 16.0, lowerWork = 0;
         int mid = from;
@@ -250,7 +216,6 @@ public final class CellMap {
         int node = nodes++;
         axis[node] = bestAxis;
         line[node] = bestLine;
-        // Threads for each half by its work.
         int lower = Math.max(1, (int) Math.round(budget * (partWork > 0 ? lowerWork / partWork : (double) (mid - from) / n)));
         lower = Math.min(lower, budget - 1);
         if (bestAxis == 0) {
@@ -263,7 +228,6 @@ public final class CellMap {
         return node;
     }
 
-    /** How many of the sorted values are below v. */
     private static int below(double[] sorted, int n, double v) {
         int a = 0, b = n;
         while (a < b) {
@@ -274,7 +238,6 @@ public final class CellMap {
         return a;
     }
 
-    /** Stable merge sort of ids[0, n) by key[id]. */
     private static void sortByCoordinate(int[] ids, int n, double[] key, int[] tmp) {
         for (int width = 1; width < n; width <<= 1) {
             for (int lo = 0; lo < n - width; lo += 2 * width) {

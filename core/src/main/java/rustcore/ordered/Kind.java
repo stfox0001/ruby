@@ -1,23 +1,16 @@
 package rustcore.ordered;
 
-/**
- * The kinds of ordered work. Frozen interface: change it only on branch ordered-parallel,
- * agreed by parts A, B and C. Owner: part C.
- */
+/** Selects the kind of ordered work performed. */
 public enum Kind {
-    /** Stage 0: Crowd and BoxTable on free region threads (part C). */
+    /** Crowd and BoxTable on free region threads. */
     CROWD("crowd", true),
-    /**
-     * Stage 0: Rust path search on free region threads (part B). Opt-in: its answers are not exact by construction but trust-based,
-     * like mode=rust on the server thread (equal shadow comparisons first, then 1 in 256 or 32 checked), so it is not part of the
-     * bit-exact default.
-     */
+    /** Opt-in native path search relies on shadow validation and sampling, not provably bit-exact results. */
     PATH("path", false),
-    /** C2: entity collisions proven empty (part A). */
+    /** entity collisions proven empty. */
     COLLIDERS("colliders", true),
-    /** Per-entity block slab filled ahead by helpers (parts A, B, C). */
+    /** Per-entity block slab filled ahead by helpers. */
     SLAB("slab", true),
-    /** Speculative path search, opt-in until its hit rate is measured (part B). */
+    /** Speculative path search, opt-in until its hit rate is measured. */
     PATHSPEC("pathspec", false);
 
     /** The name in -Druby.ordered.kinds. */

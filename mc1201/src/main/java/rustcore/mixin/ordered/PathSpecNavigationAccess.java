@@ -5,7 +5,7 @@ import net.minecraft.world.level.pathfinder.PathFinder;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.gen.Accessor;
 
-/** Kind pathspec (part B): the finder and node multiplier that PathNavigation.createPath uses. Applies only with kind pathspec on. */
+/** Kind pathspec: the finder and node multiplier that PathNavigation.createPath uses. Applies only with kind pathspec on. */
 @Mixin(PathNavigation.class)
 public interface PathSpecNavigationAccess {
     @Accessor("pathFinder")

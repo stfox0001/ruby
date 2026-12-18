@@ -5,39 +5,15 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-/**
- * Chooses the price of the work a cut pushes into a band ({@link CellMap#DEFER}) by playing whole ticks through: every wave is cut as
- * Phase cuts it, the band entities go on to the next wave, and what is left after the last wave counts in full, as on the region's own
- * thread. The predicted time of a tick is the sum over the waves of the heaviest cell plus a fixed cost per wave, plus the rest.
- *
- * <p>Why. A cut through a dense horde puts much work into its band. A low price takes such cuts, and when the later waves cannot cut that
- * band again (all of it stands around one spot), it is ticked on one thread at the end, while the other threads have nothing to do. A high
- * price keeps the dense spot inside one cell, which runs at the same time as the other cells. Which one is faster depends on how the horde
- * stands, so it is measured on the real positions and work, not fixed.
- *
- * <p>The first wave and the later waves get prices and least gains of their own. The later waves tick what stood
- * in the bands before; their own bands go on to yet another wave, so a cut there is often worth more than in the first wave. Played
- * through on 10 dumps of a dense horde of 2000 (cells-dump-*.txt, 2026-12-09), choosing all four together predicted entity phases 0 to 19
- * percent shorter (about 8 on average) than the best single price, mostly because the band strip after the first wave is cut again instead
- * of being ticked on one thread at the end. One play of all 80 combinations takes 50 to 90 ms on the plan thread.
- *
- * <p>Only arrays of numbers are read, never game objects, so the play runs on a thread of its own and costs the server thread nothing but
- * one copy of three arrays every {@link #EVERY} ticks. The result is used from the next tick on.
- */
+/** Estimates whole-tick cost on copied position and timing arrays: sum each wave's longest cell and fixed cost, plus the serial remainder.
+ * Score early and late waves separately because their deferred work is different. Never read game objects from the planning thread. */
 public final class Plan {
-    /** Prices that are tried. 0.5 was the fixed price before. */
     static final double[] PRICES = {0.25, 0.5, 1, 2, 4};
-    /** Prices tried for the later waves. */
     static final double[] LATE_PRICES = {0.1, 0.25, 0.5, 1};
-    /** Least gains tried for the first wave and for the later waves. */
     static final double[] GAINS = {CellMap.GAIN, 0.05}, LATE_GAINS = {CellMap.GAIN, 0};
-    /** Ticks between two plays. */
     static final int EVERY = Integer.getInteger(rustcore.RubyProperties.key("ruby.cells.planEvery"), 20);
-    /** Cost of one wave besides its heaviest cell, in nanoseconds: cutting, giving out, waking the workers, the barrier. */
     static final double WAVE_COST = 600_000;
-    /** A new price must be this much faster by the play than the one in use, so the choice does not flicker. */
     private static final double BETTER = 0.95;
-    /** Off with -Druby.cells.plan=off: the fixed price of CellMap.DEFER. */
     static final boolean ON = !"off".equals(System.getProperty(rustcore.RubyProperties.key("ruby.cells.plan"), "on"));
 
     private static final ExecutorService THREAD = Executors.newSingleThreadExecutor(r -> {
@@ -47,28 +23,21 @@ public final class Plan {
         return t;
     });
     private static final AtomicBoolean BUSY = new AtomicBoolean();
-    /** The choice in use: prices and least gains of wave 0 and of the later waves. Replaced as a whole, so a tick reads one choice. */
+    /** Active wave settings; replaced atomically so each tick reads a consistent choice. */
     private static volatile Choice choice = new Choice(CellMap.DEFER, CellMap.DEFER, CellMap.GAIN, CellMap.GAIN);
-    /** Predicted tick of each price in the last play, in milliseconds; for the report. */
     private static volatile double[] lastPlay = new double[0];
     private static volatile long plays;
 
     private Plan() {}
 
-    /** Prediction of one tick for one price. */
     public static final class Guess {
-        /** Predicted nanoseconds (or units of the work) of the whole entity phase without the players. */
         public double wall;
-        /** Sum of the heaviest cells of all waves. */
         public double waves;
-        /** Work left for the end. */
         public double rest;
         public int waveCount;
-        /** Total work. */
         public double total;
     }
 
-    /** Settings of the cutter for one tick. */
     public record Choice(double price, double latePrice, double gain, double lateGain) {
         public double price(int wave) {
             return wave == 0 ? price : latePrice;
@@ -81,17 +50,15 @@ public final class Plan {
 
     private static final Choice FIXED = new Choice(CellMap.DEFER, CellMap.DEFER, CellMap.GAIN, CellMap.GAIN);
 
-    /** The settings for the cuts of this tick. Read once per tick. */
     public static Choice choice() {
         return ON ? choice : FIXED;
     }
 
-    /** The price for the first wave of this tick. */
     public static double price() {
         return choice().price;
     }
 
-    /** Server thread, before wave 0: every EVERY ticks hands a copy of the positions and work to the plan thread. */
+    /** Server thread: copies entity positions/weights every EVERY ticks for background planning. */
     public static void offer(long tick, double[] xs, double[] zs, double[] ws, int n, int max, double band, int min, int minLate, int waves) {
         if (!ON || tick % EVERY != 0 || !BUSY.compareAndSet(false, true)) return;
         double[] x = java.util.Arrays.copyOf(xs, n), z = java.util.Arrays.copyOf(zs, n), w = java.util.Arrays.copyOf(ws, n);
@@ -110,10 +77,7 @@ public final class Plan {
         }
     }
 
-    /**
-     * Plays all combinations through and takes the fastest. Returns the price of wave 0. For the report, play[i] is the best tick with
-     * PRICES[i] for wave 0, over all later prices and gains.
-     */
+    /** Evaluates all price/gain combinations and updates the active choice if significantly faster. */
     public static double choose(double[] xs, double[] zs, double[] ws, int n, int max, double band, int min, int minLate, int waves) {
         double[] play = new double[PRICES.length];
         java.util.Arrays.fill(play, Double.POSITIVE_INFINITY);
@@ -140,15 +104,11 @@ public final class Plan {
         return choice.price;
     }
 
-    /**
-     * Plays one tick through as Phase does it: up to {@code waves} waves, the first with {@code min} entities per cell, the later ones with
-     * {@code minLate}; an entity closer than {@code band} to a cut waits for the next wave; what is left counts in full.
-     */
+    /** Simulates wave cutting and estimates total wall time for the given parameters. */
     public static Guess predict(double[] xs, double[] zs, double[] ws, int n, int max, double band, int min, int minLate, int waves, double defer, double gain, double waveCost) {
         return predict(xs, zs, ws, n, max, band, min, minLate, waves, defer, defer, gain, gain, waveCost);
     }
 
-    /** The same with a price and a least gain for wave 0 and others for the later waves. */
     public static Guess predict(double[] xs, double[] zs, double[] ws, int n, int max, double band, int min, int minLate, int waves, double defer, double lateDefer,
         double gain, double lateGain, double waveCost) {
         Guess g = new Guess();
@@ -189,7 +149,6 @@ public final class Plan {
         return g;
     }
 
-    /** For the report: the price in use and the predicted tick of each price in milliseconds. */
     public static String text() {
         if (!ON) return " plan[ off price=" + CellMap.DEFER + " ]";
         Choice c = choice;

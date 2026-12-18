@@ -6,49 +6,27 @@ import java.util.Locale;
 import net.minecraft.world.entity.Entity;
 import rustcore.RustCore;
 
-/**
- * The look-ahead window of one loop owner (plan 5.2). Owner thread only, except the batches, which helpers take through their Claim.
- *
- * <p>At loop start the walk is copied (the snapshot). Before entity <i>i</i> ticks, every batch that covers entities up to
- * <i>i + {@link #AHEAD}</i> is gathered and published; batch <i>k</i> covers snapshot entries <i>32k .. 32k+31</i> and lives in ring
- * slot <i>k mod {@link #RING}</i>. Those entities have not ticked yet in this loop. When entity <i>i</i> ticks, its slab is used
- * only when its batch is DONE and the slab is still valid; a NEW batch is claimed and filled inline by the owner when the pay model
- * allows the kind, a RUNNING one means the original runs. The owner never waits for a helper, not even in {@link #end}: each batch
- * holds a BlockEpoch pin of its own from before its gather until it is run or cancelled, so a helper that still runs it after the
- * loop ended (a below-normal pool thread the system put aside) keeps what it reads alive. Its ring slot stays busy until it is done,
- * and the next loop skips it; its slabs are never read after end().
- *
- * <p>An entity that is not where the snapshot expects it (new in this loop, skipped, or walked in another order) gets no slab.
- */
+/** Publishes look-ahead slab batches from the owner's entity snapshot; never waits for a running helper.
+ * Each job holds its own BlockEpoch pin until done or cancelled; never reuse busy slots or read slabs after end(). */
 final class Window {
     static final int AHEAD = 64, BATCH = LookBatch.MAX_ITEMS, RING = 4;
-    /** Look-ahead to search for the next entity of the walk, when entities were skipped. */
     private static final int SEEK = 16;
-    /** What one window may hold: slabs (1 KB states, 256 B read set) and the native memory of RING batches, plus the snapshot. */
     static final long BYTES = (long) RING * BATCH * (1024 + 256) + RING * LookBatch.NATIVE_BYTES + 16 * 1024;
     private static final Cleaner CLEANER = Cleaner.create();
-    /** A helper's batch threw: slabs are off for the rest of the run (they cannot differ by construction, so this is a bug). */
     static volatile boolean broken;
-    /** The memory cap was reached once (logged once per run). */
     private static volatile boolean capWarned;
-    /** Frees the natives and gives the budget back, once: at {@link #retire} or, failing that, when the Owner is collected. */
     private Cleaner.Cleanable cleanable;
-    /** The owner is gone (Ordered.retire): no memory is taken again. */
     private boolean retired;
 
     final Ordered.Owner owner;
-    /** Empty until the first loop with a window (made with the budget in {@link #ready}). */
     LookBatch[] batches = new LookBatch[0];
-    /** The batch number each ring slot holds in this loop, or -1. */
     private final int[] batchNo = new int[RING];
     private Slab[] slabs;
     private final boolean[] added = new boolean[RING * BATCH];
     private Entity[] walk = new Entity[256];
     private int size, cursor, current, nextBatch, counted, checked;
-    /** The BlockEpoch pin held from loop start to end(): slabs check their read sets at copy addresses. -1 = none. */
     private int pin = -1;
 
-    // Statistics, until the next report.
     private long loops, gathered, published, items, busy, notReady, inline, hits, changed;
 
     private Window(Ordered.Owner owner) {
@@ -56,10 +34,7 @@ final class Window {
         Arrays.fill(batchNo, -1);
     }
 
-    /**
-     * The native blocks of one window (slab states, batch memory). Held by the Cleaner action, which must not reach the Window or
-     * the Owner; the slabs and batches add what they allocate.
-     */
+    /** Tracks native allocations for Cleaner cleanup; must not retain Window or Owner. */
     static final class Natives {
         private long[] addresses = new long[RING * BATCH + 2 * RING];
         private int count;
@@ -69,22 +44,17 @@ final class Window {
             addresses[count++] = address;
         }
 
-        /**
-         * The owner is gone. A helper may still run one of its batches (it holds the batch, not the owner), so the blocks go to
-         * BlockEpoch.defer: that batch's pin is older, and they are freed only after it was released.
-         */
+        /** Defers freeing via BlockEpoch so any in-flight helper batch finishes first. */
         synchronized void free() {
             for (int i = 0; i < count; i++) BlockEpoch.defer(addresses[i]);
             count = 0;
         }
     }
 
-    /** A window for this owner (no memory yet: that is taken at the first loop with enough entities), or null after a failure. */
     static Window make(Ordered.Owner o) {
         return broken ? null : new Window(o);
     }
 
-    /** Takes the budget and makes the slabs and batches, once; false while the memory cap is reached (tried again next loop). */
     private boolean ready() {
         if (slabs != null) return true;
         if (retired) return false;
@@ -112,7 +82,7 @@ final class Window {
         return true;
     }
 
-    /** Loop start: false when there is no window this loop (too few entities). */
+    /** Snapshots entities for a loop, pins BlockEpoch, and publishes initial look-ahead batches. */
     boolean start(Iterable<? extends Entity> entities) {
         if (broken) return false;
         long t0 = System.nanoTime();
@@ -136,21 +106,20 @@ final class Window {
         cursor = current = counted = checked = -1;
         nextBatch = 0;
         Arrays.fill(batchNo, -1);
-        // The snapshot is work for the slabs (publish counts its own time).
         owner.pay.spent(Kind.SLAB, System.nanoTime() - t0);
         try {
             Helpers.register(this);
             int want = Math.min(size - 1, AHEAD) / BATCH;
             while (nextBatch <= want) publish(nextBatch++);
         } catch (RuntimeException | Error t) {
-            // No active window then, so loopEnd would not call end(): release the pin and the batches here.
+            // Release pin and batches here because loopEnd will not run if start() throws.
             end();
             throw t;
         }
         return true;
     }
 
-    /** Before an entity ticks: finds it in the snapshot and publishes the batches up to AHEAD entities after it. */
+    /** Advances the snapshot cursor to entity e and publishes batches up to AHEAD entities ahead. */
     void before(Entity e) {
         int i = cursor + 1, limit = Math.min(size, i + SEEK);
         while (i < limit && walk[i] != e) i++;
@@ -169,7 +138,6 @@ final class Window {
         Claim c = b.claim();
         if (c.cancel()) cancelled(b);
         if (!c.idle()) {
-            // A helper still runs the batch of four slots ago: these entities get no slab (the owner never waits in the loop).
             busy++;
             return;
         }
@@ -177,11 +145,10 @@ final class Window {
         PayModel pay = owner.pay;
         if (!pay.kindOn(Kind.SLAB)) return;
         long t0 = System.nanoTime();
-        // Before the gather takes any native address (see BlockEpoch): the batch may outlive this loop.
+        // Pin before gathering native addresses because the batch may outlive this loop.
         int batchPin = BlockEpoch.pin();
         if (batchPin < 0) return;
         b.reset();
-        // A pin left by a gather that threw (its loop did not end normally).
         if (b.pin >= 0) unpin(b);
         b.pin = batchPin;
         gathered++;
@@ -212,7 +179,7 @@ final class Window {
         pay.spent(Kind.SLAB, System.nanoTime() - t0);
     }
 
-    /** The slab of the entity that ticks now, or null. */
+    /** Returns the valid precomputed slab for the current entity (running an unclaimed batch inline), or null. */
     Slab slab(Entity e) {
         int i = current;
         if (i < 0 || walk[i] != e) return null;
@@ -222,7 +189,6 @@ final class Window {
         LookBatch b = batches[slot];
         Claim c = b.claim();
         if (c.state() == Claim.NEW && pay.kindOn(Kind.SLAB) && c.claim()) {
-            // Nobody took it yet: the owner fills the whole batch now (its other entities come next).
             Helpers.claimed();
             long t0 = System.nanoTime();
             Helpers.run(b);
@@ -239,7 +205,7 @@ final class Window {
             return null;
         }
         Slab s = slabs[at];
-        // A replaced section container moves no version: checked once per entity tick (the entity's own tick replaces none).
+        // Check once per entity tick for replaced section containers (which do not bump versions).
         if (checked != i) {
             checked = i;
             if (!s.sectionsCurrent()) s.reads.broken();
@@ -251,26 +217,19 @@ final class Window {
             }
             return null;
         }
-        // Hits go to the pay model per answered read (Slab.answered), with sampled times; here only the count for the report.
         if (first) hits++;
         return s;
     }
 
-    /**
-     * Loop end: cancels what nobody took. A batch that a helper runs now is not waited for: it holds its own pin, releases it when
-     * it is done, and its slot stays busy until then.
-     */
+    /** Cancels unclaimed batches, drops chunk refs, and unpins the loop; in-flight helpers finish on their own pin. */
     void end() {
         long t0 = System.nanoTime();
         for (LookBatch b : batches) {
             Claim c = b.claim();
             if (c.cancel()) cancelled(b);
-            // Gathered but not published (a gather that threw): nobody else will release its pin.
             else if (c.state() == Claim.GATHERING) unpin(b);
-            // A batch a helper still runs drops its chunks itself when done (Helpers.run).
             if (c.idle()) b.dropKeep();
         }
-        // Slabs are never read after end(), and only the owner touches their chunks: none may keep a level alive (Ordered.OWNERS).
         if (slabs != null) for (Slab s : slabs) s.forget();
         Helpers.unregister(this);
         owner.pay.spent(Kind.SLAB, System.nanoTime() - t0);
@@ -281,11 +240,7 @@ final class Window {
         cursor = current = counted = checked = -1;
     }
 
-    /**
-     * The owner retired (a merged or ended free region): frees the natives through BlockEpoch.defer and gives the budget back now,
-     * instead of when the GC collects the Owner. Owner not in a loop (Ordered.retire waits for loopEnd); a helper that still runs one
-     * of its batches holds an older pin, so what it touches is freed only after that.
-     */
+    /** Defers native memory cleanup and releases budget when an owner retires outside a loop. */
     void retire() {
         retired = true;
         if (cleanable != null) cleanable.clean();
@@ -294,13 +249,11 @@ final class Window {
         batches = new LookBatch[0];
     }
 
-    /** The owner cancelled a published batch: nobody runs it, so its pin is the owner's to release. */
     private static void cancelled(LookBatch b) {
         Helpers.cancelled();
         unpin(b);
     }
 
-    /** Owner only, for a batch that nobody can claim (cancelled or never published). */
     private static void unpin(LookBatch b) {
         int p = b.pin;
         b.pin = -1;
@@ -312,7 +265,6 @@ final class Window {
         broken = true;
     }
 
-    /** For the flip line; resets the counts. */
     String report() {
         String s = String.format(Locale.ROOT, "loops=%d batches=%d/%d items=%d busy=%d inline=%d hits=%d notReady=%d changed=%d",
             loops, published, gathered, items, busy, inline, hits, notReady, changed);

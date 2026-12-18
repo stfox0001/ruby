@@ -8,7 +8,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import rustcore.free.Threads;
 
 /**
- * Item 21 (Create railway network): SignalBoundary mutates Create.RAILWAYS.signalEdgeGroups, TrackGraphSync and per-signal maps
+ * SignalBoundary mutates Create.RAILWAYS.signalEdgeGroups, TrackGraphSync and per-signal maps
  * during signal block entity ticks, placement and removal on region threads.
  */
 @Pseudo

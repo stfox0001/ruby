@@ -7,48 +7,31 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.levelgen.PositionalRandomFactory;
 
-/**
- * the thread of start-up check 4 ("Server region probe", rustcore.scan.ScanAtStart.probe) while it
- * runs. It stands in for a region thread, so Level.random routes it as one (RegionRandom.now): it draws the side source, never the
- * level's original one, which a source that checks the drawing thread (uwrad's or C2ME's CheckedThreadLocalRandom) gives only to the
- * Server thread. A real region thread never draws the original either, so check 4 tests what the regions will do.
- * <p>
- * a level's random is a RegionRandom only while free regions may still start (the passthrough of
- * FreeLevel, or the regions themselves). Once a static check refused them, the levels have their original sources back
- * (FreeLevel.noPassthrough), and check 4 still runs on them: Immersive Melodies 0.8.6 then drew the original from the probe thread
- * (ServerWorldMixin.onAddEntity, EntityEquiper.shouldEquip, level.getRandom().nextFloat()) and uwrad strict refused it, so check 4 failed
- * although region threads would never draw that source. {@link #cover} puts, for the length of the probe, a router into Level.random of
- * every level that has no RegionRandom: the probe thread draws a source of its own, every other thread the original, in the original
- * order. {@link #uncover} takes it out again.
- */
+/** Isolates the startup probe thread's RNG draws from server-thread-only level RandomSources.
+ * Temporarily wraps non-RegionRandom levels while the probe runs and restores them afterward. */
 public final class Probe {
     private static volatile Thread thread;
-    /** check4-c2me: C2ME's entity check on the probe thread gets true once, as on a region thread (Threads.armSameThreadOnce). Probe thread only. */
+    /** Probe thread only: allows one C2ME same-thread entity check to pass as a region thread. */
     static boolean sameThreadOnce;
-    /** How often C2ME's check was answered so for the probe thread, for the log of check 4. */
     static int c2mePassed;
 
     private Probe() {
     }
 
-    /** The probe thread, before it starts. */
     public static void start(Thread t) {
         sameThreadOnce = false;
         c2mePassed = 0;
         thread = t;
     }
 
-    /** check4-c2me: how often C2ME's entity check let the last probe thread through as a region thread (0 without C2ME). */
     public static int c2mePassed() {
         return c2mePassed;
     }
 
-    /** the probe thread never started (an exception before t.start()). */
     public static void cancel(Thread t) {
         if (thread == t) thread = null;
     }
 
-    /** The probe thread itself, in its finally: from here on it is an ordinary thread again. */
     public static void end() {
         if (thread == Thread.currentThread()) {
             sameThreadOnce = false;
@@ -56,27 +39,20 @@ public final class Probe {
         }
     }
 
-    /** defaults-perf (work 9 addendum): whether t is the probe thread of start-up check 4 while it runs. */
     public static boolean isProbe(Thread t) {
         return t == thread;
     }
 
-    /** True on a thread that draws like a region thread: a region thread, or the probe while it runs. */
     static boolean regionLike() {
         Thread c = Thread.currentThread();
         return c instanceof RegionThread || c == thread;
     }
 
-    /**
-     * Item 15, Server thread, before the probe thread starts: every level whose random is not a RegionRandom gets a router for the probe.
-     * Returns what {@link #uncover} needs to put the originals back.
-     */
+    /** Server thread, before probe start: wraps non-RegionRandom levels so the probe draws from its own RNG. */
     public static List<Object> cover(MinecraftServer server) {
         List<Object> covered = new ArrayList<>();
         for (ServerLevel level : server.getAllLevels()) {
             if (level.random instanceof RegionRandom || level.random instanceof Router) continue;
-            // with -Druby.regions=off the free mixins are not applied (Plugin leaves out .mixin.free.), so the level
-            // has no setter. No region can start there, so the probe draws the level's own source, as before item 15.
             if (!(level instanceof rustcore.mixin.free.FreeLevelAccess)) continue;
             Router r = new Router(level.random);
             ((rustcore.mixin.free.FreeLevelAccess) level).rustcore$setRandom(r);
@@ -86,7 +62,7 @@ public final class Probe {
         return covered;
     }
 
-    /** Item 15, Server thread, after the probe: each router that is still in its level's field gives the field its original back. */
+    /** Server thread, after probe end: restores original RandomSource fields installed by {@link #cover}. */
     public static int uncover(List<Object> covered) {
         int n = 0;
         for (int i = 0; i + 1 < covered.size(); i += 2) {
@@ -99,7 +75,6 @@ public final class Probe {
         return n;
     }
 
-    /** Item 15: Level.random during the probe: the probe thread draws its own numbers, every other thread the level's original source. */
     static final class Router implements RandomSource {
         final RandomSource before;
         private final RandomSource side = RandomSource.createThreadSafe();

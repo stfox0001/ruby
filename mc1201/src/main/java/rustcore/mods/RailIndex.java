@@ -16,24 +16,16 @@ import java.util.concurrent.atomic.AtomicLong;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
-/**
- * Create compares every new piece of track with every edge of every railway in the world to find crossings (TrackGraph.connectNodes), so
- * loading land with generated rails gets slower the more of the world has been explored; on a DeceasedCraft world it was 63% of all region
- * time. A crossing needs boxes that overlap. This index keeps, per graph, the nodes by the 16x16 columns the boxes of their edges touch,
- * and hands connectNodes only the nodes near the new edge; Create's own loop then does every test it did before.
- * <p>Used with Create's railway lane or the STOP held, like the graph itself. Built on the first connectNodes that meets the graph, so a
- * client never builds one. Entries of removed nodes and edges may stay: they are filtered by the graph's own maps.
- * -Druby.mods.railIndex=false turns it off; -Druby.mods.check=true compares each answer with a full walk.
- */
+/** Per-graph 16x16 column spatial index narrowing Create's TrackGraph.connectNodes crossing checks.
+ * Must be accessed under Create's railway lane or STOP; stale entries are filtered via the graph's map. */
 public final class RailIndex {
     public static final boolean ON = !"false".equals(System.getProperty(rustcore.RubyProperties.key("ruby.mods.railIndex")));
     public static final boolean CHECK = "true".equals(System.getProperty(rustcore.RubyProperties.key("ruby.mods.check")));
     public static final AtomicLong queries = new AtomicLong(), given = new AtomicLong(), walked = new AtomicLong(), missed = new AtomicLong();
-    /** An edge over more columns than this is offered to every query instead. */
     private static final int WIDE = 64;
     private static final org.slf4j.Logger LOG = LogUtils.getLogger();
 
-    /** Create's accessors as plain (Object)Object calls; null when this version of Create has other names: the index then stays off. */
+    /** Reflective Create accessors; OK is false if Create's internals differ, leaving the index off. */
     private static final class Access {
         static final MethodHandle NODE_LOCATION, LOCATION_VEC, EDGE_TURN, TURN_BOUNDS;
         static final boolean OK;
@@ -64,7 +56,6 @@ public final class RailIndex {
         }
     }
 
-    /** On TrackGraphSync. */
     public interface Sync {
         void rustcore$sendAll();
     }
@@ -79,7 +70,7 @@ public final class RailIndex {
         }
     }
 
-    /** The graph's nodes map; it knows the graph's edges, so connectNodes' loop over the values of another graph's map can be narrowed. */
+    /** Drop-in TrackGraph nodes map maintaining the spatial index over its edges. */
     public static final class Nodes extends HashMap<Object, Object> {
         private final transient Map<Object, Map<Object, Object>> edges;
         private transient HashMap<Long, List<Object>> columns;
@@ -103,7 +94,6 @@ public final class RailIndex {
             builtEntries = entries;
         }
 
-        /** The edges that start at this node now. */
         public void added(Object node, Map<Object, Object> to) {
             if (columns != null && to != null) to.forEach((other, edge) -> added(node, other, edge));
         }
@@ -131,7 +121,7 @@ public final class RailIndex {
                 }
         }
 
-        /** The nodes of this graph with an edge whose box may touch q, each once. */
+        /** Returns nodes in this graph with an edge whose bounds may intersect q, each once. */
         public Collection<Object> near(AABB q) {
             if (columns == null || entries > 4096 + 2 * builtEntries || size() < builtNodes / 4) build();
             queries.incrementAndGet();
@@ -177,13 +167,12 @@ public final class RailIndex {
         return (long) x << 32 | z & 0xffffffffL;
     }
 
-    /** A little larger than anything Create's own test looks at: the curve's bounds, or the two ends of a straight edge. */
     private static AABB box(Object from, Object to, Object turn) {
         if (turn != null) return ((AABB) call(Access.TURN_BOUNDS, turn)).inflate(0.5);
         return new AABB((Vec3) call(Access.LOCATION_VEC, from), (Vec3) call(Access.LOCATION_VEC, to)).inflate(0.5);
     }
 
-    /** The box of the edge connectNodes is about to add, or null for Create's own full walk. */
+    /** Returns the inflated query box for a new edge, or null to fall back to Create's full scan. */
     public static AABB query(Object from, Object to, Object turn) {
         return ON && Access.OK ? box(from, to, turn) : null;
     }

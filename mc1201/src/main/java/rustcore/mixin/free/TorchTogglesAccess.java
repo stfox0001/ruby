@@ -7,7 +7,7 @@ import net.minecraft.world.level.block.RedstoneTorchBlock;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.gen.Accessor;
 
-/** The late install of free regions (rustcore.free.LateStart): a level's torch toggle history moves into its regions (R2). */
+/** The late install of free regions (rustcore.free.LateStart): a level's torch toggle history moves into its regions. */
 @Mixin(RedstoneTorchBlock.class)
 public interface TorchTogglesAccess {
     @Accessor("RECENT_TOGGLES")
