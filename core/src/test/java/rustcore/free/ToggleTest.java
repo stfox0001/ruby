@@ -8,11 +8,7 @@ import java.util.List;
 import java.util.Random;
 import java.util.Set;
 
-/**
- * R2: redstone torch toggle history per region (Toggles.move on land changes) counts the same as the original's one list per level,
- * also when the regions' clocks differ and when land is unloaded into VOID (which never ticks) for longer than the 60-tick window.
- * Also checks that the test notices a VOID whose "now" stands still (its own clock) instead of the shared time.
- */
+/** Verifies per-region redstone torch toggle history matches vanilla's single-list burnout count across clock offsets and VOID unloads. */
 final class ToggleTest {
     private record E(int pos, long when) {}
 
@@ -33,16 +29,13 @@ final class ToggleTest {
         System.out.println("toggle done");
     }
 
-    /** The holder's current time: regions have their own clock, VOID the shared time t (or a frozen one, to check the test). */
     private static long now(int r, long t, long[] offset, boolean frozen) {
         if (r == VOID) return frozen ? START : t;
         return t + offset[r];
     }
 
-    /** Returns whether every burnout result matched the original; checks only when frozen is false. */
     private static boolean run(int seed, long off, boolean frozen) {
         Random random = new Random(seed * 1_000_003L + off);
-        // The original: one list per level, on the level's clock t.
         List<E> ref = new ArrayList<>();
         List<List<E>> lists = List.of(new ArrayList<>(), new ArrayList<>(), new ArrayList<>());
         long[] offset = {-3, off};
@@ -75,7 +68,7 @@ final class ToggleTest {
             for (int k = 0; k < ticks; k++) {
                 int p = random.nextInt(owner.length);
                 int r = owner[p];
-                if (r == VOID) continue; // unloaded: no tick
+                if (r == VOID) continue;
                 boolean add = random.nextBoolean();
                 long now = now(r, t, offset, frozen);
                 List<E> own = lists.get(r);
@@ -101,12 +94,10 @@ final class ToggleTest {
         return same;
     }
 
-    /** RedstoneTorchBlock.tick: drops toggles older than 60 from the head. */
     private static void prune(List<E> list, long now) {
         while (!list.isEmpty() && now - list.get(0).when > Toggles.RECENT) list.remove(0);
     }
 
-    /** RedstoneTorchBlock.isToggledTooFrequently: toggles of this position. */
     private static int count(List<E> list, int pos) {
         int n = 0;
         for (E e : list) if (e.pos == pos) n++;

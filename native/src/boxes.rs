@@ -1,12 +1,9 @@
-//! Finds which entity boxes of one section touch a search box.
-//!
-//! The table holds six columns of `capacity` doubles: minX, minY, minZ, maxX, maxY, maxZ. An empty
-//! row holds NaN and never matches, because every comparison with NaN is false.
+//! Finds which entity AABBs in a 6-column SoA table (minX..maxZ) intersect a query box.
+//! Empty rows store NaN and never match.
 
 pub const COLUMNS: usize = 6;
 
-/// `query` is minX, minY, minZ, maxX, maxY, maxZ. Writes the matching rows in order and returns
-/// how many there are. Same comparisons as `AABB.intersects`.
+/// Writes matching row indices in order (same semantics as AABB.intersects) and returns the count.
 pub fn find(table: &[f64], capacity: usize, rows: usize, query: &[f64; COLUMNS], out: &mut [u32]) -> Option<usize> {
     if rows > capacity || out.len() < rows || table.len() < capacity.checked_mul(COLUMNS)? {
         return None;
@@ -22,7 +19,6 @@ pub fn find(table: &[f64], capacity: usize, rows: usize, query: &[f64; COLUMNS],
 fn find_from(start: usize, mut count: usize, table: &[f64], capacity: usize, rows: usize, q: &[f64; COLUMNS], out: &mut [u32]) -> usize {
     let at = |column: usize, row: usize| table[column * capacity + row];
     for row in start..rows {
-        // `&` instead of `&&`: in a crowd these branches cannot be predicted.
         let hit = (at(0, row) < q[3]) & (at(3, row) > q[0]) & (at(1, row) < q[4]) & (at(4, row) > q[1]) & (at(2, row) < q[5]) & (at(5, row) > q[2]);
         out[count.min(rows - 1)] = row as u32;
         count += hit as usize;
@@ -48,7 +44,7 @@ unsafe fn find_avx2(table: &[f64], capacity: usize, rows: usize, q: &[f64; COLUM
         }
         let mut mask = _mm256_movemask_pd(hits) as u32;
         while mask != 0 {
-            // There are never more matches than rows, so this stays inside `out`.
+            // SAFETY: count is always <= rows <= out.len().
             *out.get_unchecked_mut(count) = row as u32 + mask.trailing_zeros();
             count += 1;
             mask &= mask - 1;
@@ -70,7 +66,6 @@ mod tests {
             self.0 ^= self.0 << 17;
             self.0
         }
-        /// Few distinct values, so touching edges happen often. Some are special.
         fn value(&mut self) -> f64 {
             match self.next() % 40 {
                 0 => f64::NAN,

@@ -3,6 +3,7 @@ package rustcore.mixin.free;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
 import net.minecraft.server.level.ChunkHolder;
 import net.minecraft.server.level.ChunkMap;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.ChunkPos;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.gen.Accessor;
@@ -13,6 +14,9 @@ public interface ChunkMapAccess {
     /** Values are ChunkMap.TrackedEntity, reached through {@link TrackedAccess}. */
     @Accessor("entityMap")
     Int2ObjectMap<?> rustcore$entityMap();
+
+    @Invoker("getPlayerViewDistance")
+    int rustcore$trackerViewDistance(ServerPlayer player);
 
     @org.spongepowered.asm.mixin.Mutable
     @Accessor("entityMap")

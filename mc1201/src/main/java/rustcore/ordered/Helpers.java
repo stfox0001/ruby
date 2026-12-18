@@ -4,34 +4,21 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.LockSupport;
 
-/**
- * Who runs batches (plan section 8). Helpers run only {@link LookBatch#run}, which touches no game object and calls no game code.
- * <ul>
- * <li>Free regions: no new threads. A free region thread that has no due region tick (and no cells job) takes one batch
- * ({@link #runOne}, from free.Scheduler.take), so a region tick waits at most one batch. The scheduler hands in a waker
- * ({@link #useRegionThreads}) that wakes one idle region thread when a batch is published.
- * <li>Regions off: a small pool of min(cores - 2, 8) daemon threads at below-normal priority (the owner never waits for them), started at the first published batch
- * and parked while there is nothing to do. With fewer than three cores there is no pool: the owner fills inline or the original
- * runs.
- * </ul>
- * With -Druby.ordered off nothing here ever runs and no thread is started.
- */
+/** Schedules off-owner LookBatch native fills without touching game objects.
+ * Uses idle region threads when free regions are active, or a small below-normal daemon pool otherwise. */
 public final class Helpers {
-    /** Windows whose loop runs now; helpers look for NEW batches only there. Copied on change (twice per loop). */
     private static volatile Window[] active = new Window[0];
     private static final Object ACTIVE_LOCK = new Object();
-    /** Published and not yet claimed or cancelled. */
     private static final AtomicInteger PENDING = new AtomicInteger();
     private static volatile Runnable regionWaker;
     static final int POOL = Math.min(Runtime.getRuntime().availableProcessors() - 2, 8);
     private static final ConcurrentLinkedQueue<Thread> IDLE = new ConcurrentLinkedQueue<>();
     private static boolean poolStarted;
-    // Counts for the report.
     static final AtomicInteger RAN = new AtomicInteger();
 
     private Helpers() {}
 
-    /** A free region thread with nothing due asks for one batch; false when there is none. Never blocks. */
+    /** Claims and runs at most one pending batch without blocking; returns false if none are available. */
     public static boolean runOne() {
         if (PENDING.get() <= 0) return false;
         Window[] ws = active;
@@ -48,12 +35,10 @@ public final class Helpers {
         return false;
     }
 
-    /** Whether a published batch waits for a helper (a hint: read without a lock). */
     public static boolean pending() {
         return PENDING.get() > 0;
     }
 
-    /** The free scheduler's waker for one idle region thread, or null when the free scheduler stops. */
     public static void useRegionThreads(Runnable waker) {
         regionWaker = waker;
     }
@@ -64,7 +49,7 @@ public final class Helpers {
         } catch (Throwable t) {
             Window.broken(t);
         } finally {
-            // The batch reads no copy any more: its chunks and its pin go before done(), after which the owner may reuse the batch.
+            // Release chunk refs and BlockEpoch pin before done(), since the owner may immediately reuse the batch.
             b.dropKeep();
             int pin = b.pin;
             b.pin = -1;
@@ -123,7 +108,6 @@ public final class Helpers {
         for (int i = 1; i <= POOL; i++) {
             Thread t = new Thread(Helpers::helper, "ruby ordered helper " + i);
             t.setDaemon(true);
-            // Java 3 and 4 are THREAD_PRIORITY_BELOW_NORMAL on Windows (nice +x where the OS allows it on Linux).
             t.setPriority(Thread.NORM_PRIORITY - 2);
             t.start();
         }
@@ -134,7 +118,7 @@ public final class Helpers {
         while (true) {
             if (runOne()) continue;
             IDLE.add(me);
-            // Published after this thread looked: take it back from the idle list and look again, so no wake-up is lost.
+            // Recheck after adding to IDLE to avoid missing a concurrent publish wake-up.
             if (PENDING.get() > 0 && IDLE.remove(me)) continue;
             LockSupport.park(Helpers.class);
             IDLE.remove(me);

@@ -8,20 +8,14 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.LockSupport;
 
-/**
- * R7: a circle of waits through Gate.lend. Region B, inside a unit, holds VOID (it changed a chunk without land) and then asks for the
- * STOP; region C waits in lend for a chunk of a VOID section, whose step the Server thread can run only in VOID. The circle
- * B -> C -> step -> B must be found and broken. Before, a lend request had no edges and all three waited for ever.
- */
+/** Tests deadlock-cycle detection and breaking through Gate.lend, and verifies cross-level keys do not form false cycles. */
 final class LendTest {
     private static final long HANG_NS = 10_000_000_000L;
-    /** Stand-ins for two levels (R7L: steps and lends carry their level). */
     private static final Object OVERWORLD = new Object(), NETHER = new Object();
     private static final long CHUNK = 42L;
 
     private LendTest() {}
 
-    /** Waits up to HANG_NS of LoadClock time (at most WALL_CAP_NS of wall time); the checks after it tell when it ran out. */
     private static void await(CountDownLatch latch) {
         long end = LoadClock.now() + HANG_NS, wallEnd = System.nanoTime() + LoadClock.WALL_CAP_NS;
         try {
@@ -71,7 +65,6 @@ final class LendTest {
                 await(bInVoid);
                 gate.lend(cc, voidSection, OVERWORLD, CHUNK, () -> {
                     cLending.countDown();
-                    // Like the join on the chunk future: it ends when the Server thread ran the step (or, without the fix, at the deadline).
                     long end = LoadClock.now() + HANG_NS;
                     while (!stepRan.get() && LoadClock.now() < end) LockSupport.parkNanos(100_000);
                     return null;
@@ -104,11 +97,7 @@ final class LendTest {
         falseCircle();
     }
 
-    /**
-     * R7L: no false circle. Region L lends for a chunk of one level; a queued step of another level with the same section key wants region
-     * R, whose thread B (not lending) waits to enter L. L's load needs no step, so there is no circle: L's call ends, B enters L after L's
-     * unit, and the step runs after B's unit. Before, a lend's edges were every queued step of the key, and the step passed B mid-unit.
-     */
+    /** Verifies a lend on one level does not falsely form a cycle with a queued step for the same section key on another level. */
     private static void falseCircle() {
         Steps steps = new Steps();
         steps.serverIs(Thread.currentThread());
@@ -147,7 +136,6 @@ final class LendTest {
             try {
                 gate.lend(cl, section, NETHER, CHUNK, () -> {
                     lLending.countDown();
-                    // The chunk loads without any Gate step (worldgen, or a status below FULL).
                     await(loaded);
                     return null;
                 });
@@ -168,7 +156,6 @@ final class LendTest {
         long end = LoadClock.now() + HANG_NS;
         while (!gate.waits().contains("B waits for ENTER") && LoadClock.now() < end) LockSupport.parkNanos(100_000);
         check(gate.waits().contains("B waits for ENTER"), "lend false circle: B waits to enter L; " + gate.waits());
-        // Many circle searches (every waiter searches each PARK_NS); a false edge would let the step pass B here.
         end = LoadClock.now() + 500_000_000L;
         while (LoadClock.now() < end) {
             steps.poll(gate);

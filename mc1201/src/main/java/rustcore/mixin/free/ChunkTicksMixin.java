@@ -8,7 +8,7 @@ import org.spongepowered.asm.mixin.injection.ModifyVariable;
 import rustcore.free.FreeLevel;
 import rustcore.free.FreeTicks;
 
-/** Plan section 7: a registered container saves and unpacks with its owner's tick clock instead of the passed game time. */
+/** A registered container saves and unpacks with its owner's tick clock instead of the passed game time. */
 @Mixin(LevelChunkTicks.class)
 abstract class ChunkTicksMixin<T> implements FreeTicks {
     @Unique

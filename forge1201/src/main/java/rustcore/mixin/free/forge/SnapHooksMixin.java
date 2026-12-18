@@ -11,7 +11,7 @@ import org.spongepowered.asm.mixin.injection.Redirect;
 import rustcore.free.Snapshots;
 
 /**
- * R8: onPlaceItemIntoWorld captures, fires the place events for and restores only the changes of its own region thread
+ * onPlaceItemIntoWorld captures, fires the place events for and restores only the changes of its own region thread
  * (rustcore.free.Snapshots), as the one Server thread does in the original; other threads use the level's fields.
  */
 @Mixin(value = ForgeHooks.class, remap = false)

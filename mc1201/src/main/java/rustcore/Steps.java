@@ -24,28 +24,18 @@ import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.world.level.levelgen.SurfaceSystem;
 import net.minecraft.world.level.levelgen.carver.ConfiguredWorldCarver;
 
-/**
- * The original makes surfaces and caves of one chunk at a time, on the same thread as trees and ores. Its own code only
- * writes to the chunk itself there and only reads finished steps around it, so these steps can run on all workers.
- * Where a mod has put code into such a step that shares something between chunks, that step stays as it was.
- */
+/** Offloads vanilla SURFACE and CARVERS chunk-generation steps to background workers when safe.
+ * Steps touched by mods with shared state stay on the original serial executor. */
 public final class Steps {
     private static final Map<ChunkGenerator, Plan> PLANS = Collections.synchronizedMap(new WeakHashMap<>());
     private static volatile boolean on;
-    /**
-     * Steps that left the thread of the original and have not finished. The original works one chunk at a time, nearest to the
-     * players first, and drops chunks that nobody needs any more while they wait (ChunkTaskPriorityQueueSorter). Moved steps
-     * leave that queue, so only as many as the workers can run move at once; the others run where the original runs them,
-     * which holds the queue back as the original does (T4: without this, unfinished chunks filled the heap while players explored).
-     */
+    /** Caps in-flight moved steps to worker parallelism so excess chunks stay in vanilla's priority queue. */
     private static final Semaphore RUNNING = new Semaphore(Math.max(1, Util.backgroundExecutor() instanceof ForkJoinPool pool ? pool.getParallelism() : Runtime.getRuntime().availableProcessors() - 1));
-    /** Blender.of looks at old chunks up to 7 chunks away; one more to be safe. */
     private static final int OLD_RADIUS = 8;
 
-    /** Which steps of a generator may move, and whether one of each has finished in the original way. */
     private static final class Plan {
         final boolean surface, carvers;
-        /** Mods may prepare things in the first chunk. That has to be over before others start at the same time. */
+        /** Wait until one chunk finishes serially so lazy mod initialization completes before parallel runs. */
         volatile boolean surfaceReady, carversReady;
 
         Plan(ChunkGenerator generator) {
@@ -58,14 +48,12 @@ public final class Steps {
     private Steps() {}
 
     static int use(Mode wanted) {
-        // C2ME already does this, with its own order of work.
         boolean other = Platform.get().modIds().stream().anyMatch(id -> id.startsWith("c2me"));
         on = wanted == Mode.RUST && !other;
         RustCore.LOG.info("[ruby] surfaces and caves on all workers: {}{}", on, other ? " (left to C2ME)" : "");
         return on == (wanted == Mode.RUST) ? 1 : 0;
     }
 
-    /** Carvers of mods may keep things between blocks that two threads must not share. */
     private static boolean originalCarvers(ChunkGenerator generator) {
         for (Holder<Biome> biome : generator.getBiomeSource().possibleBiomes()) {
             for (Holder<ConfiguredWorldCarver<?>> carver : generator.getBiomeGenerationSettings(biome).getCarvers(GenerationStep.Carving.AIR)) {
@@ -86,11 +74,7 @@ public final class Steps {
         return plan;
     }
 
-    /**
-     * Whether this step of this thread should go to the workers. Near old (pre-1.18) chunks the step stays: Blender.of
-     * computes their blending data from their blocks, which the original only ever does on its one thread and before
-     * the old chunk's own step writes. Same check as Blender.of, with a radius one chunk wider than its 7.
-     */
+    /** True if this step may run on a background worker; skips chunks near pre-1.18 chunks where Blender.of mutates state serially. */
     public static boolean moves(ChunkStatus step, ServerLevel level, ChunkGenerator generator, ChunkPos pos) {
         if (!on || step != ChunkStatus.SURFACE && step != ChunkStatus.CARVERS) return false;
         Plan plan = plan(level, generator);
@@ -98,7 +82,6 @@ public final class Steps {
         return moves && !level.getChunkSource().chunkMap.isOldChunkAround(pos, OLD_RADIUS);
     }
 
-    /** Called when a step has finished on the thread that started it. */
     public static void finished(ChunkStatus step, ChunkGenerator generator) {
         if (!on || step != ChunkStatus.SURFACE && step != ChunkStatus.CARVERS) return;
         Plan plan = PLANS.get(generator);
@@ -107,7 +90,7 @@ public final class Steps {
         else plan.carversReady = true;
     }
 
-    /** The step on another worker, or null when all workers are busy with moved steps: then the caller runs it as the original does. */
+    /** Runs the step on a background worker, or returns null when all slots are busy so the caller runs it serially. */
     public static CompletableFuture<Either<ChunkAccess, ChunkHolder.ChunkLoadingFailure>> move(ServerLevel level, ChunkPos pos, Supplier<CompletableFuture<Either<ChunkAccess, ChunkHolder.ChunkLoadingFailure>>> step) {
         if (!RUNNING.tryAcquire()) return null;
         CompletableFuture<Either<ChunkAccess, ChunkHolder.ChunkLoadingFailure>> moved;
@@ -125,7 +108,6 @@ public final class Steps {
             try {
                 return step.get();
             } catch (Throwable e) {
-                // As the original does for steps on its own thread.
                 CrashReport report = CrashReport.forThrowable(e, "Exception generating new chunk");
                 report.addCategory("Chunk to be generated").setDetail("Location", pos.x + "," + pos.z);
                 level.getServer().execute(() -> {

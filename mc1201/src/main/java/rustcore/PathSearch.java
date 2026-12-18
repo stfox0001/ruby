@@ -35,25 +35,15 @@ import rustcore.ordered.OrderedFlag;
 import rustcore.ordered.PathSpec;
 import sun.misc.Unsafe;
 
-/**
- * Runs the search of PathFinder in Rust for plain walking mobs. Java still prepares it: start, target, and everything asked
- * about the mob. When Rust cannot answer, nothing has changed yet and the original search runs.
- *
- * <p>Ordered parallel, only with -Druby.ordered=on|audit and the opt-in kind
- * named in -Druby.ordered.kinds (both are trust-based, not exact by construction): kind path lets free region
- * threads search too, each with its own {@link Scratch}; kind pathspec uses a predicted answer after a byte-for-byte request match and
- * a check of its reads. The trust rules below stay in charge of both. With the switch off every new branch is dead code (constants).
- */
+/** Runs PathFinder searches in Rust for plain walking mobs, falling back to vanilla without side effects.
+ * Optional ordered-parallel modes allow per-thread region searches and validated speculative answers under trust checks. */
 public final class PathSearch {
     private static final int MAX_CHUNKS = PathRequest.MAX_CHUNKS, MAX_PATH = 4096, MAX_READS = 4096, NODE = 44, REQUEST = PathRequest.SIZE;
     private static final int MISSING = -2, JAVA = -3;
     private static final Unsafe U = SettledFluids.UNSAFE;
     private static final BlockPathTypes[] TYPES = BlockPathTypes.values();
-    /** Kind path of ordered parallel: free region threads search too (plan 4.2). False unless -Druby.ordered=on|audit. */
     private static final boolean REGIONS = OrderedFlag.kind(Kind.PATH);
-    /** Kind pathspec: predicted answers (plan 5.3), opt-in. */
     private static final boolean SPEC = OrderedFlag.kind(Kind.PATHSPEC);
-    /** Several threads may search when either kind is on. */
     private static final boolean SHARED = REGIONS || SPEC;
 
     private static Thread serverThread;
@@ -61,17 +51,14 @@ public final class PathSearch {
     private static boolean possible;
     private static boolean reloaded;
 
-    /** What one search uses; the server thread has its own, and so has each free region thread (ordered kind path). */
+    /** Per-thread native buffers and counters; each thread writes only its own instance. */
     static final class Scratch {
         final long request, columns, out, reads;
         int answer;
-        /** What Rust found, until the original is done. */
         Path shadow;
         long shadowStart;
         Trust trust;
-        /** The answer came from a prediction (kind pathspec). */
         boolean spec;
-        /** The report counts of this thread: only its own thread writes them, report() adds them up (no lost updates). */
         long asked, answered, checked, different, audited, stale, restarts, nodes, rustNanos, javaNanos, longestRust, longestJava;
 
         Scratch() {
@@ -83,12 +70,10 @@ public final class PathSearch {
         }
     }
 
-    /** The server thread's buffers, made in prepare(). */
     private static Scratch server;
-    /** Free region threads' buffers (ordered kind path only). Never freed: one per pool thread. */
     private static final ThreadLocal<Scratch> REGION = SHARED ? ThreadLocal.withInitial(Scratch::new) : null;
 
-    /** Each kind of mob has to prove itself in each dimension, since a mod may have given either its own rules. */
+    /** Trust is tracked per dimension, mob class, and evaluator switches since mods may alter rules per dimension. */
     private record Sort(ResourceKey<Level> dimension, Class<?> mob, int switches) {}
 
     private static final class Trust {
@@ -97,14 +82,11 @@ public final class PathSearch {
 
     private static final Map<Sort, Trust> TRUST = SHARED ? new ConcurrentHashMap<>() : new HashMap<>();
     private static final Set<Class<?>> WRONG = SHARED ? ConcurrentHashMap.newKeySet() : new HashSet<>();
-    /** So many equal paths are needed first; afterwards one of so many is still compared. */
     private static int needed, every;
 
-    /** Every Scratch made, for report(). */
     private static final List<Scratch> ALL = new CopyOnWriteArrayList<>();
     private static final Map<String, Integer> REFUSED = SHARED ? new ConcurrentHashMap<>() : new HashMap<>();
     private static long lastReport = System.nanoTime(), reportedAsked;
-    /** Shadow mode: the Rust search next to the original may use only a share of the time (ShadowBudget). */
     private static final ShadowBudget BUDGET = new ShadowBudget("paths");
 
     private PathSearch() {}
@@ -113,19 +95,16 @@ public final class PathSearch {
         return Thread.currentThread() == serverThread;
     }
 
-    /** Whether Rust path searches are possible now (PathRequest.ready). */
     static boolean ready() {
         return mode != Mode.OFF && possible;
     }
 
-    /** The buffers of this thread: the server thread's, a free region thread's inside its region's tick (kind path), else null. */
     private static Scratch own() {
         if (onServerThread()) return server;
         if (REGIONS && rustcore.free.Threads.onRegionThread()) return REGION.get();
         return null;
     }
 
-    /** True while a server runs and this is not its thread. */
     static boolean otherThread() {
         Thread server = serverThread;
         return server != null && server != Thread.currentThread();
@@ -135,7 +114,6 @@ public final class PathSearch {
         serverThread = thread;
         reloaded = false;
         if (!Platform.get().dedicatedServer()) {
-            // A client opens several worlds in one run, each one first not opened to LAN: an earlier published world does not count.
             possible = false;
             lanChecked = false;
             PathGates.lanOpen = false;
@@ -143,13 +121,9 @@ public final class PathSearch {
         use(Mode.feature("path"));
     }
 
-    /** Integrated server: the world was seen opened to LAN (Server thread). */
     private static boolean lanChecked;
 
-    /**
-     * Integrated server, end of every server tick (RustCore.tick): once the world is opened to LAN it never pauses any more (see
-     * rustcore.free.Global.lanGate), and the Rust search starts as on a dedicated server.
-     */
+    /** Enables Rust path search on integrated servers once opened to LAN (which disables pausing). */
     static void lanCheck(net.minecraft.server.MinecraftServer server) {
         if (lanChecked || server.isDedicatedServer() || !server.isPublished()) return;
         lanChecked = true;
@@ -180,11 +154,9 @@ public final class PathSearch {
             return false;
         }
         List<String> problems = PathGates.problems();
-        // Some packs filter the log, so the number is in a line of its own.
         RustCore.LOG.info("[ruby] path rules: {} unknown", problems.size());
         problems.forEach(p -> RustCore.LOG.warn("[ruby] no path search in Rust: {}", p));
         if (!problems.isEmpty()) return false;
-        // A client opens several worlds in one run: the server thread's buffers of an earlier world are used again, not made anew.
         if (server == null) server = new Scratch();
         PathTable.clear();
         if (!PathColumn.changesAreSeen()) {
@@ -201,7 +173,7 @@ public final class PathSearch {
     }
 
     static void tagsChanged() {
-        // Radium does not count the blocks of loaded sections again, so its shortcut may now skip a danger.
+        // Radium does not recount loaded sections after tag reload, so its danger shortcut can go stale.
         reloaded = true;
         if (possible) PathTable.clear();
     }
@@ -211,7 +183,7 @@ public final class PathSearch {
         report(false);
     }
 
-    /** Returns the path, or null when the original has to search. */
+    /** Runs the native path search; returns null to fall back to vanilla (or to shadow-compare in end()). */
     public static Path begin(PathFinder finder, NodeEvaluator evaluator, int maxNodes, Node start, Map<Target, BlockPos> targets, float range, int reach, float multiplier) {
         if (mode == Mode.OFF) return null;
         Scratch s = SHARED ? own() : onServerThread() ? server : null;
@@ -219,9 +191,8 @@ public final class PathSearch {
         boolean region = SHARED && s != server;
         s.shadow = null;
         s.trust = null;
-        // The pay model of the region may turn kind path off for a while (only after the reset above, so end() sees nothing old).
+        // Must stay after clearing shadow/trust so end() never compares a stale result.
         if (region && !Ordered.kindOn(Kind.PATH)) return null;
-        // The shadow budget belongs to the server thread.
         if (mode == Mode.SHADOW && (region || !BUDGET.allow())) return null;
         s.asked++;
         long begin = System.nanoTime();
@@ -239,7 +210,6 @@ public final class PathSearch {
         s.longestRust = Math.max(s.longestRust, now - begin);
         if (path != null) s.answered++;
         if (path == null) return null;
-        // audit (ordered): every answer found on a region thread or predicted is compared, and the original is the one used.
         if (mode != Mode.SHADOW && !(SHARED && OrderedFlag.AUDIT && (region || s.spec)) && trusted(s.trust)) return path;
         s.checked++;
         s.shadow = path;
@@ -254,7 +224,7 @@ public final class PathSearch {
         }
     }
 
-    /** The original search has ended. Compares it in shadow mode. */
+    /** Compares the vanilla path result against the shadow Rust result and updates trust. */
     public static void end(NodeEvaluator evaluator, Path original) {
         Scratch s = SHARED ? own() : onServerThread() ? server : null;
         if (s == null || s.shadow == null) return;
@@ -307,7 +277,7 @@ public final class PathSearch {
         return n + " " + n.type + " heap " + n.heapIdx + " closed " + n.closed + " g " + n.g + " h " + n.h + " f " + n.f + " walked " + n.walkedDistance + " malus " + n.costMalus;
     }
 
-    /** Leaves the answer in the native buffers. Returns null, or why Java has to do it. */
+    /** Populates native buffers on success; returns null or a refusal reason for Java fallback. */
     private static String search(Scratch s, PathFinder finder, NodeEvaluator evaluator, int limit, Node start, Map<Target, BlockPos> targets, float range, int reach) throws Throwable {
         if (finder.getClass() != PathFinder.class) return "finder " + finder.getClass().getName();
         if (evaluator.getClass() != WalkNodeEvaluator.class) return "evaluator " + evaluator.getClass().getSimpleName();
@@ -342,7 +312,6 @@ public final class PathSearch {
 
         Target target = targets.keySet().iterator().next();
         if (!PathRequest.write(s.request, mob, evaluator, level, region, skipNeighbours, range, reach, limit, start, target)) return "endless numbers";
-        // Kind pathspec: a predicted answer for exactly this request, if its reads still hold (plan 5.3).
         if (SPEC && (s.answer = PathSpec.use(mob, s.request, s.out, s.reads)) > 0) {
             if (current(s, chunks, depth)) {
                 s.spec = true;
@@ -369,7 +338,6 @@ public final class PathSearch {
         }
     }
 
-    /** Also brings the sections beside it up to date: a path seldom stays in one. */
     private static boolean refresh(ChunkAccess[][] chunks, int x, int section, int z) {
         for (int i = Math.max(0, x - 1); i <= Math.min(chunks.length - 1, x + 1); i++) {
             for (int j = Math.max(0, z - 1); j <= Math.min(chunks[i].length - 1, z + 1); j++) {
@@ -379,7 +347,7 @@ public final class PathSearch {
         return true;
     }
 
-    /** Whether everything that was read is still so. */
+    /** Verifies every section read during the native search is still at the same version. */
     private static boolean current(Scratch s, ChunkAccess[][] chunks, int depth) {
         long reads = s.reads;
         long count = U.getLong(reads);

@@ -7,9 +7,7 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import rustcore.free.Threads;
 
-/**
- * Item 21 (Create railway network): GlobalStation mutates station state shared between region block entity ticks and train ticks.
- */
+/** GlobalStation mutates station state shared between region block entity ticks and train ticks. */
 @Pseudo
 @Mixin(targets = "com.simibubi.create.content.trains.station.GlobalStation", remap = false)
 abstract class CreateGlobalStationMixin {

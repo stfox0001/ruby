@@ -10,7 +10,7 @@ import org.spongepowered.asm.mixin.injection.Redirect;
 import rustcore.ordered.Slab;
 
 /**
- * The slab read of the feet block in Entity.getFeetBlockState (plan 5.2). Only with kind SLAB. A class of its own, so that
+ * The slab read of the feet block in Entity.getFeetBlockState. Only with kind SLAB. A class of its own, so that
  * OrderedPlugin can leave it out where another mod injects at the same call (Lithium, Radium and Canary unpushable_cramming
  * put an INVOKE_ASSIGN on it) while the other slab reads stay.
  */

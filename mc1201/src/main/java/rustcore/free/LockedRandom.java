@@ -4,7 +4,7 @@ import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.levelgen.PositionalRandomFactory;
 
 /**
- * Part 1e: a server-wide random source that several region threads draw from (the loot random sequences). Each draw holds the lock of
+ * A server-wide random source that several region threads draw from (the loot random sequences). Each draw holds the lock of
  * the source, so two threads never tear its state; the order of draws between regions is as unordered as the regions themselves.
  */
 public final class LockedRandom implements RandomSource {

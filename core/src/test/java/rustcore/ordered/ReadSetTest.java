@@ -8,7 +8,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicLongArray;
 
 /**
- * Read sets (plan section 6 and 9.2). Plain program, no JUnit: java -cp core/classes/java/main;core/classes/java/test
+ * Read sets. Plain program, no JUnit: java -cp core/classes/java/main;core/classes/java/test
  * rustcore.ordered.ReadSetTest [seconds]. Exit code 0 only if every check passed.
  */
 public final class ReadSetTest {
