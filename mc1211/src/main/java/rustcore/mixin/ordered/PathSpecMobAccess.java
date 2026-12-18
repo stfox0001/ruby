@@ -5,7 +5,7 @@ import net.minecraft.world.entity.ai.goal.GoalSelector;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.gen.Accessor;
 
-/** Kind pathspec (part B): a mob's goals, to find a running MeleeAttackGoal. Applies only with kind pathspec on. */
+/** Kind pathspec: a mob's goals, to find a running MeleeAttackGoal. Applies only with kind pathspec on. */
 @Mixin(Mob.class)
 public interface PathSpecMobAccess {
     @Accessor("goalSelector")

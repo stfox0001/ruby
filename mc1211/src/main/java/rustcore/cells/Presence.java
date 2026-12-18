@@ -8,44 +8,25 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.phys.AABB;
 
-/**
- * Where the visible entities of a level stood when a wave began, by class. A typed search (for golems, turtles, wolves...) that would
- * leave its cell needs no stop when no entity of that class had its bounding box within MARGIN blocks of the box: the original would find nothing either,
- * unless one of them crossed MARGIN blocks during the wave, which the same search in another order could also miss. Any entity that
- * becomes visible during the wave (added, loaded, or moved into a visible section) turns this off until the next wave.
- *
- * <p>Free regions (rustcore.region.FreeCells): each wave has a presence of its own, made from every loaded entity on the land of its
- * region (tick list or not), and it
- * answers only for boxes that lie, with the margin, on the land of that region; other regions run on their own threads meanwhile.
- */
+/** Snapshots entity bounding boxes by class to skip typed searches without stopping sibling cells;
+ * invalidated on any visible entity addition, and declined in free mode if the inflated box leaves the region. */
 public final class Presence {
-    /** Blocks an entity of another cell may move during one wave and still be counted. */
     private static final double MARGIN = 16;
     private static volatile Presence now;
     static final LongAdder SKIPPED = new LongAdder();
 
     private final Class<?>[] types;
-    /** Bounding boxes: the original search matches by box, not by position (big mod entities reach far from their feet). */
     private final double[] x0, y0, z0, x1, y1, z1;
     private final int n;
     private final ConcurrentHashMap<Class<?>, double[]> byBase = new ConcurrentHashMap<>();
     private volatile boolean dirty;
-    /** Free regions: becomes visible anywhere (any thread) bumps this; a presence made before is then dirty. */
+    /** Bumped on any visible entity addition in free mode to invalidate earlier snapshots. */
     private static final java.util.concurrent.atomic.AtomicInteger CHANGES = new java.util.concurrent.atomic.AtomicInteger();
     private int changesAtStart = CHANGES.get();
-    /**
-     * Free regions (C2): CHANGES when the entity unit of the region on this thread began, before its players ticked. The presence made
-     * next on this thread counts changes from then on, so an entity added by a player of this tick (or by anything else since the unit
-     * began) turns the presence off; the list it is made from was taken at that time.
-     */
     private static final ThreadLocal<Integer> UNIT = new ThreadLocal<>();
-    /** Free regions: true when a box lies on the own region. Null in the barrier prototype (the whole level). */
     private java.util.function.Predicate<AABB> inside;
 
-    /**
-     * Free regions: the presence of one wave, from the entities of its region, on the region's own thread. all null: the complete set
-     * is not known, and this presence never answers absent.
-     */
+    /** Creates a free-mode wave snapshot on the region thread; null list disables absent answers. */
     public static Presence of(List<Entity> all, java.util.function.Predicate<AABB> inside) {
         Presence p = new Presence(all == null ? List.of() : all);
         p.inside = inside;
@@ -56,7 +37,7 @@ public final class Presence {
         return p;
     }
 
-    /** Free regions, on the region's own thread at the start of its region tick, before anything of the tick runs (C2). */
+    /** Records CHANGES at the start of a free-mode region tick before anything runs. */
     public static void unit() {
         UNIT.set(CHANGES.get());
     }
@@ -83,7 +64,6 @@ public final class Presence {
         }
     }
 
-    /** Server thread, before a wave. */
     public static void take(ServerLevel level) {
         List<Entity> all = new ArrayList<>();
         level.getAllEntities().forEach(all::add);
@@ -94,14 +74,14 @@ public final class Presence {
         now = null;
     }
 
-    /** During a wave, from the hooks: an entity became visible. Free regions: at any time (C2), so that a presence counts additions since its unit began. */
+    /** Marks active snapshots dirty when an entity becomes visible. */
     public static void changed() {
         Presence p = now;
         if (p != null) p.dirty = true;
         if (rustcore.region.FreeCells.ON) CHANGES.incrementAndGet();
     }
 
-    /** True when the original search could not find anything of this class in the box. */
+    /** Returns true if vanilla could not find any entity of this class in box (accounting for movement margin). */
     public static boolean absent(Class<?> base, AABB box) {
         Presence p = now;
         if (rustcore.region.FreeCells.ON) {
@@ -112,7 +92,6 @@ public final class Presence {
         if (p == null || p.dirty || base == Entity.class) return false;
         double[] at = p.byBase.computeIfAbsent(base, p::positions);
         double x0 = box.minX - MARGIN, x1 = box.maxX + MARGIN, y0 = box.minY - MARGIN, y1 = box.maxY + MARGIN, z0 = box.minZ - MARGIN, z1 = box.maxZ + MARGIN;
-        // An entity counts when its box reaches into the search box grown by MARGIN.
         for (int i = 0; i < at.length; i += 6) {
             if (at[i + 3] >= x0 && at[i] <= x1 && at[i + 4] >= y0 && at[i + 1] <= y1 && at[i + 5] >= z0 && at[i + 2] <= z1) return false;
         }

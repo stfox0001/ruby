@@ -9,7 +9,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import rustcore.free.Threads;
 
 /**
- * Item 21 (Create railway network): EdgeData holds per-edge points, intersections and signal groups mutated during rail propagation,
+ * EdgeData holds per-edge points, intersections and signal groups mutated during rail propagation,
  * signal propagation and station/signal placement.
  */
 @Pseudo

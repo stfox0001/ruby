@@ -20,37 +20,26 @@ import rustcore.mixin.region.AreaEffectCloudAccess;
 import rustcore.mixin.region.EvokerFangsAccess;
 import rustcore.mixin.region.ProjectileAccess;
 
-/**
- * Who owns what in one level, made anew for each phase and fixed while it runs. A chunk belongs to the player group nearest to
- * its middle, loaded or not. That is calculated and not stored: it is cheap, needs no border and cannot change under a reader.
- */
+/** Per-phase ownership map for a level, fixed while the phase runs.
+ * Assigns chunks to the nearest player group (or CellMap cell) without mutable border state. */
 final class Regions {
-    /** Players closer than this are one group. */
     private static final double JOIN = 192;
-    /** Entities this close to another region are ticked by the server thread: 64 blocks, and half a chunk across. */
     private static final double STRIP = 76;
 
-    /** Why an entity stays with the server thread. */
     enum Serial { STRIP, RIDDEN, LINKED, TOUCHED, SPECIAL, PINNED }
 
     final ServerLevel level;
     final int count;
-    /** Not null when the regions are cells: rectangles of chunks inside one region, see rustcore.cells. */
     final CellMap cells;
     private final double[] x, z;
     private final int[] group, leader;
-    /** 1 / (2 * distance) between two players of different groups. */
     private final double[][] half;
     Region[] regions;
-    /** The phase number the entities of these regions are marked with; FreeCells gives each wave a number of its own. */
     int number = Phase.number;
-    /** Free regions: the presence of this wave (rustcore.cells.Presence); null in the barrier prototype, which uses one for the level. */
     rustcore.cells.Presence presence;
     final List<Entity> players = new ArrayList<>(), serial = new ArrayList<>();
-    /** For each serial entity the two groups whose border it is at, or -1. */
     final LongArrayList borders = new LongArrayList();
     final int[] reasons = new int[Serial.values().length];
-    // Of the last position that was looked up.
     private int near, other;
 
     private Regions(ServerLevel level, double[] x, double[] z, int[] group, int[] leader) {
@@ -76,12 +65,11 @@ final class Regions {
         half = new double[0][0];
     }
 
-    /** The cells of one wave. */
     static Regions cells(ServerLevel level, CellMap map) {
         return new Regions(level, map);
     }
 
-    /** Null when there is nothing to divide. */
+    /** Builds player-group regions for the level, or returns null if there is nothing to split. */
     static Regions of(ServerLevel level, History history) {
         List<ServerPlayer> players = level.players();
         int n = players.size();
@@ -96,7 +84,6 @@ final class Regions {
         for (int a = 0; a < n; a++) {
             for (int b = a + 1; b < n; b++) {
                 if (group[a] == group[b]) continue;
-                // Also one group when a distance is not a number.
                 if (Math.hypot(x[a] - x[b], z[a] - z[b]) >= JOIN && !history.joined(pair(players.get(a).getId(), players.get(b).getId()), level.getGameTime())) continue;
                 int from = group[b], to = group[a];
                 for (int i = 0; i < n; i++) if (group[i] == from) group[i] = to;
@@ -116,7 +103,6 @@ final class Regions {
         return count < 2 ? null : new Regions(level, x, z, group, java.util.Arrays.copyOf(leader, count));
     }
 
-    /** One region which owns everything, for the test before the first start. */
     static Regions whole(ServerLevel level) {
         return new Regions(level, new double[1], new double[1], new int[1], new int[1]);
     }
@@ -151,7 +137,7 @@ final class Regions {
         return best;
     }
 
-    /** How far it is to the land of another group, or less. Server thread only: also remembers both players. */
+    /** Distance to the nearest foreign group boundary; server thread only (updates near/other). */
     private double reach(double px, double pz) {
         near = nearest(px, pz);
         other = near;
@@ -167,7 +153,7 @@ final class Regions {
         return least;
     }
 
-    /** Gives every entity to the players, a region or the serial list, and keeps the order inside each. */
+    /** Partitions entities into players, per-region work lists, and the serial list, preserving order. */
     void divide(List<Entity> all, int phase) {
         List<ServerPlayer> everyone = level.players();
         for (int i = 0; i < everyone.size(); i++) ((Owned) everyone.get(i)).rustcore$own(phase, group[i], true, 0);
@@ -181,7 +167,7 @@ final class Regions {
             int region;
             Serial why;
             try {
-                // The vehicle ticks its passengers, so a whole tree is one unit and stands where its root stands.
+                // Vehicles tick their passengers, so the whole tree stays with its root.
                 Entity root = entity.getRootVehicle();
                 reach = reach(root.getX(), root.getZ());
                 region = group[near];
@@ -189,10 +175,9 @@ final class Regions {
                 if (why == null && root.isVehicle()) {
                     for (Entity passenger : root.getIndirectPassengers()) if ((why = reason(passenger, region, now)) != null) break;
                 }
-                // A passenger may sit a little away from its root.
                 if (root != entity) reach -= Math.hypot(root.getX() - entity.getX(), root.getZ() - entity.getZ());
             } catch (Throwable t) {
-                // A mod may override these, and vanilla calls them only inside guardEntityTick: the original consumer ticks this one, with its guard.
+                // Mod overrides may throw; vanilla guards them in guardEntityTick, so run serially.
                 reach = 0;
                 region = group[nearest(entity.getX(), entity.getZ())];
                 why = Serial.SPECIAL;
@@ -208,15 +193,12 @@ final class Regions {
         }
     }
 
-    /**
-     * Cells: gives the entities of one wave to the cells, in their order. An entity closer than band to a cut goes to next, one with another
-     * reason to stay on the region's own thread goes to serial. Players belong to no cell: whoever changes one stops the others.
-     */
+    /** Partitions a cell wave into cells, next-wave band entities, and serial entities. */
     void divideCells(List<Entity> wave, int phase, double band, List<Entity> next, List<Entity> serialOut) {
         divideCells(wave, phase, band, next, serialOut, level.players());
     }
 
-    /** The same, marking only the given players (free regions: those of the own region; the others belong to other threads). */
+    /** Variant that marks only the given players (used by free regions to avoid touching other regions' players). */
     void divideCells(List<Entity> wave, int phase, double band, List<Entity> next, List<Entity> serialOut, List<? extends Entity> players) {
         for (Entity player : players) ((Owned) player).rustcore$own(phase, Gate.ANY, true, 0);
         long now = level.getGameTime();
@@ -234,7 +216,6 @@ final class Regions {
                 }
                 if (root != entity) reach -= Math.hypot(root.getX() - entity.getX(), root.getZ() - entity.getZ());
             } catch (Throwable t) {
-                // As in divide: ticked in order by the original consumer and its guard.
                 region = cells.ownerAt(entity.getX(), entity.getZ());
                 reach = 0;
                 why = Serial.SPECIAL;
@@ -256,7 +237,6 @@ final class Regions {
     private Serial reason(Entity entity, int region, long now) {
         if (entity instanceof ServerPlayer) return Serial.RIDDEN;
         if (((Owned) entity).rustcore$serialUntil() > now) return Serial.TOUCHED;
-        // A command may do anything, also run the tasks of the server.
         if (entity instanceof MinecartCommandBlock || rustcore.Platform.get().isMultipartEntity(entity) || entity instanceof Raider raider && raider.getCurrentRaid() != null) return Serial.SPECIAL;
         if (entity instanceof Mob mob && (elsewhere(mob.getTarget(), region) || elsewhere(mob.getLeashHolder(), region))) return Serial.LINKED;
         if (entity instanceof TraceableEntity made && elsewhere(madeBy(made), region)) return Serial.LINKED;
@@ -307,7 +287,7 @@ final class Regions {
     }
 
     private boolean elsewhere(Entity other, int region) {
-        // Cells: players are ticked before the waves, so they do not move while cells run, and every hooked change of one stops the other cells.
+        // In cell waves players tick before the waves and hooked player edits stop other cells.
         if (cells != null && other instanceof ServerPlayer) return other.level() != level;
         return other != null && (other.level() != level || owner(other.getBlockX() >> 4, other.getBlockZ() >> 4) != region);
     }

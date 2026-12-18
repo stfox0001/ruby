@@ -9,11 +9,8 @@ import org.spongepowered.asm.mixin.injection.Redirect;
 import rustcore.free.RegionThread;
 
 /**
- * R1: RedStoneWireBlock.shouldSignal is one field on the one dust block of the game. getBlockSignal sets it false around
- * getBestNeighborSignal so that dust does not count other dust as a source; getSignal, getDirectSignal and isSignalSource read it.
- * Pool threads tick regions at the same time, so one thread's "false" made another thread's dust and pistons see 0, or its "true"
- * let another thread's dust power itself (a repeater clock saturated and stopped). Each pool thread keeps its own flag; every other
- * thread keeps the field, as in the original (this mixin exists only with -Druby.regions=free).
+ * RedStoneWireBlock.shouldSignal is one field shared by the whole game. Regions tick at the same time, so each pool thread keeps its
+ * own flag; otherwise one thread's value would leak into another's redstone. Every other thread keeps the field.
  */
 @Mixin(RedStoneWireBlock.class)
 abstract class WireSignalMixin {

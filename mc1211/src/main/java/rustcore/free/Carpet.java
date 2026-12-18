@@ -5,40 +5,13 @@ import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import net.minecraft.server.MinecraftServer;
 
-/**
- * Carpet (fabric-carpet 1.4.112) in free mode: what its hooks in ServerChunkCache.tickChunks and ServerLevel.tick decide is decided for the
- * region ticks too, which run that work in place of the original methods. Found by reflection; without Carpet everything here is off.
- *
- * <p>K1, /tick freeze (ServerTickRateManager.runsNormally false): Carpet then skips the level's tickTime, scheduled block and fluid ticks
- * and block events (ServerLevel_tickMixin), and turns tickChunks into "broadcast the ticking chunks" (ServerChunkCache_tickMixin: no
- * mob cap, no spawning, no random ticks, no inhabited time, no custom spawners). Entities and block entities test the freeze themselves.
- * {@link #runsNormally} is sampled once per server tick in lockstep, otherwise once per region tick; RegionTick then does the same, and the region clock holds (Clock.hold).
- * -Druby.free.carpetFreeze=off.
- *
- * <p>K2, /spawn tracking (SpawnReporter): Carpet fills chunkCounts and starts a cycle (local_spawns, first_chunk_marker,
- * overall_spawn_ticks) in tickChunks before the chunks spawn (setupTracking), counts in spawnForChunk (checkSpawns, registerSpawn) and
- * ends the cycle when tickChunks returns (onFinishSpawnWorldCycle). Free mode never calls tickChunks, so checkSpawns met a missing
- * chunkCounts entry (NullPointerException in the region tick after /spawn tracking start), and regions of all levels wrote the same
- * static maps at once. A diagnostic whose numbers have no exact meaning with several regions, so the cheapest safe form:
- * {@link #spawnWindow} does Carpet's setup (chunk count of the whole level) and the end of the last cycle per level in the window, each
- * level keeps its own cycle maps, and while tracking runs a region's chunk part takes the STOP at its first spawnForChunk (RegionTick.chunks;
- * the STOP is in the Gate's graph, a plain lock was not) and puts its level's cycle maps into the statics before each call
- * ({@link #enterSpawn}). While frozen, Carpet still ends a cycle at the end of every tickChunks with the map set up last (any level, never
- * cleared) and the game time then; {@link #spawnWindow} does the same. With one region of one level the numbers are Carpet's. Without
- * tracking: one static read per spawnForChunk. -Druby.free.carpetSpawnTracking=off.
- *
- * <p>K3, lagFreeSpawning: Level.precookedMobs (a HashMap Carpet adds to Level) keeps one entity per type that spawn attempts reuse
- * (getMobForSpawn takes it, a spawn removes it). Region threads spawn in one level at once, so they shared that map and its entities.
- * {@link #levelMade} puts a {@link RegionMap} in its place: during a region tick of this level every call goes to the region's own map,
- * elsewhere to the original one. Each region then has the cache a level has without rustcore (one region: the same). Without Carpet the
- * field is not there. -Druby.free.carpetPrecooked=off.
- */
+/** Preserves Carpet /tick freeze, /spawn tracking, and precooked-mob maps in free-mode region ticks.
+ * Spawn tracking swaps per-level maps under STOP and finishes cycles in the window; precookedMobs is region-local during ticks. */
 public final class Carpet {
     private Carpet() {}
 
     private static final org.slf4j.Logger LOG = com.mojang.logging.LogUtils.getLogger();
 
-    /** (Object server) boolean: getTickRateManager().runsNormally(), or null without Carpet / switched off. */
     private static final MethodHandle RUNS_NORMALLY = FreeSwitches.OFF.equals(FreeSwitches.mode("ruby.free.carpetFreeze", false)) ? null : runsNormallyHandle();
 
     private static MethodHandle runsNormallyHandle() {
@@ -50,8 +23,6 @@ public final class Carpet {
             java.lang.reflect.Method runs = get.getReturnType().getMethod("runsNormally");
             if (runs.getReturnType() != boolean.class) return null;
             MethodHandles.Lookup lookup = MethodHandles.publicLookup();
-            // runsNormally is declared on TickRateManager, the superclass of the ServerTickRateManager getTickRateManager returns:
-            // filterReturnValue needs the filter to take exactly that return type.
             MethodHandle filter = lookup.unreflect(runs).asType(MethodType.methodType(boolean.class, get.getReturnType()));
             MethodHandle h = MethodHandles.filterReturnValue(lookup.unreflect(get), filter);
             LOG.info("[free] Carpet: /tick freeze is honoured by the region ticks");
@@ -64,7 +35,6 @@ public final class Carpet {
         }
     }
 
-    /** K1: false while /tick freeze holds the game. 1.21: the tick rate manager is vanilla (Carpet uses it too), so no Carpet needed. */
     public static boolean runsNormally(MinecraftServer server) {
         if (!FreeSwitches.OFF.equals(FreeSwitches.mode("ruby.free.carpetFreeze", false))) return server.tickRateManager().runsNormally();
         if (RUNS_NORMALLY == null) return true;
@@ -77,8 +47,6 @@ public final class Carpet {
         }
     }
 
-    // K2.
-    /** Carpet's local_spawns as setupTracking leaves it: the cycle map set up last in any level; never cleared. Server thread. */
     private static java.util.HashMap<Object, Object> lastCycle;
     private static final java.lang.reflect.Field TRACK, CHUNK_COUNTS, LOCAL, FIRST, TRIES, OVERALL, FULL, SUCC, FAIL, SPAWNS;
     static final boolean SPAWN_TRACKING;
@@ -133,19 +101,17 @@ public final class Carpet {
         }
     }
 
-    /** K2: SpawnReporter.track_spawns > 0 (Carpet's own test); false without Carpet. Any thread. */
     static boolean tracking() {
         if (!SPAWN_TRACKING) return false;
         Long t = (Long) get(TRACK);
         return t != null && t > 0L;
     }
 
-    /** K2, setupTracking and onFinishSpawnWorldCycle of one level: Server thread, in the window, all regions held. */
+    /** Server thread in window (all regions held): finishes the previous spawn cycle and starts the next. */
     static void spawnWindow(FreeLevel fl, boolean runsNormally) {
         if (!SPAWN_TRACKING) return;
         net.minecraft.server.level.ServerLevel level = fl.level;
         endCycle(fl);
-        // A frozen tick still ends the previous static cycle.
         if (!runsNormally) {
             if (lastCycle != null && tracking()) finish(level, lastCycle, level.getLevelData().getGameTime());
             return;
@@ -185,7 +151,6 @@ public final class Carpet {
         }
     }
 
-    /** K2: onFinishSpawnWorldCycle for one level's cycle, with the game time of that cycle. */
     @SuppressWarnings({"unchecked", "rawtypes"})
     private static void finish(net.minecraft.server.level.ServerLevel level, java.util.HashMap<Object, Object> local, long time) {
         boolean persistent = time % 400L == 0L;
@@ -212,10 +177,7 @@ public final class Carpet {
         if (was != null) map.put(key, was + n);
     }
 
-    /**
-     * K2: under the STOP of the region's chunk part, before a spawnForChunk while tracking: this level's cycle maps go into Carpet's statics. A cycle that
-     * began after the window (tracking started meanwhile) gets its maps here; a level without a chunk count yet gets the region's.
-     */
+    /** Under region STOP before spawnForChunk: loads this level's spawn tracking maps into Carpet's statics. */
     @SuppressWarnings({"unchecked", "rawtypes"})
     static void enterSpawn(FreeLevel fl, RegionData d) {
         if (fl.carpetLocal == null) {
@@ -228,10 +190,8 @@ public final class Carpet {
         set(FIRST, fl.carpetFirst);
     }
 
-    // K3.
     private static final boolean PRECOOKED = !FreeSwitches.OFF.equals(FreeSwitches.mode("ruby.free.carpetPrecooked", false));
 
-    /** K3: when a ServerLevel is made (Optimod.levelMade): Carpet's precookedMobs becomes a RegionMap with the same content. */
     @SuppressWarnings("unchecked")
     static void levelMade(net.minecraft.server.level.ServerLevel level) {
         if (!PRECOOKED) return;
@@ -250,7 +210,6 @@ public final class Carpet {
         }
     }
 
-    /** K3: a map that is the current region's own map during a region tick of its level, and the original map elsewhere. */
     static final class RegionMap extends java.util.AbstractMap<Object, Object> {
         private final Object level;
         private final java.util.Map<Object, Object> base;

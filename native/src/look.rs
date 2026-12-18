@@ -1,27 +1,13 @@
-//! Ordered parallel, the native batch. One call fills up to 32 items:
-//! SLAB items copy the PathTable state ids around one entity out of the section copies, with the read set
-//! the owner checks before it uses them; PATH items run a predicted path search.
-//!
-//! Only native memory is read. No callback into Java, no lock, no random number. The section copies may be
-//! changed by their writer during the call: the writer stores a state and then the version, and here the
-//! version is loaded (Acquire) before any state of that section, so a state seen after its write always
-//! comes with a version the owner will find changed.
-//!
-//! Writers are NOT only the owner's thread (PathColumn.Copy is written by any thread that changes a block). A check made while
-//! a write is half done (state stored, version not yet) can pass; that is safe because the owner's ReadSet.valid reads
-//! BlockEpoch first and the writer raises it after the version, so the next check compares again. Nothing here re-checks the
-//! versions: the loads of states are Acquire, and the owner does the checking.
+//! Native batch runner for ordered parallel look-ahead (SLAB copies and PATH searches).
+//! Reads only native memory without locks; Acquire-loads version before generation and states so concurrent writes are caught by the owner.
 use crate::path;
 use std::sync::atomic::Ordering::Acquire;
 
-/// `NativeLib.lookAbi()`: "OR" "D" and version 1.
 pub const LOOK_ABI: i64 = 0x4F52_4401;
 pub const MAGIC: u32 = 0x4C4F_4F4B;
 pub const VERSION: u32 = 1;
 pub const MAX_ITEMS: u32 = 32;
-/// Most sections one slab may read.
 pub const MAX_SLAB_READS: usize = 16;
-/// Largest slab edge in cells.
 pub const MAX_EDGE: u8 = 8;
 
 pub const KIND_SLAB: u32 = 1;
@@ -36,7 +22,6 @@ pub const NOT_RUN: i32 = -1;
 pub const BAD_MAGIC: i32 = -1;
 pub const BAD_VERSION: i32 = -2;
 pub const TOO_MANY: i32 = -3;
-/// An item kind is unknown, or an item is smaller than its kind needs.
 pub const BAD_ITEM: i32 = -4;
 
 #[repr(C)]
@@ -85,7 +70,6 @@ pub struct PathBody {
     pub reserved2: u32,
 }
 
-/// One entry of a slab's read set.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SlabRead {
@@ -103,18 +87,15 @@ const _: () = assert!(std::mem::size_of::<SlabBody>() == 72);
 const _: () = assert!(std::mem::size_of::<PathBody>() == 48);
 const _: () = assert!(std::mem::size_of::<SlabRead>() == 16);
 
-/// Runs one path item: what `NativeLib.path` returns for the same buffers.
 pub type PathFn<'a> = dyn FnMut(path::Wire, &path::World, &mut [[i32; path::OUT_INTS]], &mut [path::Read]) -> Result<path::Found, path::Stop> + 'a;
 
 fn aligned(address: u64, to: u64) -> bool {
     address != 0 && address % to == 0
 }
 
-/// Checks the header and every item, then runs them in order. Returns 0 or a batch status.
-///
+/// Validates the batch header and items, then executes them in order.
 /// # Safety
-/// `batch` must point to a header and its items as in docs/ordered-abi.md, and every address in them to
-/// memory of the described size that stays alive during the call. Only the contents of sections may change.
+/// `batch` and all nested addresses must remain valid for the call; only section contents may change concurrently.
 pub unsafe fn run(batch: *mut Header, states: &[path::State], find: &mut PathFn) -> i32 {
     // SAFETY: the caller's promise.
     let header = unsafe { &*batch };
@@ -160,10 +141,9 @@ pub unsafe fn run(batch: *mut Header, states: &[path::State], find: &mut PathFn)
     0
 }
 
-/// Fills one slab. Returns its status.
-///
+/// Copies a 3D slab of state IDs and records the read set.
 /// # Safety
-/// The addresses of the body must be valid as in docs/ordered-abi.md.
+/// All buffer addresses in `b` must be valid and live for the call.
 pub unsafe fn slab(b: &SlabBody, states: &[path::State]) -> i32 {
     let [sx, sy, sz] = b.size;
     if [sx, sy, sz].iter().any(|s| *s == 0 || *s > MAX_EDGE)
@@ -199,7 +179,6 @@ pub unsafe fn slab(b: &SlabBody, states: &[path::State]) -> i32 {
         }
         for z in z0..z0 + sz {
             let cz = (z >> 4) - b.chunk[1];
-            // The section of the last cell, so a row inside one section looks it up once.
             let mut last: (i32, *const path::Section) = (i32::MIN, std::ptr::null());
             for x in x0..x0 + sx {
                 let cx = (x >> 4) - b.chunk[0];
@@ -220,10 +199,8 @@ pub unsafe fn slab(b: &SlabBody, states: &[path::State]) -> i32 {
                         if used == MAX_SLAB_READS {
                             return TOO_BIG;
                         }
-                        // The version before the generation, and both before any state of this section.
-                        // Java marks a copy out of date with generation 0 first and a new version second, and leaves the
-                        // changed cell out of the copy. Read the other way round, a mark landing between the two loads
-                        // would give the old generation with the new version, and the stale cells would pass every check.
+                        // Load version before generation, and both before states: writers clear generation before
+                        // bumping version, so reverse order could pair an old generation with a stale mark version.
                         let version = s.version.load(Acquire);
                         if s.generation.load(Acquire) != b.generation {
                             return MISSING;
@@ -251,9 +228,8 @@ pub unsafe fn slab(b: &SlabBody, states: &[path::State]) -> i32 {
 }
 
 /// Runs one predicted path search into its own buffers.
-///
 /// # Safety
-/// The addresses of the body must be valid as for `NativeLib.path`.
+/// All buffer addresses in `b` must be valid as for `NativeLib.path`.
 unsafe fn path_item(b: &mut PathBody, states: &[path::State], find: &mut PathFn) -> i32 {
     if !aligned(b.request, 8) || !aligned(b.columns, 8) || !aligned(b.out, 8) || !aligned(b.reads, 8) || b.columns_len == 0 {
         b.answer = -1;
@@ -299,7 +275,6 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicUsize};
     use std::sync::Arc;
 
-    /// xorshift, so the tests need no crate and repeat exactly.
     struct Rng(u64);
     impl Rng {
         fn next(&mut self) -> u64 {
@@ -326,10 +301,8 @@ mod tests {
         Box::new(Section { version: AtomicU64::new(1), generation: AtomicU32::new(generation), wide: AtomicU32::new(0), states })
     }
 
-    /// 2 x 2 chunks from chunk (cx, cz), `sections` sections each, min_y as given.
     struct World {
         sections: Vec<Box<Section>>,
-        /// For each chunk its pointers to sections.
         lists: Vec<Vec<*const Section>>,
         columns: Vec<*const *const Section>,
         chunk: [i32; 2],
@@ -350,7 +323,6 @@ mod tests {
             World { sections, lists, columns, chunk, min_y, count }
         }
 
-        /// The reference reader: what the chunk holds at a block.
         fn at(&self, x: i32, y: i32, z: i32) -> u16 {
             let (cx, cz) = ((x >> 4) - self.chunk[0], (z >> 4) - self.chunk[1]);
             let h = y - self.min_y;
@@ -463,17 +435,14 @@ mod tests {
         // SAFETY (all calls below): the body points into `w`, `out` and the local arrays, alive here.
         assert_eq!(unsafe { slab(&b, &states) }, OK);
         assert_eq!(reads_of(&out).len(), 8, "2 x 2 chunks, 2 sections");
-        // Below the lowest section, and above the highest.
         b.origin = [14, -1, 14];
         assert_eq!(unsafe { slab(&b, &states) }, MISSING);
         b.origin = [14, 29, 14];
         assert_eq!(unsafe { slab(&b, &states) }, MISSING);
-        // Outside the column list.
         b.origin = [30, 4, 14];
         assert_eq!(unsafe { slab(&b, &states) }, MISSING);
         b.origin = [-1, 4, 14];
         assert_eq!(unsafe { slab(&b, &states) }, MISSING);
-        // An old generation, a section without copy, a chunk without column.
         b.origin = [14, 14, 14];
         b.generation = 2;
         assert_eq!(unsafe { slab(&b, &states) }, MISSING);
@@ -487,7 +456,6 @@ mod tests {
         b.columns = none.as_ptr() as u64;
         assert_eq!(unsafe { slab(&b, &states) }, MISSING);
         assert_eq!(out.reads[0] as u32, 0, "no read set for a missing slab");
-        // A state the table does not know, and bad sizes.
         b.columns = w.columns.as_ptr() as u64;
         assert_eq!(unsafe { slab(&b, &table(5)) }, JAVA);
         for size in [[0, 1, 1], [9, 1, 1], [1, 1, 9]] {
@@ -500,7 +468,6 @@ mod tests {
         Header { magic: MAGIC, version: VERSION, count, reserved: 0, items: items.as_mut_ptr() as u64, reserved2: 0 }
     }
 
-    /// Writes an item into `memory` at `word` (8-byte words) and returns the next free word.
     fn put<T>(memory: &mut [u64], word: usize, kind: u32, body: T) -> usize {
         let size = (ITEM_HEAD + std::mem::size_of::<T>()) as u32;
         // SAFETY: `memory` has room (the tests make it large enough); u64 alignment covers both.
@@ -552,12 +519,10 @@ mod tests {
             assert!((0..32).all(|i| status(&memory, starts[i]) == OK));
             assert_eq!(status(&memory, starts[32]), 99, "only count items");
             assert!(outs[31].states.iter().zip(&outs[0].states).all(|(a, b)| a == b));
-            // An unknown kind in the middle: nothing runs.
             *(memory.as_mut_ptr().add(starts[5]) as *mut u32) = 7;
             assert_eq!(run(&mut h, &states, &mut find), BAD_ITEM);
             assert_eq!(status(&memory, starts[0]), NOT_RUN);
             *(memory.as_mut_ptr().add(starts[5]) as *mut u32) = KIND_SLAB;
-            // An item too small for its kind.
             *(memory.as_mut_ptr().add(starts[2]) as *mut u32).add(2) = 16;
             assert_eq!(run(&mut h, &states, &mut find), BAD_ITEM);
             h.count = 0;
@@ -565,7 +530,6 @@ mod tests {
         }
     }
 
-    /// The request of path.rs's own tests: 1 section, 1 chunk, walk from (2,1,2) to (12,1,2).
     fn request() -> Request {
         let default_malus =
             [-1., 0., 0., 0., 0., -1., 0., -1., -1., 8., 8., 0., -1., 8., 16., 8., -1., 0., -1., -1., 4., -1., 8., 0., 0.];
@@ -603,7 +567,6 @@ mod tests {
     #[test]
     fn path_items_answer_as_the_path_call() {
         let states = [state(1, 0, 0.0), state(0, 1, 1.0)];
-        // A floor at y 0 and a wall at x 6 with a gap at z 8.
         let s = section(1, |i| {
             let (x, y, z) = (i & 15, i >> 8, i >> 4 & 15);
             (y == 0 || x == 6 && z != 8 && y < 3) as u16
@@ -652,14 +615,11 @@ mod tests {
         assert!(direct.reached && direct.nodes > 10);
     }
 
-    /// The Java writer (PathColumn.Copy): a state, then a new version; a refill sets the generation to 0 first.
     fn write(s: &Section, at: usize, id: u16, version: &AtomicU64) {
         s.states[at].store(id, SeqCst);
         s.version.store(version.fetch_add(1, Relaxed) + 1, Release);
     }
 
-    /// Readers fill slabs while a writer changes the sections. Whenever a slab's read set still holds afterwards,
-    /// its states must be what the sections hold: no change may slip past the versions.
     #[test]
     fn a_concurrent_writer_never_slips_past_the_read_set() {
         let mut rng = Rng(0xC0FFEE);
@@ -672,9 +632,6 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         let version = Arc::new(AtomicU64::new(1));
         let writes = Arc::new(AtomicUsize::new(0));
-        // Odd while a write is half done (state stored, version not yet). The real owner has the same information from
-        // BlockEpoch (raised after the version, see rustcore.ordered.ReadSet): a check made inside that window passes, and the
-        // next check compares again because the epoch moved. Here the reader simply does not judge a window that is open.
         let seq = Arc::new(AtomicU64::new(0));
         let writer = {
             let (shared, stop, version, writes, seq) = (shared.clone(), stop.clone(), version.clone(), writes.clone(), seq.clone());
@@ -685,7 +642,6 @@ mod tests {
                     let s = &w.sections[rng.below(w.sections.len() as u64) as usize];
                     seq.fetch_add(1, SeqCst);
                     if rng.below(64) == 0 {
-                        // A refill, as Copy.fill: out of date, then new states, then current again.
                         s.generation.store(0, SeqCst);
                         s.version.store(version.fetch_add(1, Relaxed) + 1, SeqCst);
                         for _ in 0..64 {
@@ -722,7 +678,6 @@ mod tests {
                             }
                             other => panic!("status {other}"),
                         }
-                        // The reference, then the versions again: if none changed, nothing was written meanwhile.
                         let mut reference = Vec::with_capacity(out.states.len());
                         for y in o[1]..o[1] + size[1] as i32 {
                             for z in o[2]..o[2] + size[2] as i32 {
@@ -731,8 +686,6 @@ mod tests {
                                 }
                             }
                         }
-                        // A write whose state was stored before the reference was read has started by now: when none is open
-                        // (even), its version is stored too and `holds` sees it. One that starts later cannot be in the reference.
                         if seq.load(SeqCst) % 2 == 1 {
                             changed += 1;
                             continue;
@@ -760,10 +713,6 @@ mod tests {
         let _ = &world;
     }
 
-    /// As PathColumn with ordered on: an air write or a state the table does not know marks the copy out of date
-    /// (generation 0, then a new version) and leaves the changed cell out of it; writes to an out-of-date copy change
-    /// nothing in it, so it keeps that version until a refill. A slab must never record the version of such a mark:
-    /// its cells may be older than the world, and its read set would hold until the refill. Mark versions carry MARK.
     #[test]
     fn a_copy_left_out_of_date_never_passes_the_read_set() {
         const MARK: u64 = 1 << 62;
@@ -792,7 +741,6 @@ mod tests {
                     let id = rng.below(64) as u16;
                     if s.generation.load(SeqCst) == 0 {
                         if rng.below(2) == 0 {
-                            // The refill: out of date, new states, a new version, current again.
                             mark(s);
                             for _ in 0..64 {
                                 s.states[rng.below(4096) as usize].store(rng.below(64) as u16, SeqCst);
@@ -800,7 +748,6 @@ mod tests {
                             s.version.store(version.fetch_add(1, Relaxed) + 1, SeqCst);
                             s.generation.store(1, SeqCst);
                         }
-                        // Else a write to an out-of-date copy: nothing changes in it.
                     } else if rng.below(2) == 0 {
                         mark(s);
                         marks.fetch_add(1, Relaxed);
@@ -828,8 +775,6 @@ mod tests {
                             continue;
                         }
                         ok += 1;
-                        // A mark version that is still the copy's: the read set holds over cells that may be old. (A mark version
-                        // that moved on is fine: a refill finished between the two loads, and the check fails.)
                         // SAFETY: the copies of the read set are sections of `w`.
                         let held = |r: &SlabRead| unsafe { (*(r.copy as *const Section)).version.load(SeqCst) } == r.version;
                         stale += reads_of(&out).iter().filter(|r| r.version & MARK != 0 && held(r)).count() as u32;

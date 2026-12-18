@@ -5,14 +5,12 @@ use std::io::{self, Write};
 use std::mem::{size_of, MaybeUninit};
 use std::sync::atomic::Ordering::Relaxed;
 
-/// # Safety
-/// `T` must be plain data.
+/// Safety: `T` must be plain data.
 unsafe fn bytes<T>(t: &[T]) -> &[u8] {
     unsafe { std::slice::from_raw_parts(t.as_ptr().cast(), std::mem::size_of_val(t)) }
 }
 
-/// # Safety
-/// `T` must be plain data for which every bit pattern is valid.
+/// Safety: `T` must be plain data for which every bit pattern is valid.
 unsafe fn read<T>(f: &mut impl io::Read, count: usize) -> io::Result<Vec<T>> {
     let mut v: Vec<MaybeUninit<T>> = Vec::with_capacity(count);
     let raw = unsafe { std::slice::from_raw_parts_mut(v.as_mut_ptr().cast::<u8>(), count * size_of::<T>()) };
@@ -24,10 +22,7 @@ unsafe fn read<T>(f: &mut impl io::Read, count: usize) -> io::Result<Vec<T>> {
     }
 }
 
-/// One search: the request, the table, the sections that it read, and its answer.
-///
-/// # Safety
-/// The pointers in `w` must be valid, as for a search.
+/// Writes one search record; Safety: pointers in `w` must be valid as for a search.
 pub unsafe fn write(f: &mut impl Write, q: &Request, w: &World, reads: &[Read], answer: &[[i32; OUT_INTS]], reached: bool) -> io::Result<()> {
     unsafe {
         f.write_all(bytes(std::slice::from_ref(q)))?;
@@ -89,7 +84,6 @@ pub fn load(file: &str) -> io::Result<Vec<Recorded>> {
 }
 
 impl Recorded {
-    /// Searches again. Returns whether the answer is the same.
     pub fn play(&self, s: &mut Scratch, out: &mut [[i32; OUT_INTS]], reads: &mut [Read]) -> Result<bool, Stop> {
         let w = World { states: &self.states, columns: &self.columns };
         let found = find(&self.q, &w, s, out, reads)?;

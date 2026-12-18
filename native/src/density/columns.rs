@@ -6,7 +6,6 @@ pub(super) const LANES: usize = 64;
 pub(super) type Lanes = [f64; LANES];
 const ZERO: Lanes = [0.0; LANES];
 
-/// Up to 64 heights of a column.
 #[derive(Clone, Copy)]
 pub(super) struct Heights {
     pub x: i32,
@@ -38,7 +37,6 @@ impl Heights {
     }
 }
 
-/// The values of a part that is used more than once, as far as they were needed in this call.
 pub(super) struct Shared {
     pub call: u64,
     pub known: u64,
@@ -61,14 +59,12 @@ fn where_lanes(want: u64, values: &Lanes, f: impl Fn(f64) -> bool) -> u64 {
     mask & want
 }
 
-/// The repeated heights of the old noise.
 struct Smear<'a> {
     step: f64,
     limit: &'a Lanes,
 }
 
 impl Improved {
-    /// `y * scale` is wrapped here, `x` and `z` already are. Fills every lane whose cell has a wanted one.
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
     fn lanes(&self, x: f64, y: &Lanes, scale: f64, z: f64, smear: Option<Smear>, count: usize, want: u64, out: &mut Lanes) {
@@ -379,7 +375,6 @@ impl Program {
             }
             Op::Flat(a) if !area.contains(h.x, h.z) => self.lanes(s, a, h, area, want, out),
             Op::Flat(_) => *out = [self.calculate(s, node, h.at(0), area); LANES],
-            // Splines along the height and noise that is shifted differently at each height.
             _ => lanes(want).for_each(|i| out[i] = self.calculate(s, node, h.at(i), area)),
         }
     }
@@ -389,8 +384,6 @@ impl Program {
 mod tests {
     use super::*;
 
-    /// ImprovedNoise(new LegacyRandomSource(1)), sampled by vanilla 1.20.1 at x = 0.3, z = 0.7 and y = PerlinNoise.wrap(v):
-    /// (v, noise(x, y, z) bits, noise(x, y, z, 0.5, -1.0) bits). Huge v keeps a huge y, as Mth.lfloor saturates.
     const VANILLA: [(f64, u64, u64); 7] = [
         (1.0e27, 0xe16fb8192d7014b0, 0xe16fb8192d7014b0),
         (-1.0e27, 0xe1c70d4657ef04e9, 0xe1c70d4657ef04e9),

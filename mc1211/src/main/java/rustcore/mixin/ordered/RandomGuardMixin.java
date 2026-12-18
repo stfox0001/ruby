@@ -11,9 +11,9 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import rustcore.ordered.Ordered;
 
 /**
- * audit only (OrderedPlugin): throws on a random draw while Ordered.inPrecompute() (plan 7), so a gather or precompute that would
+ * Audit only (OrderedPlugin): throws on a random draw while Ordered.inPrecompute(), so a gather or precompute that would
  * take a number from a game random is found at once. The three bit sources draw everything through next(int); Xoroshiro has its
- * own methods. Seeding (setSeed, fork) is not a draw and is not guarded. Owner: part A.
+ * own methods. Seeding (setSeed, fork) is not a draw and is not guarded. 
  * Not covered here: rustcore's own RegionRandom and LockedRandom (their owners add the same one-line check).
  */
 @Mixin({LegacyRandomSource.class, XoroshiroRandomSource.class, SingleThreadedRandomSource.class, ThreadSafeLegacyRandomSource.class})

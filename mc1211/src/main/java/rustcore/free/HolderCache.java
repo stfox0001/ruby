@@ -12,9 +12,7 @@ import rustcore.mixin.free.ChunkMapAccess;
  * Only the owner thread uses it.
  */
 final class HolderCache {
-    /** -Druby.free.holderCache=off: every call looks the holder up as before. */
     static final boolean ON = !"off".equalsIgnoreCase(System.getProperty(rustcore.RubyProperties.key("ruby.free.holderCache"), "on").trim());
-    /** -Druby.free.holderCheck=on: every hit is compared with a fresh lookup (debug; a difference is counted, logged once and the fresh one used). */
     static final boolean CHECK = "on".equalsIgnoreCase(System.getProperty(rustcore.RubyProperties.key("ruby.free.holderCheck"), "off").trim());
     private static final java.util.concurrent.atomic.AtomicLong WRONG = new java.util.concurrent.atomic.AtomicLong();
     private static final org.slf4j.Logger LOG = com.mojang.logging.LogUtils.getLogger();
@@ -74,8 +72,7 @@ final class HolderCache {
         }
         ChunkMapAccess map = (ChunkMapAccess) chunkMap;
         ChunkHolder h = map.rustcore$visible(p);
-        // Kept only if the map read before the lookup is still the one in the field: then the lookup read that map (a replaced map
-        // never comes back, every promotion is a new object).
+        // Only cache if visibleChunkMap is still the same instance read before the lookup.
         if (h != null && map.rustcore$visibleMap() == m) {
             if (m != forMap) {
                 java.util.Arrays.fill(holders, null);
@@ -92,7 +89,7 @@ final class HolderCache {
         ChunkHolder fresh = map.rustcore$visible(p);
         if (fresh == h || map.rustcore$visibleMap() != m) return fresh;
         if (WRONG.getAndIncrement() == 0)
-            LOG.warn("[free] A5: the holder cache gave another holder than getVisibleChunkIfPresent for the same map ({} vs {}); the fresh one is used", h, fresh, new IllegalStateException("holder cache"));
+            LOG.warn("[free] holder cache: the holder cache gave another holder than getVisibleChunkIfPresent for the same map ({} vs {}); the fresh one is used", h, fresh, new IllegalStateException("holder cache"));
         return fresh;
     }
 
@@ -103,7 +100,7 @@ final class HolderCache {
      */
     static final boolean CLEAR = !"off".equalsIgnoreCase(System.getProperty(rustcore.RubyProperties.key("ruby.free.holderClear"), "on").trim());
 
-    /** Owner thread: forgets the map and the holders (the counters stay). */
+    /** Clears cached map and holders on the owner thread (counters are preserved). */
     void clear() {
         forMap = null;
         if (!used) return;

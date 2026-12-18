@@ -19,19 +19,11 @@ import org.slf4j.LoggerFactory;
 import rustcore.free.Land;
 import rustcore.free.Pins;
 
-/**
- * Pinned areas: the boxes of config/ruby/pinned-areas and the force-loaded chunks, as boxes of sections (4 x 4
- * chunks) for one level. The free regions keep each group of them in one region; the cells (rustcore.cells) can be told to leave them
- * alone. Server thread only. The file is read again when it changes, looked at once per second at most.
- */
+/** Resolves pinned section boxes from config/ruby/pinned-areas and force-loaded chunks.
+ * Server thread only; reloads the config file when modified (checked at most once per second). */
 public final class Pinned {
     private static final Logger LOG = LoggerFactory.getLogger("ruby");
-    /** -Druby.pins=off: no pinning at all, not even of forced chunks. */
     public static final boolean OFF = "off".equalsIgnoreCase(System.getProperty(rustcore.RubyProperties.key("ruby.pins"), "on").trim());
-    /**
-     * -Druby.pins.cells=off: the cells leave pinned areas alone, as "cells off" in the file; =on: the cells run there. Null when
-     * not given: then the file decides, and without a "cells" line the loader (off on Fabric, on on Forge, see cellsOff).
-     */
     private static final Boolean CELLS_OFF_PROPERTY = property();
 
     private static Boolean property() {
@@ -41,23 +33,17 @@ public final class Pinned {
         return b;
     }
     public static final Path FILE = RubyPaths.config(Path.of("")).resolve("pinned-areas");
-    /** The most sections one box may cover (a box of about 4000 x 4000 blocks). */
     static final long MAX_BOX_SECTIONS = 4096;
 
-    /** Which tickets pin their chunk. */
+    /** Which chunk tickets pin their section (OFF, FORCED default, or ALL permanent tickets). */
     public enum Tickets {
-        /** None. */
         OFF,
-        /** /forceload and the loader's forcing API (Forge: ForgeChunkManager), see Platform.forcingTicket. The default. */
         FORCED,
-        /** Also any ticket of a mod whose type never times out. */
         ALL
     }
 
-    /** One line of the file: a dimension (or * for all) and a box in blocks, inclusive. */
     record Box(String dimension, int x1, int z1, int x2, int z2) {}
 
-    /** cellsOff: true for "cells off", false for "cells on", null when the file has no "cells" line. */
     record Config(List<Box> boxes, Boolean cellsOff, Tickets tickets) {}
 
     private static final Config EMPTY = new Config(List.of(), null, Tickets.FORCED);
@@ -67,7 +53,7 @@ public final class Pinned {
 
     private Pinned() {}
 
-    /** The file as last read; read again when it changed, at most once per second. */
+    /** Returns cached config, reloading if the file changed (checked at most once per second). */
     static Config config() {
         long now = System.currentTimeMillis();
         if (checkedAt != Long.MIN_VALUE && now - checkedAt < 1000) return config;
@@ -128,7 +114,6 @@ public final class Pinned {
                 } else if ((kind.equals("block") || kind.equals("blocks")) && v.length == 4) {
                     b = new Box(dim, Math.min(v[0], v[2]), Math.min(v[1], v[3]), Math.max(v[0], v[2]), Math.max(v[1], v[3]));
                 } else if ((kind.equals("block") || kind.equals("blocks")) && v.length == 6) {
-                    // x y z x y z: the height does not matter, regions are columns.
                     b = new Box(dim, Math.min(v[0], v[3]), Math.min(v[2], v[5]), Math.max(v[0], v[3]), Math.max(v[2], v[5]));
                 } else {
                     LOG.warn("[pins] {} line {}: not understood: {}", FILE, n, raw);
@@ -147,7 +132,6 @@ public final class Pinned {
         return new Config(List.copyOf(boxes), cellsOff, tickets);
     }
 
-    /** "off" gives true, "on" false, anything else (or null) null. */
     static Boolean onOff(String v) {
         if (v == null) return null;
         v = v.trim();
@@ -156,11 +140,8 @@ public final class Pinned {
         return null;
     }
 
-    /**
-     * Whether the cells leave pinned areas alone: the property if given, else the "cells" line of the file, else the loader. On
-     * Fabric the default is off: Fabric must keep vanilla order exactly, and machine areas (redstone, farms) depend on that order.
-     * On Forge the bar is the same play as pure Forge, so the cells may run there.
-     */
+    /** True if cells skip pinned areas (property, then config file, then loader default:
+     * off on Fabric to preserve exact vanilla order in machine areas, on on Forge). */
     public static boolean cellsOff() {
         if (OFF) return false;
         if (CELLS_OFF_PROPERTY != null) return CELLS_OFF_PROPERTY;
@@ -207,8 +188,6 @@ public final class Pinned {
         if (which != Tickets.ALL || type.timeout() != 0) return false;
         return type != TicketType.START && type != TicketType.DRAGON && type != TicketType.PLAYER_LOADING && type != TicketType.PLAYER_SIMULATION;
     }
-
-    // For the cells: which sections of a level are pinned, made again once per second.
 
     private record Seen(long tick, LongOpenHashSet sections) {}
 

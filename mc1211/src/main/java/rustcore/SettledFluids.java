@@ -21,15 +21,11 @@ import net.minecraft.world.level.material.FluidState;
 import rustcore.mixin.ChunkCacheLastAccess;
 import sun.misc.Unsafe;
 
-/**
- * When a generated chunk starts ticking, the game ticks every marked water and lava block once. Almost all of those
- * ticks change nothing. This finds them, so that only the others have to run.
- */
+/** Skips no-op post-generation water and lava ticks for blocks already settled in place. */
 public final class SettledFluids {
     private static final int BUFFER = 4 << 20;
     private static final int HEADER = 16;
     private static final int SLOT = 16;
-    /** One chunk in this many is checked against live blocks in rust mode. */
     private static final int VERIFY_EVERY = 32;
     static final Unsafe UNSAFE = unsafe();
 
@@ -39,22 +35,20 @@ public final class SettledFluids {
     private static long buffer;
     private static int nativeErrors;
 
-    /** Raised by every block write and, in shadow mode, by every other world operation of the server thread. */
+    /** Incremented on every Server-thread block write (and world mutation in shadow mode). */
     private static long changes;
 
     private static long chunks, positions, skipped, rechecked, original, missed, mismatches, scans, nanos, scanNanos;
     private static long lastReport = System.nanoTime(), reportedChunks;
-    /** Shadow mode: the scan and the live tests next to the original may use only a share of the time. */
     private static final ShadowBudget BUDGET = new ShadowBudget("chunks");
 
     private SettledFluids() {}
 
-    /** The answer for one chunk. Plain heap data, so nested chunks and exceptions cannot damage it. */
+    /** Per-chunk scan result; plain heap state so nested chunks or exceptions stay isolated. */
     public static final class Scan {
         final long start = System.nanoTime();
         boolean allowed;
         boolean verify;
-        /** Shadow mode: this chunk is compared (ShadowBudget); otherwise only the original ticks run. */
         boolean shadowed;
         long changesAtScan;
         long[] settled;
@@ -76,7 +70,6 @@ public final class SettledFluids {
         if (mode == Mode.RUST || mode == Mode.SHADOW) {
             String problem = UNSAFE == null ? "no Unsafe" : NativeLib.load();
             if (problem == null) {
-                // Once per process: a client starts a new server for every world it opens.
                 if (buffer == 0) buffer = UNSAFE.allocateMemory(BUFFER);
             } else {
                 RustCore.LOG.warn("[ruby] Rust library not usable, using Java: {}", problem);
@@ -97,7 +90,6 @@ public final class SettledFluids {
         mode = Mode.OFF;
     }
 
-    /** Called from mixins for anything that changes the world. */
     public static void changed() {
         if (Thread.currentThread() == serverThread) changes++;
     }
@@ -147,7 +139,7 @@ public final class SettledFluids {
 
     private static boolean isSettled(Scan scan, Level level, BlockPos pos) {
         if (scan.settled == null) return live(level, pos);
-        // A write since the scan may have changed a neighbour.
+        // Re-check live if any block changed since the scan.
         if (scan.changesAtScan != changes) {
             rechecked++;
             return live(level, pos);
@@ -179,7 +171,6 @@ public final class SettledFluids {
         }
     }
 
-    /** Positions only Java could settle, because Rust was not given one of the sections. */
     private static long rustUnknown;
 
     private static void mismatch(String what, Level level, BlockPos pos) {
@@ -190,7 +181,7 @@ public final class SettledFluids {
         }
     }
 
-    /** The settled test on the blocks as they are now. See settled.rs for the same rules. */
+    /** Live settled check matching settled.rs rules. */
     private static boolean live(Level level, BlockPos pos) {
         int own = flags(level, pos);
         int below;
@@ -225,11 +216,8 @@ public final class SettledFluids {
     private static final ChunkStatus[] PEEK_STATUS = new ChunkStatus[4];
     private static final ChunkAccess[] PEEK_CHUNK = new ChunkAccess[4];
 
-    /**
-     * The block at pos (inside the build height) if its chunk is loaded, else null. Level.getBlockState would go through
-     * getChunk, which reorders the chunk cache's 4 last lookups and adds an UNKNOWN ticket on a miss, before the original
-     * tick and in another order than it. getChunkNow adds no ticket, and the cache is put back as it was (as in scan).
-     */
+    /** Reads a loaded block without mutating ServerChunkCache's 4-entry lookup cache
+     * (restoring it afterwards avoids changing vanilla UNKNOWN-ticket behaviour). */
     private static BlockState peek(Level level, BlockPos pos) {
         if (!(level instanceof ServerLevel server)) return null;
         ChunkCacheLastAccess last = (ChunkCacheLastAccess) server.getChunkSource();
@@ -260,7 +248,6 @@ public final class SettledFluids {
         return y << 8 | z << 4 | x;
     }
 
-    /** One bit per block of the chunk, or null if the live test has to be used. */
     private static long[] scan(ServerLevel level, LevelChunk chunk) {
         ShortList[] marked = chunk.getPostProcessing();
         int sections = chunk.getSectionsCount();
@@ -275,8 +262,7 @@ public final class SettledFluids {
         if (count == 0) return null;
         int cx = chunk.getPos().x;
         int cz = chunk.getPos().z;
-        // getChunkNow stores what it finds in the chunk cache's 4 last lookups, which decide whether a later getChunk adds
-        // an UNKNOWN ticket. The original never looks these up here, so the cache is put back as it was.
+        // Save and restore ServerChunkCache's 4-entry cache so getChunkNow does not alter vanilla ticket behaviour.
         ChunkCacheLastAccess last = (ChunkCacheLastAccess) level.getChunkSource();
         long[] lastPos = last.rustcore$lastChunkPos().clone();
         ChunkStatus[] lastStatus = last.rustcore$lastChunkStatus().clone();
@@ -332,7 +318,6 @@ public final class SettledFluids {
         return bits;
     }
 
-    /** Copies one section behind the last one and returns the next free offset, always a multiple of 8. */
     private static int put(int slot, int at, LevelChunkSection section) {
         UNSAFE.putInt(buffer + slot, -1);
         if (section == null || section.hasOnlyAir()) return at;
@@ -341,7 +326,7 @@ public final class SettledFluids {
         Palette<BlockState> palette = data.palette();
         int bits = storage.getBits();
         int size = palette.getSize();
-        // More than 8 bits is the global palette. Such sections are rare; their positions run the original tick.
+        // Global palette (>8 bits) is rare; fall back to vanilla ticks for those sections.
         if (bits > 8 || size > 256 || storage.getClass() != (bits == 0 ? ZeroBitStorage.class : SimpleBitStorage.class)) return at;
         long[] words = storage.getRaw();
         int bytes = bits == 0 ? 0 : words.length * 8;

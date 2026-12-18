@@ -11,7 +11,7 @@ import rustcore.free.Threads;
 import rustcore.free.TickingRangeSnap;
 
 /**
- * Part 1e: region threads call inBlockTickingRange (via Level.shouldTickBlocksAt in RegionTick.blockEntities)
+ * region threads call inBlockTickingRange (via Level.shouldTickBlocksAt in RegionTick.blockEntities)
  * and inEntityTickingRange (via ServerLevel.isPositionTickingWithEntitiesLoaded) while the Server thread's
  * chunk part mutates DistanceManager (and C2ME's NoOPTickingMap, which reads an unsynchronized
  * Long2ObjectLinkedOpenHashMap). Region threads read the window's lock-free snapshot instead.

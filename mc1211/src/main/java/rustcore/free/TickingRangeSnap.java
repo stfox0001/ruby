@@ -12,7 +12,7 @@ public interface TickingRangeSnap {
     byte BLOCK_TICKING = 1;
     byte ENTITY_TICKING = 2;
 
-    /** Publishes a new snapshot (only called on the Server thread while regions are parked). */
+    /** Publishes a new snapshot (Server thread only, while regions are parked). */
     void rustcore$setTickingSnap(Long2ByteOpenHashMap snap);
     void rustcore$setNearbySnap(it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<net.minecraft.util.TriState> snap);
 
