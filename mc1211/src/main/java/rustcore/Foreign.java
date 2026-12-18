@@ -15,7 +15,7 @@ final class Foreign {
      * Forgified Fabric API): it only reads the climate sampler's seed at the end of the constructor and hands it to the sampler
      * cachedClimateSampler returns; no density value changes. Without it, every pack with Fabric API would keep terrain in Java.
      */
-    private static final String[] SAME = {"rustcore.", "hordelab.", "com.ishland.c2me.", "me.jellysquid.mods.lithium.", "com.abdelaziz.canary.", "io.github.steveplays28.noisium.", "org.embeddedt.modernfix.",
+    private static final String[] SAME = {"rustcore.", "hordelab.", "com.ishland.c2me.", "me.jellysquid.mods.lithium.", "net.caffeinemc.mods.lithium.", "com.abdelaziz.canary.", "io.github.steveplays28.noisium.", "org.embeddedt.modernfix.",
         "net.fabricmc.fabric.mixin.biome.ChunkNoiseSamplerMixin", "toni.redirected.mixin."};
 
     private static final ClassValue<Set<String>> FOUND = new ClassValue<>() {
