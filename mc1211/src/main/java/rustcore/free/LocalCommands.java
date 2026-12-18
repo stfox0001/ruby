@@ -13,32 +13,19 @@ import net.minecraft.world.level.block.CommandBlock;
 import net.minecraft.world.level.block.entity.CommandBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 
-/**
- * Commands that mod code runs inside a region tick and that only change land of that region: /setblock and /summon at a position the
- * region owns. They do what the region's own block and entity code does all the time, so no other region has to stand still for them.
- * DeceasedCraft places its cars, guns and NPCs in newly explored land this way (KubeJS runCommandSilent), about 100 commands in 10 s;
- * each one stopped every region until the explorer's unit ended, and the players at home felt it.
- * Anything else (other commands, a redirect such as /execute, another level, land of another region, a source that talks to
- * players or keeps a result, a cell) still takes the STOP. -Druby.free.localCommands=false: the STOP for every command, as before.
- */
+/** Allows silent /setblock and /summon commands targeting the current region's own land to run without a global STOP.
+ * Also defers unconditional impulse command blocks to the global window (except in lockstep). */
 public final class LocalCommands {
     public static final boolean ON = !"false".equals(System.getProperty(rustcore.RubyProperties.key("ruby.free.localCommands")));
     public static final AtomicLong local = new AtomicLong();
 
-    /** -Druby.free.commandBlocksInWindow=false: a command block runs inside its region's tick and takes the STOP, as before. */
     public static final boolean IN_WINDOW = !"false".equals(System.getProperty(rustcore.RubyProperties.key("ruby.free.commandBlocksInWindow")));
     public static final AtomicLong windowed = new AtomicLong(), kept = new AtomicLong();
 
     private LocalCommands() {}
 
-    /**
-     * A command block may run any command, so nothing else may run beside it. Its tick from a region therefore moves to the next window
-     * of the global tick (usually the same tick, at most the queue's budget later), where all regions are parked already, instead of
-     * stopping them once more and until the region's unit ends. Buildings of DeceasedCraft hold command blocks that place vehicles, so
-     * an exploring player ran about ten of them a second. Lockstep servers keep the original place in the tick.
-     * Only impulse blocks without a condition: a repeating or conditional one depends on its exact place in the tick. If the block or its
-     * command is replaced before the window, nothing runs. True: queued, the caller does nothing more.
-     */
+    /** Defers unconditional impulse command blocks from region ticks to the next global window (off in lockstep).
+     * Skips execution if the chunk unloads or the block/command changes before the window; returns true if queued. */
     public static boolean later(ServerLevel level, BlockPos pos) {
         if (!IN_WINDOW || Lockstep.on() || !(Thread.currentThread() instanceof RegionThread)) return false;
         Global g = Global.current();
@@ -61,7 +48,7 @@ public final class LocalCommands {
         return true;
     }
 
-    /** Null when the command can run beside the other regions, else why not (for the report). Called at the head of Commands.performCommand. */
+    /** Returns null if the parsed command can run concurrently in the current region, else the reason it needs STOP. */
     public static String whyStop(ParseResults<CommandSourceStack> parse) {
         if (!(Thread.currentThread() instanceof RegionThread t) || t.data == null || !t.gateCtx().inUnit) return "command";
         CommandContextBuilder<CommandSourceStack> context = parse.getContext();

@@ -16,7 +16,7 @@ import org.spongepowered.asm.mixin.injection.Redirect;
 import rustcore.free.LockedRandom;
 
 /**
- * Part 1e: the loot random sequences belong to the whole server (one object for all levels). Every mob death and block drop calls
+ * The loot random sequences belong to the whole server (one object for all levels). Every mob death and block drop calls
  * level.getRandomSequence on its region thread, which fills a HashMap on first use and draws from one random source per sequence. When
  * the region threads start (rustcore.free.Global) the map becomes concurrent (same content) and from then on each draw holds the lock of
  * its source. Until then, and without free regions (single player, a server where they never start), nothing changes.

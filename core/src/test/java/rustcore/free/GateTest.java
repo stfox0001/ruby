@@ -7,12 +7,8 @@ import java.util.List;
 import java.util.Random;
 import java.util.concurrent.atomic.AtomicLong;
 
-/**
- * No deadlock in random orders of ENTER, STOP, lane and chunk wait, including chunk loads under STOP, under ENTER and under a lane, with
- * 20 regions on 14 threads, windows of the Server thread and regions parked at tick end as for merges.
- */
+/** Stress and unit tests for Gate deadlock freedom, scoped stops, nested steps, and wait reports. */
 final class GateTest {
-    /** Region ticks a run must reach. */
     static final long TICKS = 1000;
 
     enum Mix {
@@ -58,8 +54,6 @@ final class GateTest {
                             sim.touch(c, t, random);
                             enters.incrementAndGet();
                         } else if (pick < mix.w[0] + mix.w[1]) {
-                            // R5S: some STOPs are for one server task run in place: given back when the task returns, unless held before or
-                            // pinned by a unit-long stopAll inside the task (saved data, dimension, command).
                             boolean task = random.nextInt(3) == 0;
                             boolean fresh = task && sim.gate.stopForTask(c);
                             if (!task) sim.gate.stopAll(c);
@@ -78,7 +72,6 @@ final class GateTest {
                             sim.touch(c, l, random);
                             laneTakes.incrementAndGet();
                         } else {
-                            // A chunk of the own region, of an entered or other region, or one without land (VOID).
                             int where = random.nextInt(4);
                             long section;
                             if (where == 0) section = Land.key(regions.indexOf(own) * 10, 0);
@@ -113,9 +106,7 @@ final class GateTest {
         });
 
         Random random = new Random(seed);
-        // The run lasts 'seconds' as before. If the regions have not ticked enough for the check below by then and the machine was busy
-        // (LoadClock at least BUSY times slower, decided once at that point), it goes on until they have, since a starved Server thread
-        // holding a window stops every region; never longer than 20 times 'seconds'.
+        // Extend past 'seconds' (up to 20x) if the host is busy and regions have not reached TICKS.
         long loadStart = LoadClock.now(), wallStart = System.nanoTime();
         long end = wallStart + seconds * 1_000_000_000L, wallEnd = wallStart + 20L * seconds * 1_000_000_000L;
         long nextWindow = 0, nextTake = 0;
@@ -134,7 +125,6 @@ final class GateTest {
                 nextWindow = now + 1_000_000;
             }
             if (now >= nextTake) {
-                // Like a merge: two regions park at tick end and the Server thread holds them.
                 List<Region> two = new ArrayList<>(List.of(regions.get(random.nextInt(regions.size())), regions.get(random.nextInt(regions.size()))));
                 if (two.get(0) == two.get(1)) two.remove(1);
                 sim.gate.wantPark(two);
@@ -164,7 +154,7 @@ final class GateTest {
         check(starved || sim.ticks.get() > TICKS, "gate " + mix + " seed " + seed + ": regions ticked");
     }
 
-    /** R6: a step whose body polls the steps again (managedBlock -> pollTask) runs once; the step queued behind it runs inside it, once. */
+    /** Verifies nested step polling runs the outer and queued step once each. */
     static void nested() {
         Sim sim = new Sim(1, 1_000_000);
         long section = Land.key(0, 0);
@@ -174,7 +164,7 @@ final class GateTest {
         Gate.Step later = new Gate.Step(section, () -> sim.land.owner(section), null, () -> laterRuns[0]++);
         Gate.Step[] outer = new Gate.Step[1];
         outer[0] = new Gate.Step(section, () -> sim.land.owner(section), null, () -> {
-            if (++outerRuns[0] > 1) return; // without the fix the nested poll would run this again, endlessly
+            if (++outerRuns[0] > 1) return;
             innerRan[0] = sim.steps.poll(sim.gate);
             refused[0] = !sim.gate.tryStep(outer[0]);
             laterInside[0] = laterRuns[0] == 1;
@@ -188,11 +178,7 @@ final class GateTest {
         check(ran == 1 && outer[0].done && later.done && sim.steps.pending() == 0, "gate nested poll: both steps done and out of the queue");
     }
 
-    /**
-     * R5S: a STOP taken for one server task (stopForTask) is given back when the task returns (endTaskStop): other regions may begin units
-     * again while the unit keeps its own region. A STOP held before the task, or one a stopAll inside the task pinned, stays until the unit
-     * ends; the pin ends with the unit.
-     */
+    /** Verifies task-scoped STOP release and pinning behavior. */
     static void scopedStop() {
         Sim sim = new Sim(1, 1_000_000);
         long sa = Land.key(0, 0), sb = Land.key(10, 0);
@@ -205,16 +191,16 @@ final class GateTest {
         gate.beginUnit(ca);
         boolean fresh = gate.stopForTask(ca);
         boolean blocked = fresh && !gate.tryBeginUnit(cb) && gate.mayTouch(ca, b);
-        boolean inner = !gate.stopForTask(ca); // a task inside the task: the STOP was held before it
+        boolean inner = !gate.stopForTask(ca);
         gate.endTaskStop(ca);
         boolean kept = gate.mayTouch(ca, a) && !gate.mayTouch(ca, b) && !ca.holdsStop();
         boolean bRuns = gate.tryBeginUnit(cb);
         gate.endUnit(cb);
         boolean fresh2 = gate.stopForTask(ca);
-        gate.stopAll(ca); // unit-long stopAll inside the task (saved data, dimension, command)
+        gate.stopAll(ca);
         gate.endTaskStop(ca);
         boolean pinned = fresh2 && ca.holdsStop() && gate.mayTouch(ca, b) && !gate.tryBeginUnit(cb);
-        boolean before = !gate.stopForTask(ca) && ca.holdsStop(); // a later task under a STOP held before: not its own
+        boolean before = !gate.stopForTask(ca) && ca.holdsStop();
         gate.endUnit(ca);
         boolean gone = !ca.holdsStop() && gate.tryBeginUnit(cb);
         gate.endUnit(cb);
@@ -234,13 +220,7 @@ final class GateTest {
         check(unpinned, "gate scoped stop: the pin ends with the unit");
     }
 
-    /**
-     * the report "Server region thread 1 waits STOP#118765 of Server region thread 1 for [STOP] holding [region 1]
-     * blocked by STOP#118765[Server region thread 14]". A thread that holds its own region and an entered one asks for the STOP while another
-     * region thread is in a unit: it waits only for that other thread (never for itself), the hang report names that thread as the blocker
-     * and says what it does, and the STOP is granted as soon as the other unit ends. Then the circle: the STOP waiter's own region is wanted
-     * by the thread that keeps the STOP back (it enters it inside its unit); the gate must break that circle instead of hanging.
-     */
+    /** Verifies STOP wait reports and ENTER-vs-STOP cycle breaking. */
     static void stopWaitReport() throws InterruptedException {
         Sim sim = new Sim(1, 1_000_000);
         long sa = Land.key(0, 0), sb = Land.key(10, 0), sc = Land.key(20, 0);
@@ -265,7 +245,6 @@ final class GateTest {
         ta.join(5000);
         boolean granted = !ta.isAlive() && ca.holdsStop() && gate.waits().indexOf("waits for") < 0;
         gate.endUnit(ca);
-        // The circle: B is in a unit and enters A's region; A, in a unit, asks for the STOP.
         gate.beginUnit(ca);
         gate.beginUnit(cb);
         Thread tb = new Thread(() -> {

@@ -8,7 +8,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import rustcore.free.Optimod;
 
 /**
- * Optimisation plan item 5: after the constructor hooks of rustcore (ServerLevelMixin, priority 1000) and of Canary / Radium /
+ * after the constructor hooks of rustcore (ServerLevelMixin, priority 1000) and of Canary / Radium /
  * Lithium (default priority 1000) the level's navigation sets are made safe for region threads. A higher priority is applied later,
  * so this TAIL hook runs after theirs.
  */

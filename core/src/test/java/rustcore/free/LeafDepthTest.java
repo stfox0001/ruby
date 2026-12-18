@@ -8,16 +8,11 @@ import java.util.Random;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
-/**
- * A6 (LeafDepth): random nested LEAF calls, with throws (calls whose unlock never comes) and the release at the end of a unit, run on
- * LeafDepth and on a copy of the old code (Threads.leafRead / leafReadToWrite / writeLock / leafUnlock / leafRelease on its own lock).
- * After every call: LeafDepth's counts equal the old lock's hold counts of the thread, the lock is held in the same kinds (what other
- * threads see), and the hooks ran in the same order. Then several threads on one lock check that writers stay exclusive.
- */
+/** Tests LeafDepth against a reference ReentrantReadWriteLock implementation under random nested lock/unlock/release sequences.
+ * Also verifies multi-threaded writer exclusion on a shared lock. */
 final class LeafDepthTest {
     private LeafDepthTest() {}
 
-    /** The old code of Threads, on its own lock, with the same hooks. */
     static final class Old {
         final ReentrantReadWriteLock lock = new ReentrantReadWriteLock();
         final ReentrantReadWriteLock.ReadLock r = lock.readLock();
@@ -125,7 +120,6 @@ final class LeafDepthTest {
                 d.read();
             } else if (what < 40) {
                 op = "readToWrite";
-                // As the mixins do: right after a read of the same call.
                 old.read();
                 d.read();
                 old.readToWrite();
@@ -139,7 +133,6 @@ final class LeafDepthTest {
                 old.unlock();
                 d.unlock();
             } else if (what < 95) {
-                // A throw: nothing more runs until the unit ends.
                 op = "release";
                 int a = old.release(), b = d.release();
                 check(a == b, "leaf " + seed + " step " + step + ": release counts " + a + " vs " + b);
@@ -147,7 +140,6 @@ final class LeafDepthTest {
                 units++;
             } else {
                 op = "unlock-extra";
-                // An unlock without a hold (a RETURN after a release) does nothing in both.
                 old.unlock();
                 d.unlock();
             }

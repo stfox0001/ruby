@@ -49,8 +49,7 @@ abstract class SavedDataMixin {
         // The lane uses the short-hold model.
         if (Threads.SAVED_DATA_LANE && (Threads.onRegionThread()
                 ? Platform.get().savedDataReadOnly(cache, name) : cache.containsKey(name))) {
-            // Mod saved data backed by thread-safe maps (cable_facades, puffish_skills) skip the lane on cache hits;
-            // -Druby.free.safeSavedData=false disables this bypass and relies on short-hold lanes only.
+            // Known thread-safe mod saved data skips the lane on cache hits.
             if (Threads.savedDataFree(name)) return;
             Threads.savedDataHit(rustcore$lanes.computeIfAbsent(name, n -> new Gate.Lane(n, Threads.SAVED_DATA_SHORT)));
         } else Threads.stopAll("saved data");

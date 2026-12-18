@@ -7,17 +7,13 @@ import java.util.Random;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicLongArray;
 
-/**
- * Random merges, splits, FOLD and unfold while region threads tick and numbered tasks are sent from outside and from regions. Nothing
- * may be lost or doubled: every task runs once in the region owning its section, every scheduled tick fires once and after exactly its
- * delay in ticks of its section's owners, and every thing a task left in a section is there once at the end.
- */
+/** Stress test of concurrent region merges, splits, folds, and unfolds while ticking and scheduling tasks.
+ * Verifies every task runs once in its owner, every scheduled tick fires once on time, and no state is lost. */
 final class LandTest {
-    /** Few sections on a wide grid, so that regions keep meeting and parting. */
     private static final int GRID = 48, TARGET = 80, MAX_DELAY = 40;
     private static final int CAPACITY = 1 << 26;
 
-    /** Bits for "ran" and "fired"; a second set bit is a double. */
+    /** Lock-free bitset tracking single execution; a duplicate bit records a double run. */
     private static final class Once {
         final AtomicLongArray bits = new AtomicLongArray(CAPACITY / 64);
         final AtomicLong count = new AtomicLong(), doubles = new AtomicLong();
@@ -49,7 +45,6 @@ final class LandTest {
         AtomicLong sent = new AtomicLong(), taskNumbers = new AtomicLong(), tickIds = new AtomicLong(), scheduled = new AtomicLong();
         AtomicLong misrouted = new AtomicLong(), wrongDelay = new AtomicLong(), crossSchedules = new AtomicLong(), thingsLeft = new AtomicLong();
         String[] firstWrong = new String[1];
-        // While draining, region threads send and schedule nothing on their own; only the tasks still waiting run.
         java.util.concurrent.atomic.AtomicBoolean draining = new java.util.concurrent.atomic.AtomicBoolean();
         land.watch = (rs, start) -> {
             for (Region r : rs) sim.busy(r, start);
@@ -83,7 +78,7 @@ final class LandTest {
                         thingsLeft.incrementAndGet();
                     }
                     if (t.number() % 3 == 0) {
-                        // As the game: the caller computes the trigger from the time it sees; the owner's clock takes it.
+                        // Match vanilla: compute trigger time from caller's visible clock and convert on the owner's clock.
                         long delay = 1 + rnd.nextInt(MAX_DELAY);
                         long visible = r.clock.shown();
                         p.schedule(tickIds.getAndIncrement(), Clock.schedule(visible, visible + delay, r.clock), r.clock, new Wait(p.ownTicks, delay));
@@ -96,7 +91,6 @@ final class LandTest {
                     sent.incrementAndGet();
                 }
                 if (!draining.get() && rnd.nextInt(6) == 0) {
-                    // Enter another region and schedule there, with this region's visible time.
                     long s = Land.key(rnd.nextInt(GRID), rnd.nextInt(GRID));
                     for (int tries = 0; tries < 5; tries++) {
                         Region t = land.owner(s);
@@ -124,7 +118,6 @@ final class LandTest {
             }
         });
 
-        // Two outside threads send numbered tasks to random sections, with or without land.
         Thread[] producers = new Thread[2];
         java.util.concurrent.atomic.AtomicBoolean stopProducers = new java.util.concurrent.atomic.AtomicBoolean();
         for (int i = 0; i < producers.length; i++) {
@@ -172,7 +165,6 @@ final class LandTest {
                 audits++;
             }
             sim.watchdog();
-            // Some time between land changes, so that region threads tick, send and enter in between.
             for (long until = System.nanoTime() + 30_000; System.nanoTime() < until; ) Thread.onSpinWait();
             if (now - lastPrint > 10_000_000_000L) {
                 lastPrint = now;
@@ -184,7 +176,7 @@ final class LandTest {
         stopProducers.set(true);
         draining.set(true);
         for (Thread p : producers) p.join();
-        // Land everywhere and no fold, so every waiting task and saved tick comes back.
+        // Unfold and populate all sections so every queued task and saved tick drains.
         land.unfold();
         for (int x = 0; x < GRID; x++) {
             for (int z = 0; z < GRID; z++) {
@@ -193,10 +185,8 @@ final class LandTest {
         }
         sim.setRegions(land.regions());
         String finalAudit = land.audit();
-        // In LoadClock time (a busy machine must not end the drain early or late), at most WALL_CAP_NS of wall time.
+        // Bound drain by LoadClock time (with a wall-clock cap) so host load does not cut it short.
         long drainEnd = LoadClock.now() + 120_000_000_000L, drainWallEnd = System.nanoTime() + LoadClock.WALL_CAP_NS;
-        // Done when everything sent ran and everything scheduled fired, and nothing changed for 200 ms (a tick may be between running a
-        // task and scheduling its tick).
         long[] lastSeen = new long[4];
         long stableSince = LoadClock.now();
         while (LoadClock.now() < drainEnd && System.nanoTime() < drainWallEnd) {

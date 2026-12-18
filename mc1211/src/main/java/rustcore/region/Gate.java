@@ -4,17 +4,12 @@ import java.util.function.Consumer;
 import java.util.concurrent.locks.LockSupport;
 import net.minecraft.world.entity.Entity;
 
-/**
- * Lets one region stop all others. The others stop between two entities, or where they want to stop the others themselves.
- * Progress is certain: when no region runs and nobody has the stop, one of the waiting regions gets it.
- */
+/** Coordinates stop-the-world pauses between parallel regions so one region can safely touch another.
+ * All region state transitions happen under the Gate monitor; progress is guaranteed when no region runs. */
 final class Gate {
-    /** READY is between two entities or before the first one. WAITS and STOPS are in the middle of an entity. */
     enum State { READY, RUN, WAITS, STOPS, DONE }
 
-    /** The target of a stop which may touch any region. */
     static final int ANY = -1;
-    /** Most stops are over before a thread could fall asleep and wake up again. About 20 to 50 microseconds. */
     private static final int SPINS = 1000;
     private static final long STALL = 10_000_000_000L;
 
@@ -24,27 +19,22 @@ final class Gate {
     private boolean closed;
     volatile Consumer<Entity> tick;
 
-    /** By number. All states change only while this object is locked. */
     private Region[] regions = {};
     private Region holder;
     private volatile int left;
     private volatile int wanted;
-    /** Changes with every change somebody may wait for. */
     private volatile int turn;
     private volatile boolean broken;
     private Throwable error;
     private Region failed;
-    /** The thread whose throw was recorded first. */
     private Thread failedOn;
     private Thread server;
     private boolean abandoned;
     private long wantedSince;
-    /** Of the last phase: time in which somebody wanted or had a stop, and when the first worker ran out of work. */
     long stopNanos;
     volatile long firstIdle;
     int nested;
 
-    /** Starts the regions in the given order. */
     void start(Region[] byNumber, Region[] order, Consumer<Entity> tick) {
         synchronized (this) {
             regions = byNumber;
@@ -75,7 +65,6 @@ final class Gate {
                 try {
                     queue.wait();
                 } catch (InterruptedException e) {
-                    // Nobody has a reason to interrupt these threads, and a phase must not lose one.
                 }
             }
             return order[next++];
@@ -89,7 +78,7 @@ final class Gate {
         }
     }
 
-    /** Before every entity. False when another region has failed and this one should end here. */
+    /** Called before each entity; parks if a stop is requested and returns false if another region failed. */
     boolean between(Region r) {
         if (wanted == 0 && r.state == State.RUN) return !broken;
         synchronized (this) {
@@ -100,7 +89,7 @@ final class Gate {
         return !broken;
     }
 
-    /** Returns when all others stand still. The target is the region which will be touched. */
+    /** Waits until all other regions are stopped and grants this region exclusive access to target. */
     void stopOthers(Region r, int target) {
         synchronized (this) {
             r.state = State.WAITS;
@@ -156,10 +145,7 @@ final class Gate {
         return false;
     }
 
-    /**
-     * The one who has the stop touches this region. If that one is in the middle of an entity, nobody can go back: this is the one gap
-     * in the isolation. It is counted once for each pair, and both entities stay with the server thread for a while.
-     */
+    /** Marks both regions' entities serial if a stop touches a region paused mid-entity. */
     synchronized void touch(Region asking, int target) {
         for (Region r : regions) {
             if (!halfDone(r, asking, target) || r.touchedBy == asking.current) continue;
@@ -170,12 +156,11 @@ final class Gate {
         }
     }
 
-    /** See {@link Phase#lend}. Locked, so that a worker which was given up cannot take the place of the server thread again. */
+    /** Synchronized with abandon() so a timed-out worker cannot reclaim the server thread identity. */
     synchronized void lend(Thread thread) {
         if (!abandoned) Phase.lend(thread);
     }
 
-    /** After finish gave up. The server thread goes on, so it must be itself again, whatever the worker is doing. */
     void abandon() {
         synchronized (this) {
             abandoned = true;
@@ -190,7 +175,7 @@ final class Gate {
         notifyAll();
     }
 
-    /** Own matters first. Who wants to touch another region waits until that one is between two entities, if that can happen. */
+    /** Grants the stop to own-region waits first, then non-mid-entity targets, then lowest region ID. */
     private void choose() {
         Region own = null, free = null, any = null;
         for (Region r : regions) {
@@ -200,7 +185,6 @@ final class Gate {
             if (own == null && r.target == r.id) own = r;
             if (free == null && !halfDone(r, r.target)) free = r;
         }
-        // When half finished entities need each other, the lower number goes first.
         holder = own != null ? own : free != null ? free : any;
         if (holder != null) touch(holder, holder.target);
     }
@@ -219,7 +203,6 @@ final class Gate {
                     try {
                         wait(1000);
                     } catch (InterruptedException e) {
-                        // See take.
                     }
                     slept = true;
                     continue;
@@ -234,7 +217,7 @@ final class Gate {
         if (slept) r.slept++;
     }
 
-    /** The server thread waits here and does nothing else: no tasks, no packets, no chunks. False when the time is over. */
+    /** Server thread waits until all regions finish or giveUp elapses, logging stalls after STALL. */
     boolean finish(long giveUp) {
         long begin = System.nanoTime(), since = begin, last = -1;
         boolean told = false;
@@ -255,12 +238,10 @@ final class Gate {
         return true;
     }
 
-    /** Of the phase that just ended. */
     synchronized Throwable error() {
         return error;
     }
 
-    /** Of the phase that just ended: the thread that threw first, null without a throw. */
     synchronized Thread failedOn() {
         return failedOn;
     }

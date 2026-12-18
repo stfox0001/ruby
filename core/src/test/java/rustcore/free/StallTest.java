@@ -8,10 +8,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
-/**
- * WATCHDOG: the per-region stall detector (Stall) reports each stalled tick exactly once and its end once, never a short tick, and
- * Gate.describe names who a stalled region thread waits for.
- */
+/** Tests Stall detection verdicts, threaded stall reporting, and Gate.describe blocker output. */
 final class StallTest {
     private static final long S = 1_000_000_000L;
 
@@ -24,7 +21,6 @@ final class StallTest {
         System.out.println("stall done");
     }
 
-    /** The verdicts on a hand-driven clock. */
     private static void verdicts() {
         Stall st = new Stall(10 * S);
         Stall.Slot s = new Stall.Slot();
@@ -41,7 +37,6 @@ final class StallTest {
         check(st.check(s, 501 * S) == Stall.Verdict.ENDED, "stall: the end of a reported stall is reported");
         check(s.endedAfter() == 401 * S, "stall: its length, " + s.endedAfter());
         check(st.check(s, 502 * S) == Stall.Verdict.NONE, "stall: the end once");
-        // A reported tick that ended and a new tick began before the monitor looked: the end first, then the new tick on its own.
         s.begin(a, 600 * S);
         check(st.check(s, 620 * S) == Stall.Verdict.STALLED, "stall: second stall reported");
         s.end();
@@ -49,11 +44,9 @@ final class StallTest {
         check(st.check(s, 622 * S) == Stall.Verdict.ENDED, "stall: back-to-back tick: the old one ended");
         check(st.check(s, 625 * S) == Stall.Verdict.NONE, "stall: the new tick is not a stall yet");
         check(st.check(s, 640 * S) == Stall.Verdict.STALLED && s.reportedWhat() == b, "stall: the new tick stalls on its own");
-        // A begin at nanoTime 0 still counts as running.
         Stall.Slot z = new Stall.Slot();
         z.begin(a, 0);
         check(z.began() != 0, "stall: a tick that began at nanoTime 0 is running");
-        // Limit 0: off.
         Stall off = new Stall(0);
         Stall.Slot o = new Stall.Slot();
         o.begin(a, 1);
@@ -61,7 +54,6 @@ final class StallTest {
         check(st.period() == S && new Stall(200_000_000L).period() == 100_000_000L, "stall: period between 100 ms and 1 s");
     }
 
-    /** Real threads: many short ticks never stall; one long tick stalls once and ends once. */
     private static void threads() throws InterruptedException {
         Stall st = new Stall(200_000_000L);
         Stall.Slot quick = new Stall.Slot(), slow = new Stall.Slot();
@@ -111,13 +103,12 @@ final class StallTest {
         if (last == Stall.Verdict.STALLED) slowStalls.incrementAndGet();
         if (last == Stall.Verdict.ENDED) slowEnds.incrementAndGet();
         boolean busy = LoadClock.ratio(wall0, load0) >= LoadClock.BUSY_WAIT;
-        // The quick thread's ticks last microseconds; only a machine that starves it for 200 ms in one tick could stall it.
+        // Short ticks only stall if host CPU starves the quick thread past the threshold.
         check(quickStalls.get() == 0 || busy, "stall threads: short ticks are no stall, " + quickStalls.get());
         check(slowStalls.get() == 1, "stall threads: the long tick is reported once, " + slowStalls.get());
         check(slowEnds.get() == 1, "stall threads: its end is reported once, " + slowEnds.get());
     }
 
-    /** Gate.describe: a thread that waits to enter a region names the thread that holds it, and what it holds. */
     private static void describe() throws InterruptedException {
         Steps steps = new Steps();
         steps.serverIs(Thread.currentThread());

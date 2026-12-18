@@ -9,7 +9,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Redirect;
 import rustcore.free.Snapshots;
 
-/** R8: Level.setBlock captures into the snapshot state of this region thread (rustcore.free.Snapshots); other threads use the level's fields. */
+/** Level.setBlock captures into the snapshot state of this region thread (rustcore.free.Snapshots); other threads use the level's fields. */
 @Mixin(Level.class)
 abstract class SnapLevelMixin {
     @Redirect(method = "setBlock(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;II)Z",

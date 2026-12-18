@@ -6,7 +6,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.ModifyVariable;
 import rustcore.free.Global;
 
-/** COL1 (Global.wrapCarrying): a task the ChunkMap's main thread executor gets inside a carrying step becomes a step of the same section. */
+/** Global.wrapCarrying: a task the ChunkMap's main thread executor gets inside a carrying step becomes a step of the same section. */
 @Mixin(BlockableEventLoop.class)
 abstract class StepCarryMixin {
     @ModifyVariable(method = "execute", at = @At("HEAD"), argsOnly = true)

@@ -1,27 +1,20 @@
-//! Ground pathfinding: PathFinder.findPath with WalkNodeEvaluator, line by line, with the same float
-//! and double steps, the same heap and the same node hash (two places can share one node).
-//!
-//! Whatever the tables cannot answer stops the search, and the original Java runs instead.
+//! Ground pathfinding matching vanilla PathFinder.findPath and WalkNodeEvaluator.
+//! Falls back to Java whenever the state tables or caches cannot answer.
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering::Acquire};
 
-/// Path types of 1.20.1 (BlockPathTypes), as in `Request`.
 pub const TYPES: usize = 25;
-/// Path types of 1.21.1 (PathType): the 1.20.1 list and DANGER_TRAPDOOR, as in `Request1211`.
 pub const TYPES_1211: usize = 26;
-/// The first eight bytes of a `Request1211`. In a `Request` (1.20.1) the mob's x stands there, which the Java writer of 1.20.1 only
-/// sends when it is finite; this is a NaN, so a 1.20.1 request can never be taken for a 1.21.1 one.
+/// NaN marker in the first 8 bytes of Request1211; 1.20.1 requests start with a finite mob x.
 pub const HEADER_1211: u64 = 0x7FF4_5255_4259_1211;
 pub const OUT_INTS: usize = 11;
-/// Longer paths go to Java.
 pub const MAX_PATH: usize = 4096;
-/// A search that reads more sections goes to Java.
 pub const MAX_READS: usize = 4096;
 const UNKNOWN: u8 = 255;
-/// An adjacent type: no neighbour hook or check answered. Any other type, OPEN included, ends the scan.
+/// Adjacent type meaning no neighbour check answered; any other type ends the scan.
 const NONE: u8 = 254;
 
-// Ordinals of BlockPathTypes. Java checks them at startup.
+// BlockPathTypes ordinals, checked by Java at startup.
 const BLOCKED: u8 = 0;
 const OPEN: u8 = 1;
 const WALKABLE: u8 = 2;
@@ -41,15 +34,13 @@ const DOOR_WOOD_CLOSED: u8 = 18;
 const DOOR_IRON_CLOSED: u8 = 19;
 const STICKY_HONEY: u8 = 22;
 const DAMAGE_CAUTIOUS: u8 = 24;
-/// 1.21.1 only.
 const DANGER_TRAPDOOR: u8 = 25;
 
-// How a state collides. Any other number: only Java knows.
+// Collision shape encodings; any other value falls back to Java.
 const EMPTY: u8 = 0;
 const FULL: u8 = 1;
 const CUBOID: u8 = 2;
 const VOXELS: u8 = 3;
-/// The comparison of the original game, without Radium.
 const MERGED: u8 = 5;
 
 const LARGE: u8 = 1;
@@ -57,7 +48,7 @@ const IS_WATER: u8 = 2;
 const FLOOR_UNSAFE: u8 = 4;
 const PISTON: u8 = 8;
 
-/// One block state. Written by Java, 40 bytes.
+/// One block state written by Java (40 bytes).
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct State {
@@ -67,31 +58,27 @@ pub struct State {
     pub flags: u8,
     pub boxes: u32,
     pub floor: f64,
-    /// `boxes` times minX, minY, minZ, maxX, maxY, maxZ. For MERGED see `merged`.
+    /// `boxes` AABBs, or packed cell data when `collision == MERGED`.
     pub shape: *const [f64; 6],
     pub unused: [u64; 2],
 }
 
 impl State {
-    /// For MERGED: how many cells the shape has on each axis.
     fn cells(&self) -> [usize; 3] {
         [self.boxes & 255, self.boxes >> 8 & 255, self.boxes >> 16 & 255].map(|n| n as usize)
     }
 
-    /// How many numbers `shape` points to.
     pub fn numbers(&self) -> usize {
         let [x, y, z] = self.cells();
         if self.collision == MERGED { 6 + x + y + z + 3 + x * y } else { 6 * self.boxes as usize }
     }
 }
 
-/// IndirectMerger for AND, where the second shape is one box: the cells of the first that share a piece with it.
 fn shared(borders: &[f64], offset: f64, b: [f64; 2]) -> u64 {
     const E: f64 = 1.0E-7;
     let mut cells = 0u64;
     let (mut i, mut j) = (0, 0);
     let mut last = f64::NAN;
-    // The piece that starts at `last`. It counts when another one starts after it.
     let mut piece: Option<(usize, usize)> = None;
     while i < borders.len() || j < 2 {
         let first = i < borders.len() && (j == 2 || borders[i] + offset < b[j] + E);
@@ -123,8 +110,6 @@ fn shared(borders: &[f64], offset: f64, b: [f64; 2]) -> u64 {
     cells
 }
 
-/// Shapes.joinIsNotEmpty(shape.move(c), box, AND). The numbers: the outer corners, the borders of the cells on
-/// each axis, and for each x and y the full cells along z as bits.
 fn merged(numbers: &[f64], cells: [usize; 3], c: [f64; 3], b: [f64; 6]) -> bool {
     const E: f64 = 1.0E-7;
     let (corners, mut rest) = numbers.split_at(6);
@@ -141,19 +126,17 @@ fn merged(numbers: &[f64], cells: [usize; 3], c: [f64; 3], b: [f64; 6]) -> bool 
         .any(|x| (0..cells[1]).any(|y| hit[1] >> y & 1 != 0 && rest[x * cells[1] + y].to_bits() & hit[2] != 0))
 }
 
-/// 16 x 16 x 16 state numbers, y first, then z, then x. The server thread may change it while a
-/// worker reads. It writes the state first and the version after it, so a search that saw the new
-/// state with the old version is recognised and thrown away.
+/// 16x16x16 state IDs (y, z, x). The server thread writes the state before bumping version,
+/// so a search that observes a concurrent write is detected and discarded.
 #[repr(C)]
 pub struct Section {
     pub version: AtomicU64,
     pub generation: AtomicU32,
-    /// Not 0 when a state here may have the flag LARGE or PISTON, so that it also counts beside a box.
     pub wide: AtomicU32,
     pub states: [AtomicU16; 4096],
 }
 
-/// Written by Java. The order of the fields is also in PathSearch.java.
+/// 1.20.1 search request written by Java; field order must match PathSearch.java.
 #[repr(C)]
 #[derive(Clone)]
 pub struct Request {
@@ -186,9 +169,8 @@ pub struct Request {
     pub generation: u32,
 }
 
-/// The request of 1.21.1, written by the Java of 1.21.1 (PathRequest in mc1211): `HEADER_1211`, then the fields of `Request` with 26
-/// path types, then 4 bytes written as 0 and the address of the level's `TypeCache` (0: none). The search itself always runs on this
-/// form; a 1.20.1 request is widened first (`widen`).
+/// 1.21.1 search request (prefixed with HEADER_1211, 26 path types, and optional TypeCache pointer).
+/// 1.20.1 requests are widened into this layout before searching.
 #[repr(C)]
 #[derive(Clone)]
 pub struct Request1211 {
@@ -221,24 +203,17 @@ pub struct Request1211 {
     pub target: [i32; 3],
     pub generation: u32,
     pub zero: u32,
-    /// The `TypeCache` mirror of the PathTypeCache that the original search would use, or 0 (1.20.1, which has no such cache).
     pub cache: u64,
 }
 
 const _: () = assert!(std::mem::size_of::<Request>() == 400);
 const _: () = assert!(std::mem::size_of::<Request1211>() == 424);
 
-/// Slots of 1.21.1 PathTypeCache (one per ServerLevel, shared by all searches, kept between them).
 pub const CACHE_SLOTS: usize = 4096;
-/// A slot of `TypeCache` without a type: never filled, or invalidated (the original's null).
 pub const CACHE_EMPTY: u8 = 255;
 
-/// A copy of a level's PathTypeCache, kept by Java (PathTypeMirror) on every compute and invalidate: the position (BlockPos.asLong)
-/// and the path type ordinal of each slot (`CACHE_EMPTY`: null; 254: a type unknown here). Java writes a slot as: type empty,
-/// position, type. Every raw type of the 1.21.1 original goes through this cache, and it is invalidated only by
-/// ServerLevel.sendBlockUpdated, so it can hold a type that the block no longer has (pistons, chunks loaded since, setBlock without
-/// flag 2). The search reads the block itself; where the cache holds another type for that position the original would use that one,
-/// so the search stops and Java runs (`Stop::Java(-6)`).
+/// Mirror of 1.21.1 PathTypeCache; Java writes empty kind, position, then kind.
+/// If a cached type disagrees with the current block, we fall back to Java to match vanilla.
 #[repr(C)]
 pub struct TypeCache {
     pub positions: [AtomicU64; CACHE_SLOTS],
@@ -247,20 +222,16 @@ pub struct TypeCache {
 
 const _: () = assert!(std::mem::size_of::<TypeCache>() == 36864);
 
-/// BlockPos.asLong
 fn block_key(x: i32, y: i32, z: i32) -> u64 {
     (x as u64 & 0x3FF_FFFF) << 38 | (z as u64 & 0x3FF_FFFF) << 12 | (y as u64 & 0xFFF)
 }
 
-/// The slot of a position in PathTypeCache: `(int) HashCommon.mix(pos.asLong()) & 4095` (fastutil).
 fn cache_slot(key: u64) -> usize {
     let h = key.wrapping_mul(0x9E37_79B9_7F4A_7C15);
     let h = h ^ h >> 32;
     (h ^ h >> 16) as usize & (CACHE_SLOTS - 1)
 }
 
-/// A 1.20.1 request in the form the search runs on. The header stays 0, which selects the 1.20.1 rules; the 26th malus (a type that
-/// 1.20.1 does not have) is never read under them.
 fn widen(q: &Request) -> Request1211 {
     let mut malus = [0.0; TYPES_1211];
     let mut default_malus = [0.0; TYPES_1211];
@@ -300,7 +271,6 @@ fn widen(q: &Request) -> Request1211 {
     }
 }
 
-/// A request as Java left it in memory: 1.20.1 or 1.21.1, told apart by the first eight bytes.
 #[derive(Clone, Copy)]
 pub enum Wire<'a> {
     V1201(&'a Request),
@@ -309,10 +279,9 @@ pub enum Wire<'a> {
 
 impl Wire<'_> {
     /// # Safety
-    /// `address` must be 8-aligned and point to a `Request1211` if it starts with `HEADER_1211`, else to a `Request`; it must stay
-    /// unchanged while the result is used.
+    /// `address` must be 8-aligned and point to a valid Request1211 (if HEADER_1211) or Request for `'a`.
     pub unsafe fn at<'a>(address: *const u8) -> Wire<'a> {
-        // SAFETY: both forms are at least 8 bytes long and start with 8 aligned bytes; then the caller's promise.
+        // SAFETY: both structs start with 8 aligned bytes; remaining validity is upheld by the caller.
         unsafe {
             if *(address as *const u64) == HEADER_1211 {
                 Wire::V1211(&*(address as *const Request1211))
@@ -323,11 +292,10 @@ impl Wire<'_> {
     }
 }
 
-/// What is read where no chunk is loaded.
 static AIR: Section =
     Section { version: AtomicU64::new(0), generation: AtomicU32::new(0), wide: AtomicU32::new(0), states: [const { AtomicU16::new(0) }; 4096] };
 
-/// A section that a search read, and its version at the first read (0: no chunk was loaded there).
+/// Section read during a search and its version at first read (0 if unloaded).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Read {
@@ -338,9 +306,7 @@ pub struct Read {
 
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub enum Stop {
-    /// This section (chunk x, index from the bottom, chunk z) has no current copy.
     Missing(i32, i32, i32),
-    /// This state has no table answer. Negative: see the place that returns it.
     Java(i32),
 }
 
@@ -362,7 +328,6 @@ struct Node {
 const NOBODY: u32 = u32::MAX;
 const KIND_BITS: u32 = 15;
 
-/// Hash map from a number to a small value. Clearing costs nothing, so a thread keeps it.
 struct Map<K> {
     slots: Vec<(u32, K, u32)>,
     round: u32,
@@ -383,7 +348,6 @@ impl<K: Copy + Eq + Default + Into<u64>> Map<K> {
         }
     }
 
-    /// The slot of the key, or the free one where it belongs.
     #[inline]
     fn slot(&self, key: K) -> usize {
         let mask = self.slots.len() - 1;
@@ -415,15 +379,13 @@ impl<K: Copy + Eq + Default + Into<u64>> Map<K> {
     }
 }
 
-/// Memory that one thread uses again for each search.
+/// Per-thread reusable scratch buffers for pathfinding.
 pub struct Scratch {
     nodes: Vec<Node>,
     by_hash: Map<u32>,
-    /// May forget: a type can always be found again. Cells side by side are also side by side here.
     kinds: Vec<(u64, u32, u8)>,
     round: u32,
     heap: Vec<u32>,
-    /// For each section of the region the copy that this search uses; null before the first read.
     seen: Vec<Cell<*const Section>>,
     versions: Vec<Cell<u64>>,
 }
@@ -436,13 +398,11 @@ impl Scratch {
 
 pub struct World<'a> {
     pub states: &'a [State],
-    /// For each chunk (x first, then z) its sections from the bottom, or null where nothing is loaded.
     pub columns: &'a [*const *const Section],
 }
 
 struct Search<'a> {
     q: &'a Request1211,
-    /// The rules of 1.21.1 (WalkNodeEvaluator as rewritten in 1.20.5). False: those of 1.20.1.
     new_rules: bool,
     w: &'a World<'a>,
     s: &'a mut Scratch,
@@ -471,7 +431,6 @@ fn partial(kind: u8) -> bool {
 }
 
 impl Search<'_> {
-    /// None outside the region, where everything is air. `y` counts from the lowest section.
     #[inline]
     fn section(&self, x: i32, y: i32, z: i32) -> Result<Option<&Section>, Stop> {
         let q = self.q;
@@ -511,9 +470,8 @@ impl Search<'_> {
             // SAFETY: Java gives `sections` pointers per column, each null or a Section it keeps alive.
             unsafe { (*column.add(at % sections)).as_ref() }?
         };
-        // The version before the generation: Java marks a copy out of date with generation 0 first and a new version
-        // second, leaving the changed cell out of it. Read the other way round, a mark between the two loads would give
-        // the old generation with the new version, and the stale cells would pass the version check.
+        // Load version before generation: Java clears generation first and bumps version second,
+        // so the reverse order could pair an old generation with a new version.
         let version = section.version.load(Acquire);
         if !column.is_null() && section.generation.load(Acquire) != self.q.generation {
             return None;
@@ -533,14 +491,12 @@ impl Search<'_> {
         Ok(s.raw)
     }
 
-    /// PathfindingContext.getPathTypeFromState goes through the level's PathTypeCache (1.21.1): where that holds another type for this
-    /// position than its block has now, the original would use the cached one, so Java searches.
     #[inline]
     fn cached(&self, x: i32, y: i32, z: i32, raw: u8) -> Result<(), Stop> {
         if self.q.cache == 0 {
             return Ok(());
         }
-        // SAFETY: Java gives the address of a TypeCache that its PathTypeCache keeps alive; it only writes it through atomics.
+        // SAFETY: Java gives the address of a TypeCache kept alive by PathTypeCache, written via atomics.
         let cache = unsafe { &*(self.q.cache as *const TypeCache) };
         let key = block_key(x, y, z);
         let slot = cache_slot(key);
@@ -548,11 +504,10 @@ impl Search<'_> {
         if first == CACHE_EMPTY || cache.positions[slot].load(Acquire) != key {
             return Ok(());
         }
-        // A slot rewritten while it was read also counts as different.
+        // Re-read kind to detect a slot rewritten concurrently.
         if first != raw || cache.kinds[slot].load(Acquire) != first { Err(Stop::Java(-6)) } else { Ok(()) }
     }
 
-    /// getBlockPathType(level, x, y, z). `raw` is the raw type there, `below` the one under it if already known.
     fn single(&self, x: i32, y: i32, z: i32, raw: u8, below: Option<u8>) -> Result<u8, Stop> {
         let mut kind = raw;
         if kind == OPEN && y > self.q.min_y {
@@ -567,13 +522,12 @@ impl Search<'_> {
                 STICKY_HONEY => STICKY_HONEY,
                 POWDER_SNOW => DANGER_POWDER_SNOW,
                 DAMAGE_CAUTIOUS => DAMAGE_CAUTIOUS,
-                // 1.21.1 getPathTypeStatic; 1.20.1 had no such case, a trapdoor below counted as ground.
+                // 1.21.1 treats a trapdoor below as DANGER_TRAPDOOR; 1.20.1 treated it as ground.
                 TRAPDOOR if self.new_rules => DANGER_TRAPDOOR,
                 _ => WALKABLE,
             };
         }
-        // 1.20.1 scanned the neighbours of every WALKABLE, a raw one from a mod's hook too. 1.21.1 getPathTypeStatic scans only in the
-        // default arm of the switch on the block below (raw OPEN above a non-special block); any other raw type is given back as it is.
+        // 1.20.1 scanned neighbours for any WALKABLE; 1.21.1 only scans when raw is OPEN.
         if kind == WALKABLE && self.q.skip_neighbours == 0 && (!self.new_rules || raw == OPEN) {
             for dx in -1..=1 {
                 for dy in -1..=1 {
@@ -610,7 +564,6 @@ impl Search<'_> {
         self.q.malus[kind as usize]
     }
 
-    /// getCachedBlockType
     fn kind(&mut self, x: i32, y: i32, z: i32) -> Result<u8, Stop> {
         let key = (x as u64 & 0x3FF_FFFF) << 38 | (z as u64 & 0x3FF_FFFF) << 12 | (y as u64 & 0xFFF);
         let at = ((y & 7) << 12 | (z & 63) << 6 | (x & 63)) as usize;
@@ -623,12 +576,10 @@ impl Search<'_> {
         Ok(kind)
     }
 
-    /// getBlockPathType(level, x, y, z, mob): all cells the mob would fill.
     fn whole(&self, x: i32, y: i32, z: i32) -> Result<u8, Stop> {
         let mut found = 0u32;
         let mut first = BLOCKED;
         let size = self.q.size;
-        // Only the set and the first cell count, so each column can be read from below.
         for i in 0..size[0] {
             for k in 0..size[2] {
                 let mut below = None;
@@ -663,7 +614,6 @@ impl Search<'_> {
         Ok(if first == OPEN && self.malus(worst) == 0.0 && size[0] <= 1 { OPEN } else { worst })
     }
 
-    /// getFloorLevel
     fn floor(&self, x: i32, y: i32, z: i32) -> Result<f64, Stop> {
         if self.q.float != 0 && self.state_at(x, y, z)?.1.flags & IS_WATER != 0 {
             return Ok(y as f64 + 0.5);
@@ -697,7 +647,6 @@ impl Search<'_> {
         [n.x, n.y, n.z]
     }
 
-    /// getNodeAndUpdateCostToMax
     fn cost_to_max(&mut self, x: i32, y: i32, z: i32, kind: u8, malus: f32) -> u32 {
         let n = self.node(x, y, z);
         let node = &mut self.s.nodes[n as usize];
@@ -708,7 +657,6 @@ impl Search<'_> {
         n
     }
 
-    /// getBlockedNode
     fn blocked(&mut self, x: i32, y: i32, z: i32) -> u32 {
         let n = self.node(x, y, z);
         let node = &mut self.s.nodes[n as usize];
@@ -717,7 +665,6 @@ impl Search<'_> {
         n
     }
 
-    /// Whether a section in this range has a state that counts outside its own cell.
     fn wide(&self, low: [i32; 3], high: [i32; 3]) -> Result<bool, Stop> {
         let mut wide = 0;
         for x in low[0] >> 4..=high[0] >> 4 {
@@ -732,10 +679,9 @@ impl Search<'_> {
         Ok(wide != 0)
     }
 
-    /// !level.noCollision(mob, box)
     fn collides(&self, b: [f64; 6]) -> Result<bool, Stop> {
         const E: f64 = 1.0E-7;
-        // Java treats very thin boxes and boxes beside the world origin in other ways.
+        // Defer very thin boxes and boxes near the world origin to Java to match vanilla edge cases.
         let thick = (0..3).all(|i| b[i + 3] - b[i] > 4.0E-7);
         if !thick || (0..3).all(|i| b[i] > -0.01 && b[i + 3] < 1.01) {
             return Err(Stop::Java(-1));
@@ -743,7 +689,6 @@ impl Search<'_> {
         let low: [i32; 3] = std::array::from_fn(|i| (b[i] - E).floor() as i32 - 1);
         let high: [i32; 3] = std::array::from_fn(|i| (b[i + 3] + E).floor() as i32 + 1);
         let mut unsure = None;
-        // Seldom does anything outside the box count. Then its border of one block need not be read.
         let border = !self.wide(low, high)? as i32;
         for z in low[2] + border..=high[2] - border {
             let edge_z = (z == low[2] || z == high[2]) as u8;
@@ -789,7 +734,6 @@ impl Search<'_> {
         unsure.map_or(Ok(false), |id| Err(Stop::Java(id)))
     }
 
-    /// canReachWithoutCollision
     fn reaches(&self, n: u32) -> Result<bool, Stop> {
         let mut b = self.q.bounds;
         let place = self.place(n);
@@ -811,7 +755,6 @@ impl Search<'_> {
         Ok(true)
     }
 
-    /// findAcceptedNode. `side` is the x step of the direction, `back` the z step.
     #[allow(clippy::too_many_arguments)]
     fn accepted(&mut self, x: i32, mut y: i32, z: i32, jumps: i32, from_floor: f64, side: i32, back: i32, from_kind: u8) -> Result<Option<u32>, Stop> {
         if self.new_rules {
@@ -889,8 +832,6 @@ impl Search<'_> {
         Ok(node)
     }
 
-    /// The box test of a jump onto `found`, the node above (x, y, z): whether the mob, standing one step back from (x, z) against the
-    /// direction (`side`, `back`), would collide on the way up. Only for a found OPEN or WALKABLE node and a mob narrower than 1.
     #[allow(clippy::too_many_arguments)]
     fn jump_blocked(&self, x: i32, y: i32, z: i32, side: i32, back: i32, found: u32) -> Result<bool, Stop> {
         let q = self.q;
@@ -906,7 +847,6 @@ impl Search<'_> {
         self.collides([d2 - half, bottom.min(top), d3 - half, d2 + half, bottom.max(top), d3 + half])
     }
 
-    /// getClosedNode
     fn closed(&mut self, x: i32, y: i32, z: i32, kind: u8) -> u32 {
         let n = self.node(x, y, z);
         let malus = self.q.default_malus[kind as usize];
@@ -917,8 +857,6 @@ impl Search<'_> {
         n
     }
 
-    /// findAcceptedNode of 1.21.1 (WalkNodeEvaluator:218). After the first test of the old one, its steps are else-if: after a jump
-    /// attempt nothing else runs; the water loop stops above the lowest layer; a fall goes on through OPEN cells whatever their malus.
     #[allow(clippy::too_many_arguments)]
     fn accepted_1211(&mut self, x: i32, y: i32, z: i32, jumps: i32, from_floor: f64, side: i32, back: i32, from_kind: u8) -> Result<Option<u32>, Stop> {
         let q = self.q;
@@ -944,13 +882,11 @@ impl Search<'_> {
             None => true,
         };
         if no_way && jumps > 0 && (kind != FENCE || q.over_fences != 0) && kind != UNPASSABLE_RAIL && kind != TRAPDOOR && kind != POWDER_SNOW {
-            // tryJumpOn
             let Some(n) = self.accepted_1211(x, y + 1, z, jumps - 1, from_floor, side, back, from_kind)? else {
                 return Ok(None);
             };
             Ok(if self.jump_blocked(x, y, z, side, back, n)? { None } else { Some(n) })
         } else if kind == WATER && q.float == 0 {
-            // tryFindFirstNonWaterBelow
             let mut y = y - 1;
             while y > q.min_y {
                 let below = self.kind(x, y, z)?;
@@ -962,7 +898,6 @@ impl Search<'_> {
             }
             Ok(node)
         } else if kind == OPEN {
-            // tryFindFirstGroundNodeBelow
             let mut l = y - 1;
             while l >= q.min_y {
                 if y - l > q.max_fall {
@@ -997,7 +932,6 @@ impl Search<'_> {
         let floor = self.floor(x, y, z)?;
         let mut count = 0;
         let mut straight = [None; 4];
-        // South, west, east, north.
         for (i, (dx, dz)) in [(0, 1), (-1, 0), (1, 0), (0, -1)].into_iter().enumerate() {
             straight[i] = self.accepted(x + dx, y, z + dz, jumps, floor, dx, dz, here)?;
             if let Some(m) = straight[i] {
@@ -1010,7 +944,7 @@ impl Search<'_> {
         }
         let [south, west, east, north] = straight;
         for (dx, dz, a, b) in [(-1, -1, west, north), (1, -1, east, north), (-1, 1, west, south), (1, 1, east, south)] {
-            // The original passes only north or south here.
+            // Vanilla passes only the north/south component for diagonal jump checks.
             let corner = self.accepted(x + dx, y, z + dz, jumps, floor, 0, dz, here)?;
             if let (Some(a), Some(b), Some(c)) = (a, b, corner) {
                 if self.diagonal(n, a, b, c) {
@@ -1022,9 +956,6 @@ impl Search<'_> {
         Ok(count)
     }
 
-    /// getNeighbors of 1.21.1 (WalkNodeEvaluator:121): the straight ones in Direction.Plane.HORIZONTAL order (north, east, south,
-    /// west), then for each of them with the next one clockwise the corner between, looked up only when the pair allows it, with
-    /// the first direction of the pair.
     fn neighbours_1211(&mut self, n: u32, out: &mut [u32; 8]) -> Result<usize, Stop> {
         const PLANE: [(i32, i32); 4] = [(0, -1), (1, 0), (0, 1), (-1, 0)];
         let [x, y, z] = self.place(n);
@@ -1064,7 +995,6 @@ impl Search<'_> {
         Ok(count)
     }
 
-    /// isDiagonalValid(node, a, b) of 1.21.1: the pair beside a corner, before the corner is looked up.
     fn pair(&self, n: u32, a: u32, b: u32) -> bool {
         let (y, a, b) = (self.at(n).y, self.at(a), self.at(b));
         if b.y > y || a.y > y || a.kind == WALKABLE_DOOR || b.kind == WALKABLE_DOOR {
@@ -1074,7 +1004,6 @@ impl Search<'_> {
         (b.y < y || b.malus >= 0.0 || between_posts) && (a.y < y || a.malus >= 0.0 || between_posts)
     }
 
-    /// isDiagonalValid
     fn diagonal(&self, n: u32, a: u32, b: u32, corner: u32) -> bool {
         let (y, a, b, corner) = (self.at(n).y, self.at(a), self.at(b), self.at(corner));
         if corner.closed || b.y > y || a.y > y || [a.kind, b.kind, corner.kind].contains(&WALKABLE_DOOR) {
@@ -1084,7 +1013,6 @@ impl Search<'_> {
         corner.malus >= 0.0 && (b.y < y || b.malus >= 0.0 || between_posts) && (a.y < y || a.malus >= 0.0 || between_posts)
     }
 
-    /// getBestH, with Target.updateBest
     fn best_h(&mut self, n: u32) -> f32 {
         let d = distance(self.place(n), self.target);
         if d < self.best_distance {
@@ -1179,7 +1107,7 @@ impl Search<'_> {
             if distance(self.place(n), q.start) >= q.range {
                 continue;
             }
-            // All eight first: a later direction can still change a node found by an earlier one.
+            // Collect all neighbours first because later directions can mutate earlier nodes.
             let count = self.neighbours(n, &mut list)?;
             for &m in &list[..count] {
                 let from = self.at(n);
@@ -1210,7 +1138,6 @@ impl Search<'_> {
     }
 }
 
-/// The path is in the first `nodes` places, first node first.
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub struct Found {
     pub nodes: usize,
@@ -1218,12 +1145,12 @@ pub struct Found {
     pub reads: usize,
 }
 
-/// A search with the rules of 1.20.1.
+/// Runs a path search under 1.20.1 rules.
 pub fn find(q: &Request, w: &World, s: &mut Scratch, out: &mut [[i32; OUT_INTS]], reads: &mut [Read]) -> Result<Found, Stop> {
     search(&widen(q), false, w, s, out, reads)
 }
 
-/// A search with the rules of 1.21.1. A request without `HEADER_1211` is refused.
+/// Runs a path search under 1.21.1 rules; rejects requests without `HEADER_1211`.
 pub fn find_1211(q: &Request1211, w: &World, s: &mut Scratch, out: &mut [[i32; OUT_INTS]], reads: &mut [Read]) -> Result<Found, Stop> {
     if q.header != HEADER_1211 {
         return Err(Stop::Java(-2));
@@ -1231,7 +1158,7 @@ pub fn find_1211(q: &Request1211, w: &World, s: &mut Scratch, out: &mut [[i32; O
     search(q, true, w, s, out, reads)
 }
 
-/// A search with the rules of the version that wrote the request.
+/// Runs a path search under the rules matching the wire request version.
 pub fn find_wire(q: Wire, w: &World, s: &mut Scratch, out: &mut [[i32; OUT_INTS]], reads: &mut [Read]) -> Result<Found, Stop> {
     match q {
         Wire::V1201(q) => find(q, w, s, out, reads),
@@ -1265,7 +1192,7 @@ fn search(q: &Request1211, new_rules: bool, w: &World, s: &mut Scratch, out: &mu
         s.versions.resize(sections, Cell::new(0));
     }
     let mut search = Search { q, new_rules, w, s, target: q.target, best: 0, best_distance: f32::MAX };
-    // If both share a hash, the goal node is the start node, as in the original.
+    // Match vanilla: when start and target share a node hash, target collapses to start.
     if hash(q.start[0], q.start[1], q.start[2]) == hash(q.target[0], q.target[1], q.target[2]) {
         search.target = q.start;
     }
@@ -1273,7 +1200,7 @@ fn search(q: &Request1211, new_rules: bool, w: &World, s: &mut Scratch, out: &mu
     let mut count = 0;
     let mut n = search.best;
     while n != NOBODY {
-        // Also ends a ring of nodes, which the shared hashes could in theory produce.
+        // Guard against cycles that hash collisions could theoretically form.
         if count == out.len() {
             return Err(Stop::Java(-3));
         }
@@ -1363,7 +1290,6 @@ mod tests {
         Ok((out[..n].iter().map(|v| [v[0], v[1], v[2]]).collect(), reached))
     }
 
-    /// getBlockPathType at (5, 2, 5) in one section of these state ids, with the neighbours looked at.
     fn single_at(states: &[State], ids: impl Fn(i32, i32, i32) -> u16) -> Result<u8, Stop> {
         let q = Request { skip_neighbours: 0, ..request() };
         with_search(states, ids, &widen(&q), false, |search| {
@@ -1372,7 +1298,6 @@ mod tests {
         })
     }
 
-    /// A search over one section of these state ids, before its first node, for looking at one step of it.
     fn with_search<R>(states: &[State], ids: impl Fn(i32, i32, i32) -> u16, q: &Request1211, new_rules: bool, f: impl FnOnce(&mut Search) -> R) -> R {
         let all = std::array::from_fn(|i| {
             let i = i as i32;
@@ -1389,12 +1314,10 @@ mod tests {
         f(&mut search)
     }
 
-    /// The same request as Java of 1.21.1 writes it (DANGER_TRAPDOOR has malus 0).
     fn new(q: &Request) -> Request1211 {
         Request1211 { header: HEADER_1211, ..widen(q) }
     }
 
-    /// Runs `q` under both rule sets: (1.20.1, 1.21.1).
     fn both(q: &Request, s: &Section) -> [Result<(Vec<[i32; 3]>, bool), Stop>; 2] {
         let states = [state(OPEN, EMPTY, 0.0), state(BLOCKED, FULL, 1.0)];
         let column = [s as *const Section];
@@ -1408,7 +1331,6 @@ mod tests {
         [run(false), run(true)]
     }
 
-    /// The neighbours of the start node (5, 1, 5) under each rule set, in output order, and whether a node exists at `probe`.
     fn neighbours_at(states: &[State], ids: impl Fn(i32, i32, i32) -> u16 + Copy, q: &Request, probe: [i32; 3]) -> [(Vec<[i32; 3]>, bool); 2] {
         let q = Request { start: [5, 1, 5], pos: [5.5, 1.0, 5.5], bounds: [5.2, 1.0, 5.2, 5.8, 2.95, 5.8], ..q.clone() };
         [false, true].map(|new_rules| {
@@ -1426,7 +1348,6 @@ mod tests {
 
     #[test]
     fn a_stored_open_neighbour_ends_the_scan() {
-        // Air, stone, a mod fluid whose FluidType says OPEN beside it, a cactus, a hook that says WALKABLE.
         let states = [
             state(OPEN, EMPTY, 0.0),
             state(BLOCKED, FULL, 1.0),
@@ -1440,12 +1361,9 @@ mod tests {
         };
         assert_eq!(at(&[]), Ok(WALKABLE));
         assert_eq!(at(&[([6, 2, 5], 3)]), Ok(15));
-        // The fluid at (4, 1, 4) is the first neighbour: vanilla stops there with OPEN, the cactus is never looked at.
         assert_eq!(at(&[([4, 1, 4], 2)]), Ok(OPEN));
         assert_eq!(at(&[([4, 1, 4], 2), ([6, 2, 5], 3)]), Ok(OPEN));
-        // A hook that gives back WALKABLE also ends the scan.
         assert_eq!(at(&[([4, 1, 4], 4), ([6, 2, 5], 3)]), Ok(WALKABLE));
-        // Nothing stored yet: Java.
         let mut unknown = states;
         unknown[3].adjacent = UNKNOWN;
         assert_eq!(single_at(&unknown, |x, y, z| if [x, y, z] == [6, 2, 5] { 3 } else { (y < 2) as u16 }), Err(Stop::Java(3)));
@@ -1480,7 +1398,6 @@ mod tests {
         assert_eq!(search(&request(), &s), Err(Stop::Java(9)));
     }
 
-    /// A port of IndirectMerger as it stands, for any two shapes.
     fn slow(a: &[f64], b: &[f64]) -> Vec<(i32, i32)> {
         let (mut d0, mut list) = (f64::NAN, Vec::new());
         let (mut i, mut j) = (0, 0);
@@ -1533,7 +1450,6 @@ mod tests {
 
     #[test]
     fn merged_shapes_use_their_full_cells() {
-        // A stair: the lower half, and the upper half where z is large.
         let bits = |n: u64| f64::from_bits(n);
         let stair = [0., 0., 0., 1., 1., 1., 0., 1., 0., 0.5, 1., 0., 0.5, 1., bits(0b11), bits(0b10)];
         let hit = |b: [f64; 6]| merged(&stair, [1, 2, 2], [5.0, 64.0, 7.0], b);
@@ -1543,7 +1459,6 @@ mod tests {
         assert!(!hit([5.2, 65.0, 7.1, 5.8, 66.0, 7.6]));
     }
 
-    /// Random little worlds with every branch of findAcceptedNode: water, doors, fences, trapdoors, lava, cactus, pits.
     fn golden_world(seed: u64) -> (Vec<State>, Box<Section>) {
         let mut r = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
         let mut next = move || {
@@ -1623,7 +1538,6 @@ mod tests {
         v
     }
 
-    /// Everything of each answer: every node with all its fields, reached, the reads, or the stop.
     fn fingerprint(rules: impl Fn(&Request, &World, &mut Scratch, &mut [[i32; OUT_INTS]], &mut [Read]) -> Result<Found, Stop>) -> u64 {
         let mut h = 0xcbf2_9ce4_8422_2325u64;
         let mut eat = |v: i64| {
@@ -1663,7 +1577,6 @@ mod tests {
         h
     }
 
-    /// Recorded from path.rs before the 1.21.1 rules were added: the 1.20.1 answers must stay bit for bit the same.
     #[test]
     fn rules_of_1201_unchanged() {
         let f = fingerprint(find);
@@ -1672,7 +1585,6 @@ mod tests {
 
     #[test]
     fn requests_of_1201_go_the_old_way() {
-        // Through the entry that Java calls, the 1.20.1 answers are the recorded ones too.
         let f = fingerprint(|q, w, s, o, r| {
             // SAFETY: a Request, 8-aligned, alive during the call.
             let wire = unsafe { Wire::at(q as *const Request as *const u8) };
@@ -1680,7 +1592,6 @@ mod tests {
             find_wire(wire, w, s, o, r)
         });
         assert_eq!(f, 0xeaee_898d_3e74_4e04, "{f:#x}");
-        // The mob's x stands where the header is, and 1.20.1 Java sends only finite numbers.
         assert!(f64::from_bits(HEADER_1211).is_nan());
         let q = new(&request());
         // SAFETY: as above.
@@ -1692,7 +1603,6 @@ mod tests {
         let mut out = vec![[0; OUT_INTS]; 64];
         let mut reads = [Read { column: 9, section: 9, version: 9 }; 4];
         assert_eq!(find_1211(&widen(&request()), &w, &mut Scratch::new(), &mut out, &mut reads), Err(Stop::Java(-2)));
-        // DANGER_TRAPDOOR is a start type only on 1.21.1.
         assert_eq!(find(&Request { start_type: 25, ..request() }, &w, &mut Scratch::new(), &mut out, &mut reads), Err(Stop::Java(-2)));
         assert!(find_1211(&new(&Request { start_type: 25, ..request() }), &w, &mut Scratch::new(), &mut out, &mut reads).is_ok());
     }
@@ -1711,7 +1621,6 @@ mod tests {
 
     #[test]
     fn a_raw_walkable_is_not_scanned_on_1211() {
-        // A block that a mod's hook gives the raw type WALKABLE, a cactus beside it.
         let states = [state(OPEN, EMPTY, 0.0), state(BLOCKED, FULL, 1.0), state(WALKABLE, EMPTY, 0.0), State { adjacent: 15, ..state(DAMAGE_OTHER, EMPTY, 0.0) }];
         let ids = |x, y, z| match [x, y, z] {
             [5, 2, 5] => 2,
@@ -1726,9 +1635,7 @@ mod tests {
                 search.single(5, 2, 5, raw, None)
             })
         });
-        // 1.20.1 getBlockPathTypeStatic scanned any WALKABLE (DANGER_OTHER = 15); 1.21.1 getPathTypeStatic returns a raw non-OPEN type as it is.
         assert_eq!(kinds, [Ok(15), Ok(WALKABLE)]);
-        // Air above ground is still scanned on 1.21.1 (the default arm).
         let air = |x, y, z| if [x, y, z] == [6, 2, 5] { 3 } else { (y < 2) as u16 };
         let kind = with_search(&states, air, &new(&q), true, |search| search.single(5, 2, 5, OPEN, None));
         assert_eq!(kind, Ok(15));
@@ -1739,15 +1646,12 @@ mod tests {
         let states = [state(OPEN, EMPTY, 0.0), state(BLOCKED, FULL, 1.0)];
         let [old, new] = neighbours_at(&states, |_, y, _| (y < 1) as u16, &request(), [0, 0, 0]);
         let around = |list: &[(i32, i32)]| list.iter().map(|&(dx, dz)| [5 + dx, 1, 5 + dz]).collect::<Vec<_>>();
-        // South, west, east, north; then NW, NE, SW, SE.
         assert_eq!(old.0, around(&[(0, 1), (-1, 0), (1, 0), (0, -1), (-1, -1), (1, -1), (-1, 1), (1, 1)]));
-        // North, east, south, west; then NE, SE, SW, NW.
         assert_eq!(new.0, around(&[(0, -1), (1, 0), (0, 1), (-1, 0), (1, -1), (1, 1), (-1, 1), (-1, -1)]));
     }
 
     #[test]
     fn corners_are_looked_up_only_after_their_pair_on_1211() {
-        // A wall north of the start, two high: the north neighbour is nothing, so 1.21.1 never looks at NE or NW.
         let states = [state(OPEN, EMPTY, 0.0), state(BLOCKED, FULL, 1.0)];
         let ids = |x, y, z| (y < 1 || x == 5 && z == 4 && y <= 2) as u16;
         let [old, new] = neighbours_at(&states, ids, &request(), [6, 1, 4]);
@@ -1759,21 +1663,17 @@ mod tests {
 
     #[test]
     fn a_corner_jump_tests_the_box_of_the_first_direction_on_1211() {
-        // A step at the SE corner and a ceiling over the east cell. 1.20.1 tests the jump from the east cell (it passes SOUTH) and
-        // hits the ceiling; 1.21.1 passes EAST, the first of the pair, and tests from the south cell, which is free.
         let states = [state(OPEN, EMPTY, 0.0), state(BLOCKED, FULL, 1.0)];
         let ids = |x, y, z| (y < 1 || [x, y, z] == [6, 1, 6] || [x, y, z] == [6, 3, 5]) as u16;
         let [old, new] = neighbours_at(&states, ids, &request(), [6, 2, 6]);
         assert!(!old.0.contains(&[6, 2, 6]));
         assert!(new.0.contains(&[6, 2, 6]));
-        // The mirror image: the ceiling over the south cell. Now 1.20.1 (SOUTH: from the east cell) goes up and 1.21.1 does not.
         let ids = |x, y, z| (y < 1 || [x, y, z] == [6, 1, 6] || [x, y, z] == [5, 3, 6]) as u16;
         let [old, new] = neighbours_at(&states, ids, &request(), [6, 2, 6]);
         assert!(old.0.contains(&[6, 2, 6]));
         assert!(!new.0.contains(&[6, 2, 6]));
     }
 
-    /// findAcceptedNode at (6, y, 5) from a WALKABLE start, under both rule sets: the node's place, kind and closed.
     fn accepted_at(states: &[State], ids: impl Fn(i32, i32, i32) -> u16 + Copy, q: &Request, y: i32, jumps: i32, from_floor: f64) -> [Option<([i32; 3], u8, bool)>; 2] {
         [false, true].map(|new_rules| {
             let wide = if new_rules { new(q) } else { widen(q) };
@@ -1787,7 +1687,6 @@ mod tests {
 
     #[test]
     fn after_a_jump_attempt_nothing_else_runs_on_1211() {
-        // A closed wooden door, two high, under stone. The jump finds nothing; 1.20.1 then makes the closed door node, 1.21.1 does not.
         let states = [state(OPEN, EMPTY, 0.0), state(BLOCKED, FULL, 1.0), state(DOOR_WOOD_CLOSED, FULL, 1.0)];
         let ids = |x, y, z| match [x, y, z] {
             [6, 1 | 2, 5] => 2,
@@ -1797,7 +1696,6 @@ mod tests {
         let [old, new] = accepted_at(&states, ids, &request(), 1, 1, 1.0);
         assert_eq!(old, Some(([6, 1, 5], DOOR_WOOD_CLOSED, true)));
         assert_eq!(new, None);
-        // Without a jump both make it.
         let [old, new] = accepted_at(&states, ids, &request(), 1, 0, 1.0);
         assert_eq!(old, new);
         assert_eq!(new, Some(([6, 1, 5], DOOR_WOOD_CLOSED, true)));
@@ -1810,7 +1708,6 @@ mod tests {
         let [old, new] = accepted_at(&states, ids, &request(), 3, 0, 2.0);
         assert_eq!(old, Some(([6, 0, 5], WATER, false)));
         assert_eq!(new, Some(([6, 1, 5], WATER, false)));
-        // Above the bottom both go down to the same place.
         let ids = |x, y, z| if x == 6 && z == 5 && (2..=4).contains(&y) { 2 } else { (y < 2) as u16 };
         let [old, new] = accepted_at(&states, ids, &request(), 4, 0, 3.0);
         assert_eq!(old, new);
@@ -1825,7 +1722,6 @@ mod tests {
         let [old, new] = accepted_at(&states, |_, y, _| (y < 1) as u16, &q, 3, 0, 2.0);
         assert_eq!(old, Some(([6, 2, 5], BLOCKED, false)));
         assert_eq!(new, Some(([6, 1, 5], WALKABLE, false)));
-        // With the usual malus both land on the ground; too deep a fall ends blocked in both.
         let q = Request { size: [1, 1, 1], ..request() };
         let [old, new] = accepted_at(&states, |_, y, _| (y < 1) as u16, &q, 3, 0, 2.0);
         assert_eq!(old, new);
@@ -1837,7 +1733,6 @@ mod tests {
 
     #[test]
     fn same_cache_slot_as_java() {
-        // From Java: (int) HashCommon.mix(BlockPos.asLong(x, y, z)) & 4095, fastutil 8.5.12.
         for ((x, y, z), key, slot) in [
             ((5, 2, 5), 0x1_4000_0050_02u64, 1951),
             ((-1, 64, -7), 0xffff_ffff_ffff_9040, 1831),
@@ -1872,19 +1767,16 @@ mod tests {
                 search.single(5, 2, 5, raw, None)
             })
         };
-        // Empty, or holding the types the blocks have now: as without the cache.
         assert_eq!(at(&cache), Ok(WALKABLE));
         cache_put(&cache, 5, 2, 5, OPEN);
         cache_put(&cache, 5, 1, 5, BLOCKED);
         cache_put(&cache, 6, 2, 5, OPEN);
         assert_eq!(at(&cache), Ok(WALKABLE));
-        // The cell itself, the block below or a neighbour cached with another type (a piston moved, a chunk loaded since): Java.
         for (x, y, z, kind) in [(5, 2, 5, BLOCKED), (5, 1, 5, OPEN), (6, 2, 5, DAMAGE_OTHER)] {
             let stale = type_cache();
             cache_put(&stale, x, y, z, kind);
             assert_eq!(at(&stale), Err(Stop::Java(-6)), "{x} {y} {z}");
         }
-        // An invalidated slot (null) or one holding another position does not count.
         let other = type_cache();
         cache_put(&other, 5, 2, 5, BLOCKED);
         other.kinds[cache_slot(block_key(5, 2, 5))].store(CACHE_EMPTY, Relaxed);
@@ -1892,7 +1784,6 @@ mod tests {
         other.kinds[cache_slot(block_key(5, 2, 5))].store(BLOCKED, Relaxed);
         other.positions[cache_slot(block_key(5, 2, 5))].store(block_key(5, 2, 5) ^ 1 << 12, Relaxed);
         assert_eq!(at(&other), Ok(WALKABLE));
-        // A whole search: a stale entry on the way stops it, and 1.20.1 requests never look at a cache.
         let s = section(|_, y, _| y == 0);
         let stale = type_cache();
         cache_put(&stale, 7, 1, 2, BLOCKED);

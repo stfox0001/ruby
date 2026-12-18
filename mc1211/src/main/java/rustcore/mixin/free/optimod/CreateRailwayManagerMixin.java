@@ -9,7 +9,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import rustcore.free.Threads;
 
 /**
- * Item 21 (Create railway network): GlobalRailwayManager holds server-wide trackNetworks, signalEdgeGroups, trains and sync.
+ * GlobalRailwayManager holds server-wide trackNetworks, signalEdgeGroups, trains and sync.
  * All readers, mutators and tick entry points take the shared Create railway Gate.Lane.
  */
 @Pseudo

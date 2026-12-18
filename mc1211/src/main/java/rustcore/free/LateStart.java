@@ -26,19 +26,8 @@ import rustcore.mixin.free.FreeServerLevelAccess;
 import rustcore.mixin.free.LateAccess;
 import rustcore.mixin.free.TorchTogglesAccess;
 
-/**
- * The late install of free regions into one running level (Global.activateIfReady), on the Server thread at the head of a server tick,
- * between two ticks: the level ran as the original until now. The constructor makes the FreeLevel and reads what the level holds, without
- * writing anything (an exception there leaves the level as it is); {@link #apply} then puts the forwarding objects into the fields and
- * moves everything into VOID: the chunk containers of the scheduled ticks (removeContainer, then addContainer of the RegionTicks, so the
- * listener and owner are set as at a chunk load; VOID's clock is the game time now, so no trigger moves), the entities of the tick list, the
- * block entity tickers (and Forge's fresh block entities), the waiting block events and the torch toggle history (R2, on VOID's shared
- * clock, which is the game time now). Last every loaded chunk is replayed through chunkLoaded, as during prepareLevels: in part 1e these
- * land changes wait for the first window, which moves all of it from VOID into the regions; in the other modes they apply at once.
- *
- * <p>Between two ticks the original structures hold nothing in flight: LevelTicks only keeps its containers (cleanupAfterTick emptied the
- * rest), the entity list is not walked, the tickers' pending list and the Forge pending fresh list are empty or are moved in order.
- */
+/** Installs free regions into an already-running ServerLevel on the Server thread between ticks.
+ * The constructor snapshots level state read-only; apply() swaps fields and moves state into VOID. */
 final class LateStart {
     final ServerLevel level;
     final FreeLevel fl;
@@ -76,7 +65,6 @@ final class LateStart {
         events = new ArrayList<>(sl.rustcore$blockEvents());
         List<RedstoneTorchBlock.Toggle> t = TorchTogglesAccess.rustcore$recent().get(level);
         toggles = t == null ? List.of() : new ArrayList<>(t);
-        // Every chunk between setLoaded(true) and its unload: visible, still updating, or waiting for its unload.
         ChunkMapAccess map = (ChunkMapAccess) level.getChunkSource().chunkMap;
         LongOpenHashSet seen = new LongOpenHashSet();
         List<ChunkHolder> holders = new ArrayList<>();
@@ -88,11 +76,11 @@ final class LateStart {
             if (c instanceof ImposterProtoChunk p) c = p.getWrapped();
             if (c instanceof LevelChunk lc && ((LateAccess) lc).rustcore$loaded() && seen.add(lc.getPos().toLong())) chunks.add(lc);
         }
-        // Last: the constructor makes the server's Global too (Global.of), which Global.activate takes back if a later level fails here.
+        // Create Global last so Global.activate can roll back if a later level fails.
         fl = ((FreeHolder) level).rustcore$newFree();
     }
 
-    /** Writes the fields and moves the contents. Server thread; an exception from here on leaves the level half changed (a crash). */
+    /** Swaps level fields and migrates state on the Server thread; throws here leave the level partially mutated. */
     void apply() {
         FreeServerLevelAccess sl = (FreeServerLevelAccess) level;
         FreeLevelAccess la = (FreeLevelAccess) level;
@@ -114,7 +102,7 @@ final class LateStart {
         la.rustcore$pendingTickers().clear();
         for (TickingBlockEntity t : tickers) {
             if (FreeLevel.posOf(t) == null) {
-                // Neither a position nor a known wrapper: it cannot be placed by land; VOID keeps it as a level without land would.
+                // Positionless ticker stays in VOID.
                 fl.VOID.tickers.add(t);
             } else {
                 fl.addTicker(t);
@@ -126,7 +114,7 @@ final class LateStart {
         }
         sl.rustcore$blockEvents().clear();
         for (BlockEventData e : events) fl.blockEvent(e);
-        // Lockstep still runs scheduled torch ticks on the server with the level history.
+        // Lockstep keeps redstone torch history on the server level.
         if (!fl.synchronizedTicks() && !toggles.isEmpty()) {
             TorchTogglesAccess.rustcore$recent().remove(level);
             fl.VOID.toggles.addAll(toggles);

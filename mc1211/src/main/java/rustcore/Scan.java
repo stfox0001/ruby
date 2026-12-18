@@ -24,10 +24,7 @@ import org.objectweb.asm.tree.InvokeDynamicInsnNode;
 import org.objectweb.asm.tree.MethodInsnNode;
 import org.objectweb.asm.tree.MethodNode;
 
-/**
- * Reads code of mods and finds reasons why it must not run on several threads at once: it keeps something outside of its own
- * variables, or looks past the chunk it was given. What it cannot follow counts as a reason too.
- */
+/** Scans mod bytecode for reasons a class cannot safely run concurrently across threads (shared state or world access). */
 final class Scan {
     private static final int MOST = 400;
     private static final Map<String, String> DONE = new HashMap<>();
@@ -41,7 +38,7 @@ final class Scan {
 
     private Scan() {}
 
-    /** The first reason against running the methods of a class at once, or null. `name` has dots. */
+    /** Returns the first concurrency hazard found for the dotted class name, or null if safe. */
     static synchronized String problem(String name) {
         return DONE.computeIfAbsent(name, n -> {
             String problem;
@@ -72,7 +69,6 @@ final class Scan {
         return node;
     }
 
-    /** The file as the mod ships it. Classes of mixins cannot be loaded. */
     private static InputStream open(String file) throws IOException {
         InputStream in = Scan.class.getClassLoader().getResourceAsStream(file);
         if (in != null) return in;
@@ -103,16 +99,13 @@ final class Scan {
                     if ((m.access & (Opcodes.ACC_STATIC | Opcodes.ACC_PRIVATE | Opcodes.ACC_FINAL)) == 0 && !name.startsWith("<")) below(owner, name, desc);
                     return body(at, m);
                 }
-                // Parts of the original that a mixin names are those of the original.
                 if (m.visibleAnnotations != null && m.visibleAnnotations.stream().anyMatch(a -> a.desc.startsWith("Lorg/spongepowered/"))) return null;
                 unknown = true;
             }
         }
-        // Otherwise it is inherited from original code.
         return unknown && !below(owner, name, desc) ? "unknown class behind " + name : null;
     }
 
-    /** Follows a method into every class of every mod that may be behind it. Returns whether there is one. */
     private boolean below(String owner, String name, String desc) throws Exception {
         boolean found = false;
         for (String type : index().getOrDefault(owner, List.of())) {
@@ -124,7 +117,6 @@ final class Scan {
         return found;
     }
 
-    /** The classes directly below each class and interface, as the loader found them when it started (Forge: its scan data). */
     private static Map<String, List<String>> index() {
         if (below != null) return below;
         below = Platform.get().subclassIndex();
@@ -145,7 +137,6 @@ final class Scan {
                 if (f.desc.startsWith("[")) keepsArray = true;
                 if (f.desc.contains("Random")) return "shared random " + f.name;
                 if (f.desc.contains("MutableBlockPos") || f.desc.contains("java/lang/StringBuilder") || f.desc.contains("/mutable/Mutable")) return "shared " + f.name;
-                // Configuration, registries and the like are only read. Collections count if the method also changes one.
                 if (f.desc.startsWith("Ljava/util/") && !f.desc.startsWith("Ljava/util/concurrent/") && !f.desc.startsWith("Ljava/util/function/") || f.desc.startsWith("Lit/unimi/") || f.desc.startsWith("Lcom/google/common/")) {
                     keeps = true;
                     kept = f.name;
@@ -166,7 +157,7 @@ final class Scan {
         return writesArray && keepsArray ? "writes to an array it may share" : null;
     }
 
-    /** Whether a mixin has put this interface on chunks. What it keeps then belongs to the chunk, which only one thread works on. */
+    /** True if a mixin added this interface to chunks, meaning its state belongs to a single-threaded chunk. */
     private static boolean ofChunks(String owner) throws ClassNotFoundException {
         return Class.forName(owner.replace('/', '.'), false, Scan.class.getClassLoader()).isAssignableFrom(ProtoChunk.class);
     }

@@ -3,7 +3,7 @@ package rustcore.free;
 import static rustcore.free.ModelTest.check;
 
 /**
- * When FOLD happens (plan section 9): one region alone for 10 s folds; a folded world with two parts unfolds after 5 s; a short
+ * When FOLD happens: one region alone for 10 s folds; a folded world with two parts unfolds after 5 s; a short
  * moment does neither. Scheduled ticks keep their delays through fold and unfold. Single thread, times given by the test.
  */
 final class FoldTest {

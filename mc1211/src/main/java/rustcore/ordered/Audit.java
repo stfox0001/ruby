@@ -21,15 +21,8 @@ import org.spongepowered.asm.mixin.transformer.meta.MixinMerged;
 import rustcore.RustCore;
 import rustcore.ShadowBudget;
 
-/**
- * audit mode comparisons for slab and C2 (plan 9.3): the original result is always the one returned. Also the scanner gates of
- * kinds COLLIDERS and SLAB: a foreign mixin that touches one of the methods a kind relies on turns that kind off. Owner: part A.
- *
- * <p>Policy (plan 9.3): a slab mismatch cannot happen by construction, so one turns {@link Slab#off} for the whole run and is
- * logged loudly; a C2 mismatch turns {@link Colliders#off}. With -Druby.ordered=audit every hit is compared; with on, one hit
- * in 256 is compared when {@link ShadowBudget} allows it (the comparison runs the original and returns its result, so it can never
- * change anything either).
- */
+/** Checks slab and collision-skip hits against vanilla without changing the result of any compared call.
+ * A mismatch disables the corresponding feature. Reject foreign hooks unless they meet the exact class and behavior checks. */
 public final class Audit {
     private static final ShadowBudget BUDGET = new ShadowBudget("ordered");
     public static final AtomicLong slabCompared = new AtomicLong(), slabWrong = new AtomicLong();
@@ -37,16 +30,12 @@ public final class Audit {
 
     private Audit() {}
 
-    /**
-     * Whether this hit is compared with the original: always in audit, 1 in 256 within the shadow budget in on. {@code count} is a
-     * use count the caller keeps where only one thread writes it (a slab, a PayModel), so no shared counter is written per hit.
-     */
+    /** Samples hits for vanilla comparison (always in audit mode, 1-in-256 within budget otherwise). */
     public static boolean compare(int count) {
         if (OrderedFlag.AUDIT) return true;
         return (count & 255) == 0 && BUDGET.allow();
     }
 
-    /** A slab answer next to the original one; returns the original. */
     public static BlockState state(BlockState slab, BlockState real, int x, int y, int z, String where) {
         slabCompared.incrementAndGet();
         if (slab != real) slabWrong(where + " block at " + x + " " + y + " " + z + ": slab " + slab + ", chunk " + real);
@@ -64,9 +53,8 @@ public final class Audit {
         Slab.off = true;
     }
 
-    /** C2 said "nothing can collide" and the original found something. */
     public static void collidersWrong(String what) {
-        if (collidersWrong.incrementAndGet() <= 20) RustCore.LOG.error("[ruby] ordered colliders MISMATCH, C2 is off for this run: {}", what);
+        if (collidersWrong.incrementAndGet() <= 20) RustCore.LOG.error("[ruby] ordered colliders MISMATCH, collision skipping is off for this run: {}", what);
         Colliders.off = true;
     }
 
@@ -79,15 +67,10 @@ public final class Audit {
             collidersCompared.get(), collidersWrong.get(), Colliders.off ? " (off)" : "");
     }
 
-    // ----- scanner gates -----
 
-    /** Mixins of these packages only make the same results faster or are rustcore itself; anything else changes what a kind assumes. */
     private static final String[] OWN = {"rustcore."};
 
-    /**
-     * The foreign mixins merged into these classes (and their game superclasses) that name any of the given methods (Mojang, SRG or
-     * intermediary names) in their annotations or overwrite one of them. Mixins whose class cannot be read count as touching.
-     */
+    /** Finds foreign mixins merged into types (and game superclasses) that target or overwrite any listed method. */
     public static Set<String> foreign(Class<?>[] types, String... names) {
         Set<String> found = new TreeSet<>();
         Set<String> wanted = Set.of(names);
@@ -144,7 +127,6 @@ public final class Audit {
         "c8e26ccd6a390907c7cfbd6599b92804782b18cbff55ecfcfeaa4d65593f4bc9");
     private static final java.util.Map<String, Boolean> REVIEWED_SEEN = new java.util.concurrent.ConcurrentHashMap<>();
 
-    /** Whether the mixin class is one of {@link #REVIEWED}, byte for byte. */
     static boolean reviewed(ClassLoader loader, String mixin) {
         String hashes = REVIEWED.get(mixin);
         if (hashes == null) return false;
@@ -171,11 +153,7 @@ public final class Audit {
 
     private static final java.util.Map<String, Boolean> TOUCHES = new java.util.concurrent.ConcurrentHashMap<>();
 
-    /**
-     * Whether any annotation string of the mixin class names one of the methods, or a method it merges has that name (an overwrite,
-     * with or without @Overwrite). A @Shadow or @Unique method of that name only calls or sits next to
-     * the method, and an injector handler's own name is free (its annotation strings name its target): neither counts.
-     */
+    /** True if mixin annotations reference a target method or the mixin merges a non-Shadow/Unique method of that name. */
     private static boolean touches(ClassLoader loader, String mixin, Set<String> wanted) {
         String key = mixin + "|" + String.join(",", new TreeSet<>(wanted));
         return TOUCHES.computeIfAbsent(key, k -> {
@@ -200,7 +178,6 @@ public final class Audit {
                                     declared = true;
                                     return null;
                                 }
-                                // An injector handler: its target strings count, its own (free) name does not.
                                 if (d.startsWith("Lorg/spongepowered/asm/mixin/injection/") || d.startsWith("Lcom/llamalad7/mixinextras/")) declared = true;
                                 return new Strings(strings);
                             }
@@ -227,10 +204,6 @@ public final class Audit {
         });
     }
 
-    /**
-     * "collide", "Lnet/...;collide(...)", "collide(Lnet/...)", "lambda$collide$3": the name stands alone, not inside a longer name.
-     * '$' is a boundary, so a mixin on a lambda of a method counts as one on the method.
-     */
     private static boolean names(String s, String w) {
         for (int at = s.indexOf(w); at >= 0; at = s.indexOf(w, at + 1)) {
             boolean before = at == 0 || !namePart(s.charAt(at - 1));
