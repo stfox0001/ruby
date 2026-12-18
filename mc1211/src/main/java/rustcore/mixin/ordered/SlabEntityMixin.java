@@ -10,8 +10,8 @@ import org.spongepowered.asm.mixin.injection.Redirect;
 import rustcore.ordered.Slab;
 
 /**
- * Slab reads in checkInsideBlocks and the friction and speed blocks (plan 5.2); the feet block is SlabFeetMixin. Only with kind SLAB.
- * Owner: part A. Each redirect replaces one level.getBlockState(pos) by {@link Slab#read}, which returns the same instance or runs
+ * Slab reads in checkInsideBlocks and the friction and speed blocks; the feet block is SlabFeetMixin. Only with kind SLAB.
+ * Each redirect replaces one level.getBlockState(pos) by {@link Slab#read}, which returns the same instance or runs
  * the original; nothing else in the method changes. Positions outside the slab, or a read set that changed in between (a block
  * that entityInside changed, for example), run the original read.
  *

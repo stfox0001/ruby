@@ -9,7 +9,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import rustcore.free.Threads;
 
 /**
- * K4, Carpet's profiler (/profile health, /profile entities): sections are started and ended from hooks that in free mode run on
+ * Carpet's profiler (/profile health, /profile entities): sections are started and ended from hooks that in free mode run on
  * region threads (tickChunk sections, guardEntityTick) and add into static fastutil maps (SECTION_STATS, ENTITY_TIMES, ENTITY_COUNT),
  * with the open token kept in a field of the level. Diagnostics, and with several threads the times have no exact meaning, so the
  * cheapest safe option: on a region pool thread a section is never started (null token) nor ended; on every other thread (the Server

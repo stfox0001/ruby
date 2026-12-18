@@ -21,14 +21,9 @@ import rustcore.ordered.OrderedFlag;
 import rustcore.region.Phase;
 import rustcore.region.RegionThread;
 
-/**
- * Faster search for entities near a place. Only the list of candidates gets shorter: the original loops still test every
- * candidate themselves, so their rules, and what mods add to them, stay in force.
- */
+/** Narrows entity-section box queries using BoxTable; callers still run their original filters on candidates. */
 public final class Crowd {
-    /** Below this, looking at each entity is as fast. */
     private static final int MIN = 16;
-    /** Lower than MIN, so a section at the limit does not build its table again and again. */
     private static final int KEEP = 8;
 
     private static Mode mode = Mode.OFF;
@@ -38,13 +33,10 @@ public final class Crowd {
     private static long unusual, checks, mismatches, nearestChecks, nearestMismatches;
     private static final Counts ALL = new Counts();
     private static long lastReport = System.nanoTime(), reportedSearches;
-    /** Shadow mode: the comparisons may use only a share of the time (ShadowBudget); the original runs alone in between. */
     private static final ShadowBudget NEAR_BUDGET = new ShadowBudget("searches"), NEAREST_BUDGET = new ShadowBudget("nearest");
 
-    /** Each region counts for itself: sums of several threads would lose numbers and slow the cores down. */
     public static final class Counts {
         private long searches, looked, matches, built, dropped, tests, testsSaved, errors;
-        /** Stage 0 only: what the report already took over from a free region thread's counts. */
         private final long[] reported = new long[8];
 
         private long value(int i) {
@@ -61,7 +53,6 @@ public final class Crowd {
         }
     }
 
-    /** Stage 0: how much field i of all free region threads' counts grew since the last report. Server thread only. */
     private static long freeDelta(int i) {
         long sum = 0;
         for (Counts c : FREE_COUNTS) {
@@ -72,15 +63,8 @@ public final class Crowd {
         return sum;
     }
 
-    /**
-     * Ordered stage 0: free region threads (rustcore.free.RegionThread) search and keep the tables of
-     * the entity sections whose land their own region owns at this moment (FreeLevel.zoneOfSection; land changes only in the window,
-     * while every region is parked). Every other table they leave alone, as before: they walk the plain list and only mark the table
-     * as out of date when they change its section. A constant: with -Druby.ordered off (the default) or kind crowd off, every
-     * test of it is false and this class behaves exactly as before.
-     */
+    /** When enabled, free region threads maintain and query BoxTables only for sections owned by their region. */
     public static final boolean FREE = OrderedFlag.kind(Kind.CROWD);
-    /** Stage 0: the counts of each free region thread, summed only by the report (each thread writes only its own). */
     private static final java.util.List<Counts> FREE_COUNTS = new java.util.concurrent.CopyOnWriteArrayList<>();
     private static final ThreadLocal<Counts> FREE_COUNT = ThreadLocal.withInitial(() -> {
         Counts c = new Counts();
@@ -96,12 +80,10 @@ public final class Crowd {
         return thread instanceof RegionThread worker ? worker.crowd : ALL;
     }
 
-    /** Stage 0: a free region thread inside a region tick, with kind crowd allowed now (switch, kind, this tick of the pay model). */
     private static boolean freeSearch() {
         return Thread.currentThread() instanceof rustcore.free.RegionThread && rustcore.free.RegionData.current() != null && Ordered.kindOn(Kind.CROWD);
     }
 
-    /** Stage 0: whether this free region thread's region owns the land of these entities (the first one tells: all are in one section). */
     private static boolean ownLand(Collection<?> all) {
         Iterator<?> it = all.iterator();
         if (!it.hasNext() || !(it.next() instanceof Entity e)) return false;
@@ -109,7 +91,6 @@ public final class Crowd {
         return fl != null && fl.zoneAt(e.getBlockX(), e.getBlockZ()) == rustcore.free.RegionData.current();
     }
 
-    /** Takes over what a worker has counted. */
     public static void add(Counts c) {
         ALL.searches += c.searches;
         ALL.looked += c.looked;
@@ -122,7 +103,7 @@ public final class Crowd {
         c.searches = c.looked = c.matches = c.built = c.dropped = c.tests = c.testsSaved = c.errors = 0;
     }
 
-    /** A table made by a region belongs to the server thread again when the regions are done. */
+    /** Region-built tables return ownership to the server thread once the region finishes. */
     static Thread owner() {
         Thread thread = Thread.currentThread();
         return thread instanceof RegionThread || FREE && thread instanceof rustcore.free.RegionThread ? serverThread : thread;
@@ -153,14 +134,13 @@ public final class Crowd {
         return 1;
     }
 
-    /** What EntitySection gets from the mixin. */
     public interface Section {
         BoxTable rustcore$table();
 
         void rustcore$table(BoxTable table);
     }
 
-    /** Replaces the iterator over a section. {@code list} is what would be walked, {@code all} everything in the section. */
+    /** Replaces the section entity iterator with a BoxTable-filtered candidate iterator when active. */
     @SuppressWarnings("unchecked")
     public static <T> Iterator<T> near(Section section, Collection<?> all, Collection<T> list, Class<?> type, AABB box) {
         if (mode == Mode.OFF || list.size() < MIN || Thread.currentThread() != serverThread && (mode == Mode.SHADOW || !Phase.worker()) && !(FREE && mode != Mode.SHADOW && freeSearch())) return plain(list);
@@ -177,7 +157,7 @@ public final class Crowd {
     @SuppressWarnings("unchecked")
     private static <T> Iterator<T> search(Section section, Collection<?> all, Collection<T> list, Class<?> type, AABB box) {
         BoxTable table = section.rustcore$table();
-        // Stage 0: a free region thread uses, drops and builds only tables of its own land; any other is left to its owner.
+        // Free region threads only touch tables for their own land.
         if (FREE && Thread.currentThread() instanceof rustcore.free.RegionThread && (table != null ? !table.regionOwns() : !ownLand(all))) return plain(list);
         if (table != null && (table.stale || table.size() != all.size())) {
             drop(section, table);
@@ -201,8 +181,6 @@ public final class Crowd {
             check(table, list, type, box, found);
             return list.iterator();
         }
-        // Stage 0 audit (-Druby.ordered=audit): a free region thread compares the table's answer with the plain walk and walks
-        // the plain list, so audit changes nothing.
         if (FREE && OrderedFlag.AUDIT && Thread.currentThread() instanceof rustcore.free.RegionThread) {
             auditFree(list, type, box, found, table);
             return plain(list);
@@ -211,14 +189,14 @@ public final class Crowd {
         return (Iterator<T>) (type == null ? new Found(found) : new FoundOfType(found, type));
     }
 
-    /** A worker may have to wait inside the loop while others change what they own, so it walks a copy. */
+    /** Workers walk a snapshot copy because other threads may mutate sections while a worker waits. */
     @SuppressWarnings("unchecked")
     private static <T> Iterator<T> plain(Collection<T> list) {
         return Phase.worker() && !list.isEmpty() ? (Iterator<T>) new Found(list.toArray(new Entity[0])) : list.iterator();
     }
 
     private static BoxTable build(Collection<?> all) {
-        // A client world in the same process has its own thread and must not share tables.
+        // Client worlds run on their own thread and must not share server tables.
         for (Object o : all) {
             if (!(o instanceof Entity e) || e.level().isClientSide() || ((Boxed) e).rustcore$table() != null) return null;
         }
@@ -250,17 +228,14 @@ public final class Crowd {
         counts().dropped++;
     }
 
-    /** Stage 0 audit counts (free region threads, several at once). */
     private static final java.util.concurrent.atomic.AtomicLong FREE_AUDITS = new java.util.concurrent.atomic.AtomicLong(), FREE_MISMATCHES = new java.util.concurrent.atomic.AtomicLong();
 
-    /** The entities of the plain list whose box touches the query, in list order (what the original loop keeps), against the table's. */
     private static void auditFree(Collection<?> list, Class<?> type, AABB box, Entity[] found, BoxTable table) {
         List<Object> expected = new ArrayList<>();
         for (Object o : list) if (((Entity) o).getBoundingBox().intersects(box)) expected.add(o);
         List<Object> actual = new ArrayList<>(found.length);
         for (Entity e : found) {
             if (type != null && !type.isInstance(e)) continue;
-            // An unusual box always matches in the table; the original loop then rejects it, as this does.
             if (e.getBoundingBox().getClass() != AABB.class && !e.getBoundingBox().intersects(box)) continue;
             actual.add(e);
         }
@@ -279,7 +254,6 @@ public final class Crowd {
             List<Object> actual = new ArrayList<>(Arrays.asList(answer));
             if (type != null) actual.removeIf(o -> !type.isInstance(o));
             checks++;
-            // Boxes of a mod's own class always match here; the original loop then rejects them, as this does.
             actual.removeIf(o -> {
                 AABB own = ((Entity) o).getBoundingBox();
                 if (own.getClass() == AABB.class || own.intersects(box)) return false;
@@ -334,17 +308,12 @@ public final class Crowd {
         }
     }
 
-    /**
-     * The matches of the table, as long as nothing changes the section. The original loop tests each entity when it gets there,
-     * on the list's fail-fast iterator, and callbacks run inside the loop. When one of them moves, adds or removes an entity,
-     * the walk goes on like that iterator from the same place: on the list itself, or, when the list was changed, ending or
-     * throwing ConcurrentModificationException where the original would.
-     */
+    /** Iterates table matches until the section mutates, then resumes on the live list or throws
+     * ConcurrentModificationException at the same point as the vanilla fail-fast iterator. */
     private static final class Checked<T> implements Iterator<T> {
         private final Entity[] found;
         private final Class<?> type;
         private final Collection<T> list;
-        /** The section as the original iterator saw it (filled only when a list changes), and that iterator: it tells whether the list itself was changed. */
         private final BoxTable.Before before;
         private final Iterator<T> probe;
         private final BoxTable table;
@@ -352,7 +321,6 @@ public final class Crowd {
         private int next;
         private Object last;
         private Iterator<T> live;
-        /** Set when the list was changed: where the original iterator stands. */
         private int cursor = -1;
 
         Checked(Entity[] found, Class<?> type, Collection<T> list, BoxTable table) {
@@ -369,7 +337,6 @@ public final class Crowd {
             if (live == null && cursor < 0 && (table.mods != mods || table.stale)) {
                 int at = -1;
                 if (last != null) {
-                    // Without a copy no list was changed through the table (only moves): the list is still the one walked.
                     Iterator<?> was = before.set() ? Arrays.asList(before.entities()).iterator() : list.iterator();
                     for (int i = 0; was.hasNext(); ) {
                         Object o = was.next();
@@ -495,7 +462,6 @@ public final class Crowd {
 
     static void report(boolean force) {
         if (FREE) {
-            // Stage 0: the free region threads' counts, read here without stopping them (each long is written by one thread only).
             ALL.searches += freeDelta(0);
             ALL.looked += freeDelta(1);
             ALL.matches += freeDelta(2);

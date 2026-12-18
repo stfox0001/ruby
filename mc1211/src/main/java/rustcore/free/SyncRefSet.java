@@ -7,7 +7,7 @@ import java.util.Collection;
 import java.util.function.Consumer;
 
 /**
- * Optimisation plan item 5: the type of the field Canary / Radium / Lithium add to ServerLevel for their inactive navigations
+ * The type of the field Canary / Radium / Lithium add to ServerLevel for their inactive navigations
  * (activeNavigations), made safe for region threads. Mobs register and unregister their navigation on their own region thread, so
  * several threads change it at once; the walk (sendBlockUpdated on the Server thread, in the window) gets a copy taken under the lock.
  * Same content and order as the plain set.

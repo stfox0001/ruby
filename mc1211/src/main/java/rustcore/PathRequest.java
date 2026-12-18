@@ -117,10 +117,7 @@ public final class PathRequest {
         return context.stale ? null : rail;
     }
 
-    /**
-     * Writes the column list of the region's chunks at {@code at} (x first, then z; 0 where no chunk is loaded) and remembers the chunks
-     * in {@code keep} when it is not null, so their native memory stays alive. Returns null, or why Rust cannot search there.
-     */
+    /** Writes chunk column addresses at {@code at} and pins chunks in {@code keep}; returns an error reason or null. */
     static String columns(long at, ChunkAccess[][] chunks, int sections, Object[] keep) {
         int width = chunks.length, depth = chunks[0].length;
         if (width * depth > MAX_CHUNKS) return "large region";
@@ -137,17 +134,14 @@ public final class PathRequest {
         return null;
     }
 
-    /**
-     * For slabs (owner thread only): the address of the chunk's column list after the given sections were brought up to date, or 0 when
-     * the state table is full. Reads only the chunk that the caller already holds; loads nothing.
-     */
+    /** Owner thread only: refreshes the given sections of an already-held chunk and returns its column address, or 0 if full. */
     public static long column(LevelChunk chunk, int sections, int lowestSection, int highestSection) {
         PathColumn column = PathColumn.of(chunk, sections);
         for (int s = Math.max(0, lowestSection); s <= Math.min(sections - 1, highestSection); s++) if (!column.refresh(chunk, s)) return 0;
         return column.address;
     }
 
-    /** The state table that look and path calls get: its address. Read it on the owner thread, with {@link #states()} and {@link #generation()}. */
+    /** State-table address; read on the owner thread alongside statesLength() and generation(). */
     public static long states() {
         return PathTable.address;
     }
@@ -160,12 +154,10 @@ public final class PathRequest {
         return PathTable.generation;
     }
 
-    /** The block state of a state id, as the chunk holds it. */
     public static net.minecraft.world.level.block.state.BlockState state(int id) {
         return PathTable.state(id);
     }
 
-    /** Whether the Rust path search is ready (library, rules, tables). */
     public static boolean ready() {
         return PathSearch.ready();
     }
@@ -174,13 +166,8 @@ public final class PathRequest {
         return U;
     }
 
-    /**
-     * Kind pathspec (plan 5.3): writes the request and column list that {@code mob.getNavigation().moveTo(target, speed)} would give
-     * the Rust search if it ran now, as GroundPathNavigation.createPath(entity, 1), PathNavigation.createPath and PathFinder.findPath
-     * prepare it. Owner thread only; reads blocks only through a PathNavigationRegion, so no chunk is loaded; changes no game object (a
-     * fresh evaluator is prepared without the mob's onPathfindingStart hook). Returns the number of columns, or 0 when the search
-     * would not run or not run in Rust. A wrong guess is only a miss: the use site compares the whole request first.
-     */
+    /** Owner thread only: builds a speculative request/columns pair without loading chunks or mutating game state.
+     * Returns column count, or 0 if not eligible; the use site compares the full request before reusing it. */
     public static int predict(Mob mob, net.minecraft.world.entity.LivingEntity target, long request, long columns, int capacity, Object[] keep) {
         try {
             return Prediction.gather(mob, target, request, columns, capacity, keep);
@@ -189,7 +176,7 @@ public final class PathRequest {
         }
     }
 
-    /** Apart, so its accessors (applied only with kind pathspec on) are loaded only when a prediction runs. */
+    /** Separate class so ordered-mode accessor interfaces load only when prediction runs. */
     private static final class Prediction {
         static int gather(Mob mob, net.minecraft.world.entity.LivingEntity entity, long request, long columns, int capacity, Object[] keep) {
             if (!PathGates.RUST_RULES || !PathSearch.ready() || !(mob.level() instanceof ServerLevel level) || level.isDebug()) return 0;
@@ -210,7 +197,6 @@ public final class PathRequest {
             BlockPos from = mob.blockPosition();
             int i = (int) (range + 8.0F);
             PathNavigationRegion region = new PathNavigationRegion(level, from.offset(-i, -i, -i), from.offset(i, i, i));
-            // GroundPathNavigation.createPath(BlockPos, int) for the usual case: the target stands on something. Anything else is a miss.
             BlockPos at = entity.blockPosition();
             if (!region.getBlockState(at).isAir() || region.getBlockState(at.below()).isAir() || at.getY() - 1 <= level.getMinY()) return 0;
             net.minecraft.world.level.pathfinder.Path old = navigation.getPath();
@@ -220,7 +206,6 @@ public final class PathRequest {
             if (chunks.length * chunks[0].length > capacity) return 0;
             if (columns(columns, chunks, level.getSectionsCount(), keep) != null) return 0;
 
-            // PathFinder.findPath: prepare (without the mob's hook), start, goal.
             net.minecraft.world.level.pathfinder.WalkNodeEvaluator evaluator = new net.minecraft.world.level.pathfinder.WalkNodeEvaluator();
             evaluator.setCanPassDoors(real.canPassDoors());
             evaluator.setCanOpenDoors(real.canOpenDoors());

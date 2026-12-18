@@ -42,7 +42,6 @@ final class FreeCheck {
         this.fl = fl;
     }
 
-    /** Something found outside an audit; reported with the next one. */
     void problem(String what) {
         late.add(what);
     }
@@ -53,7 +52,7 @@ final class FreeCheck {
     }
 
     private void audit(boolean entitiesRan) {
-        // fix: tick writes posted by other threads go into the maps first (all regions are held here), so the audit sees them.
+        // Drain cross-thread tick writes while all regions are held so the audit sees consistent maps.
         if (!fl.synchronizedTicks()) RegionTicks.drainAll(fl);
         List<String> bad = new ArrayList<>(late);
         late.clear();
@@ -64,7 +63,6 @@ final class FreeCheck {
         }
         String l = fl.land.audit();
         if (l != null) bad.add("land: " + l);
-        // The section map is the land.
         Long2ObjectMap<RegionData> owners = fl.owners();
         int sections = 0;
         for (Region r : fl.land.regions()) {
@@ -78,14 +76,12 @@ final class FreeCheck {
             }
         }
         if (sections != owners.size()) bad.add("section map has " + owners.size() + " sections, land " + sections);
-        // Land exists exactly where chunks are loaded.
         for (Long2ObjectMap.Entry<LongArrayList> e : fl.chunks.long2ObjectEntrySet()) {
             if (e.getValue().isEmpty()) bad.add("empty chunk list kept");
             if (!fl.land.hasLand(e.getLongKey())) bad.add("loaded chunks without land at section " + Land.sx(e.getLongKey()) + "," + Land.sz(e.getLongKey()));
         }
         if (fl.chunks.size() != sections) bad.add(fl.chunks.size() + " sections with loaded chunks, " + sections + " with land");
         List<RegionData> all = fl.all();
-        // Clocks of mode turn: every region that ticked shows the game time and runs its ticks on it.
         long game = fl.level.getGameTime();
         int count = fl.server.getTickCount();
         for (RegionData d : all) {
@@ -93,7 +89,6 @@ final class FreeCheck {
             Clock.Own o = d.region.clock();
             if (o.shown() != game || o.tickTime() != game || o.count() != count) bad.add(d + " clock shown " + o.shown() + " tick " + o.tickTime() + " count " + o.count() + " but game " + game + " count " + count);
         }
-        // Entities: each listed entity in one list, with the field naming it; count kept.
         Map<Entity, RegionData> seen = new IdentityHashMap<>();
         int listed = 0, wrongPlace = 0, notTicked = 0;
         DistanceManager dm = ((ChunkCacheAccess) fl.level.getChunkSource()).rustcore$distanceManager();
@@ -111,7 +106,6 @@ final class FreeCheck {
         if (listed != fl.listed.get()) bad.add("lists hold " + listed + " entities, count says " + fl.listed.get());
         misplaced += wrongPlace;
         missed += notTicked;
-        // Only an entity that moved into a region which had already ticked may miss a tick.
         if (notTicked > fl.transfersThisPhase) bad.add(notTicked + " entities in ticking range were not ticked, only " + fl.transfersThisPhase + " moved between regions");
         long doubles = fl.doubles.sum();
         if (doubles != lastDoubles) bad.add((doubles - lastDoubles) + " entities ticked twice in one server tick, last " + fl.lastDouble);
@@ -119,7 +113,6 @@ final class FreeCheck {
         long remounts = fl.remounts.sum();
         if (remounts != lastRemounts && LOG.isDebugEnabled()) LOG.debug("[free] {}: {} entities ticked twice in one tick with a mount or dismount between, as the original does", fl.level.dimension().location(), remounts - lastRemounts);
         lastRemounts = remounts;
-        // Block entity tickers and block events in their owner's lists, once.
         Set<TickingBlockEntity> tickers = Collections.newSetFromMap(new IdentityHashMap<>());
         for (RegionData d : all) {
             for (List<TickingBlockEntity> list : List.of(d.tickers, d.pendingTickers)) {
@@ -131,7 +124,7 @@ final class FreeCheck {
             }
             for (BlockEventData e : d.events) if (fl.zoneAt(e.pos()) != d) bad.add("block event at " + e.pos() + " in " + d);
         }
-        // Lockstep has one level queue with vanilla save times. Other modes use per-owner clocks.
+        // Lockstep uses one shared level queue with vanilla save times; other modes use per-owner clocks.
         boolean shared = fl.synchronizedTicks();
         for (boolean blocks : new boolean[] {true, false}) {
             int containers = 0;
@@ -141,7 +134,7 @@ final class FreeCheck {
                 if (shared) {
                     if (!RegionTicks.containers(t).isEmpty()) bad.add("private tick containers in lockstep in " + d);
                     if (d != fl.VOID) continue;
-                    t = queue; // Audit the level index once, before the live owners.
+                    t = queue;
                 }
                 for (Long2ObjectMap.Entry<? extends LevelChunkTicks<?>> e : RegionTicks.containers(t).long2ObjectEntrySet()) {
                     containers++;
@@ -181,7 +174,7 @@ final class FreeCheck {
             .append(", splits ").append(fl.land.splits).append(", transfers ").append(fl.transfers).append(", converted ticks ")
             .append(fl.blockTicks.converted + fl.fluidTicks.converted).append(String.format(", phase %.2f ms/tick", fl.phases == 0 ? 0 : fl.phaseNanos / 1e6 / fl.phases))
             .append(", audits ").append(audits).append(" errors ").append(errors).append(", misplaced ").append(misplaced).append(" missed ").append(missed)
-            .append(", VOID entities ").append(fl.VOID.ents.size());
+            .append(", VOID entities ").append(fl.VOID.ents.size()).append(fl.playerZoneStats());
         fl.phases = 0;
         fl.phaseNanos = 0;
         for (RegionData d : all) {

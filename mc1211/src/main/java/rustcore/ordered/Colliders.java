@@ -18,30 +18,17 @@ import rustcore.Platform;
 import rustcore.RustCore;
 
 /**
- * C2 (plan 5.1): counts the entities that can be collided with, per entity section and per level, so that Entity.collide may skip a
- * getEntityCollisions walk that can only return List.of(). Frozen interface (noneNear, added, removed); additions: the section
- * interface and the section-aware added/removed the mixin calls, {@link #off}, the gates. Owner: part A.
+ * Counts the entities that can be collided with, per entity section and per level, so that Entity.collide may skip a
+ * getEntityCollisions walk that can only return List.of().
  *
- * <p>What vanilla 1.20.1 does (EntityGetter.getEntityCollisions, Forge 47.4 identical up to the part entities): box size below
- * 1e-7 gives List.of() at once; otherwise Level.getEntities(self, box.inflate(1e-7), NO_SPECTATORS.and(self::canCollideWith)) counts
- * "getEntities" in the profiler, walks the accessible non-empty entity sections from (minX-2, minY-4, minZ-2) to (maxX+2, maxY,
- * maxZ+2) in section coordinates, tests every entity whose box touches, the dragon's parts with their dragon (vanilla) or all part
- * entities of the level (Forge), and returns List.of() when nothing passed. canCollideWith(o) is o.canBeCollidedWith(this) &&
- * !isPassengerOfSameVehicle(o), and Entity.canBeCollidedWith is false.
- *
- * <p>Why the skip is exact: a candidate can only pass when its class overrides canBeCollidedWith (counted here, on every
- * EntitySection add and remove) or when the querying class overrides canCollideWith (then no skip). Multipart entities, whose parts
- * are tested outside their section on Forge, stop every skip in their level while one exists. A skip happens only when no counted
- * section lies in the walked range (taken one block wider), and it still counts "getEntities" in the profiler, so profiler output
- * is the same. The calls it leaves out (isSpectator, canBeCollidedWith of classes that do not override it, the passenger test,
- * the box tests) only read. Gates: a foreign mixin on any method this relies on, or a level class that replaces getEntities or
- * getEntityCollisions, means no skip.
+ * <p>The skip is exact: a candidate passes only when its class overrides canBeCollidedWith (counted here) or when the querying class
+ * overrides canCollideWith (then no skip). Multipart entities stop every skip in their level. The walk is still counted in the
+ * profiler. A foreign mixin on any method this relies on, or a level class that replaces the lookups, means no skip.
  */
 public final class Colliders {
-    /** Set by Audit after a mismatch: no skip for the rest of the run. */
+    /** Set by Audit after a mismatch to disable skipping for the rest of the run. */
     public static volatile boolean off;
 
-    /** What EntitySection gets from CollidableCountMixin. */
     public interface Section {
         int rustcore$collidable();
 
@@ -60,13 +47,11 @@ public final class Colliders {
     static final String[] CAN_COLLIDE = {"canCollideWith", "m_7337_", "method_30949", "collidesWith"};
     private static final String[] COLLIDE = {"collide", "m_20272_", "method_17835", "adjustMovementForCollisions"};
     private static final String[] GET_ENTITY_COLLISIONS = {"getEntityCollisions", "m_183134_", "method_20743"};
-    /** Level and EntityGetter: getEntities(Entity, AABB, Predicate) and its overloads, getEntities() (the getter). */
     private static final String[] GET_ENTITIES = {"getEntities", "m_6249_", "m_45933_", "m_142425_", "m_261153_", "m_260826_", "m_142646_", "method_8333", "method_18023", "method_8335",
         "method_31592", "getEntityLookup", "method_47574", "method_47575", "getPartEntities", "dragonParts", "method_65097",
         "getOtherEntities", "getEntitiesByClass", "getEntitiesByType", "getNonSpectatingEntities", "collectEntitiesByType"};
     private static final String[] SECTION = {"add", "remove", "getEntities", "m_188346_", "m_188355_", "m_188348_", "m_260830_", "method_31764", "method_31767", "method_31762", "method_31765", "method_31766", "forEach", "stream"};
     private static final String[] STORAGE = {"getEntities", "forEachAccessibleNonEmptySection", "m_188362_", "m_261111_", "m_261191_", "method_31777", "method_31773", "method_31783", "forEachInBox", "forEachIntersects"};
-    /** LevelEntityGetter.get(AABB, Consumer) and get(EntityTypeTest, AABB, AbortableIterationConsumer): mojmap, SRG, intermediary, yarn. */
     private static final String[] GETTER = {"get", "m_142232_", "m_142137_", "method_31807", "method_31805", "forEachIntersects"};
 
     private static final Method CAN_BE_METHOD = find(CAN_BE, Entity.class);
@@ -99,17 +84,13 @@ public final class Colliders {
         }
     };
 
-    /** null while the gates are not checked yet, then the reason the kind is off ("" = open). */
     private static volatile String gate;
     private static volatile Holder[] holders = new Holder[0];
 
     private Colliders() {}
 
-    /**
-     * The sections of a level that hold a counted entity, by section key: open addressing with linear probing, never changed after
-     * it is made (a new one is published for every change, as the array before it). A key may appear twice (an old section and a
-     * new one at the same place for a moment); a lookup checks every entry of its key.
-     */
+    /** Immutable open-addressed table of sections holding collidable entities.
+     * A key may appear twice briefly during section replacement, so lookups scan all matching entries. */
     static final class Table {
         static final Table EMPTY = new Table(new Section[0]);
         final Section[] all;
@@ -136,19 +117,17 @@ public final class Colliders {
             return (int) it.unimi.dsi.fastutil.HashCommon.mix(key) & mask;
         }
 
-        /** Whether a section at this key holds a counted entity now. */
         boolean counted(long key) {
             for (int i = index(key); slots[i] != null; i = (i + 1) & mask) if (keys[i] == key && slots[i].rustcore$collidable() > 0) return true;
             return false;
         }
     }
 
-    /** Per level: the sections that hold a counted entity, and the multipart entities. Changed under its own lock; read without. */
+    /** Per-level collidable section table and multipart count; mutated under its lock, read lock-free. */
     static final class Holder {
         final WeakReference<Level> level;
         volatile Table table = Table.EMPTY;
         volatile int multipart;
-        /** A count went below zero: something was not seen, never skip again in this level. */
         volatile boolean broken;
 
         Holder(Level level) {
@@ -175,10 +154,10 @@ public final class Colliders {
         }
     }
 
-    /** True only when the original would visit no entity that can pass canCollideWith of {@code self} for this box. */
+    /** True only when vanilla would find no entity passing self.canCollideWith in box. */
     public static boolean noneNear(Level level, Entity self, AABB box) {
         if (off || !open()) return false;
-        // Vanilla returns before the profiler count; the original does that just as fast.
+        // Vanilla returns before the profiler count on tiny boxes.
         if (box.getSize() < 1.0E-7) return false;
         if (self == null || PICKY.get(self.getClass()) || !PLAIN_LEVEL.get(level.getClass())) return false;
         Holder h = holder(level, false);
@@ -187,12 +166,10 @@ public final class Colliders {
         Table table = h.table;
         Section[] all = table.all;
         if (all.length == 0) return true;
-        // The walked range of EntitySectionStorage.forEachAccessibleNonEmptySection for box.inflate(1e-7), one block wider.
+        // Conservative section range matching EntitySectionStorage.forEachAccessibleNonEmptySection.
         int x1 = SectionPos.posToSectionCoord(box.minX - 3.0), x2 = SectionPos.posToSectionCoord(box.maxX + 3.0);
         int y1 = SectionPos.posToSectionCoord(box.minY - 5.0), y2 = SectionPos.posToSectionCoord(box.maxY + 1.0);
         int z1 = SectionPos.posToSectionCoord(box.minZ - 3.0), z2 = SectionPos.posToSectionCoord(box.maxZ + 3.0);
-        // Only the sections of the walked range, so the cost does not grow with the carts, boats and shulkers elsewhere in the level;
-        // a range with more sections than the table has entries is cheaper to check entry by entry.
         long cells = (long) (x2 - x1 + 1) * (y2 - y1 + 1) * (z2 - z1 + 1);
         if (cells <= all.length) {
             for (int x = x1; x <= x2; x++) {
@@ -210,13 +187,11 @@ public final class Colliders {
         return true;
     }
 
-    /** Frozen stub signature; the mixin calls {@link #added(Section, Entity)}, which knows the section. */
     public static void added(Entity e) {}
 
-    /** Frozen stub signature; the mixin calls {@link #removed(Section, Entity)}. */
     public static void removed(Entity e) {}
 
-    /** From EntitySection.add, after the entity is in. The section key is the one the entity managers use: its block position's. */
+    /** Mixin hook from EntitySection.add; records collidable/multipart entities by section key. */
     public static void added(Section s, Entity e) {
         boolean multi = Platform.get().partsInEntitySearch(e);
         if (!multi && !COLLIDABLE.get(e.getClass())) return;
@@ -233,12 +208,11 @@ public final class Colliders {
         }
     }
 
-    /** From EntitySection.remove, when the entity was there. */
+    /** Mixin hook from EntitySection.remove; marks level broken if counts underflow. */
     public static void removed(Section s, Entity e) {
         boolean multi = Platform.get().partsInEntitySearch(e);
         if (!multi && !COLLIDABLE.get(e.getClass())) return;
         if (!(s.rustcore$holder() instanceof Holder h)) {
-            // Counted entities always find their holder; this one was not seen arriving.
             Holder level = holder(e.level(), true);
             level.broken = true;
             return;
@@ -271,7 +245,6 @@ public final class Colliders {
         }
     }
 
-    /** The gates, checked once (they read class files of other mods' mixins). */
     private static boolean open() {
         String g = gate;
         if (g == null) {
@@ -313,13 +286,11 @@ public final class Colliders {
         return Arrays.stream(parts).flatMap(Arrays::stream).toArray(String[]::new);
     }
 
-    /** Entity's method with one of these names (the runtime one exists, the others not). */
     private static Method find(String[] names, Class<?>... args) {
         for (String n : names) {
             try {
                 return Entity.class.getMethod(n, args);
             } catch (NoSuchMethodException e) {
-                // Another naming.
             }
         }
         return null;
@@ -331,7 +302,6 @@ public final class Colliders {
                 Level.class.getMethod(n, args);
                 return n;
             } catch (NoSuchMethodException e) {
-                // Another naming.
             }
         }
         throw new NoSuchMethodException(names[0]);
@@ -346,7 +316,6 @@ public final class Colliders {
         }
     }
 
-    /** For the mixin: whether this querying entity class may ever be skipped (cheap, cached). */
     public static boolean picky(Entity self) {
         return PICKY.get(self.getClass());
     }

@@ -10,19 +10,9 @@ import net.minecraft.world.level.chunk.LevelChunk;
 import rustcore.mixin.free.ChunkCacheAccess;
 
 /**
- * C2ME notickvd (view distance beyond the simulation distance) in free mode. Its two hooks inside ServerChunkCache.tickChunks never run
- * there (regions tick their own chunks), so what they do is done here, only while the module's mixins are applied:
- * <ul>
- * <li>C1, includeAccessibleChunks: tickChunks' chunk list takes every holder with a FULL chunk, not only the ticking ones, so the block
- * and light changes C2ME records on no-tick chunks (MixinChunkHolder) are broadcast with the others. {@link #BROADCAST}: RegionTick adds
- * those holders of its land to its list as not eligible (getTickingChunk is null for them, as in the original, so they are
- * only broadcast). Not with ServerCore's broadcast mixin: its own loop broadcasts only ticking holders, so the pack without rustcore
- * keeps those changes back too. -Druby.free.noTickBroadcast=off.
- * <li>C2, redirectIterateEntities: the mob cap's entities leave out those standing in no-tick-only chunks
- * ({@code IChunkTicketManager.getNoTickOnlyChunks}, null: none left out). {@link #noTickOnly}: the window's count for the mob cap does the
- * same (FreeLevel.countEntities). -Druby.free.noTickMobCap=off.
- * </ul>
- * Without C2ME (or with its notickvd module off) both are off and cost nothing.
+ * C2ME notickvd (view distance beyond the simulation distance) in free mode. Regions tick their own chunks, so its two hooks in
+ * ServerChunkCache.tickChunks never run and their work is done here: broadcasting changes of no-tick chunks ({@link #BROADCAST}) and
+ * leaving entities in no-tick-only chunks out of the mob cap ({@link #noTickOnly}). Off without C2ME or its notickvd module.
  */
 final class NoTickCompat {
     private NoTickCompat() {}
@@ -70,12 +60,12 @@ final class NoTickCompat {
         }
     }
 
-    /** C1: the FULL chunk of a holder that has no ticking chunk, as C2ME's includeAccessibleChunks gives it, or null. */
+    /** The FULL chunk of a holder that has no ticking chunk, as C2ME's includeAccessibleChunks gives it, or null. */
     static LevelChunk accessible(ChunkHolder h) {
         return h.getFullChunkFuture().getNow(ChunkHolder.UNLOADED_LEVEL_CHUNK).orElse(null);
     }
 
-    /** C2: the no-tick-only chunks of the level now, or null when nothing is left out (C2ME answers null, or not active). Server thread. */
+    /** The no-tick-only chunks of the level now, or null when nothing is left out (C2ME answers null, or not active). Server thread. */
     static LongSet noTickOnly(ServerLevel level) {
         if (NO_TICK_ONLY == null) return null;
         try {

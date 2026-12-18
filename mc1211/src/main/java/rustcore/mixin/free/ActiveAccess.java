@@ -6,7 +6,7 @@ import net.minecraft.world.level.entity.EntityTickList;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.gen.Accessor;
 
-/** Item 16: RegionTickList fills the inherited active map with a view of every listed entity, for mods that read it (rustcore.free.Listed). */
+/** RegionTickList fills the inherited active map with a view of every listed entity, for mods that read it (rustcore.free.Listed). */
 @Mixin(EntityTickList.class)
 public interface ActiveAccess {
     @Accessor("active")

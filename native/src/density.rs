@@ -9,11 +9,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 const NONE: u32 = u32::MAX;
-/// Formulas are evaluated recursively on the stacks of Java threads.
 const MAX_DEPTH: u32 = 200;
-/// Columns need about 7 KB of stack for each step inside of another. Java threads have 1 MB.
+/// Columns need about 7 KB of stack per nested step; Java threads have 1 MB.
 const MAX_COLUMN_DEPTH: u32 = 48;
-/// The second half of a noise is sampled at slightly larger distances.
 const SECOND: f64 = 1.0181268882175227;
 
 const GRADIENT: [[f64; 4]; 16] = [
@@ -145,7 +143,6 @@ impl Improved {
         self.sample([i, j, k], x - i as f64, fy, z - k as f64, fy)
     }
 
-    /// The old noise, which repeats heights in steps of `step`.
     #[inline]
     fn smeared(&self, x: f64, y: f64, z: f64, step: f64, limit: f64) -> f64 {
         let (x, y, z) = (x + self.xo, y + self.yo, z + self.zo);
@@ -192,7 +189,6 @@ struct Octave {
 
 struct Perlin {
     octaves: Vec<Octave>,
-    /// The noise of each level as the original numbers them, or NONE.
     levels: Vec<u32>,
 }
 
@@ -251,9 +247,7 @@ enum Op {
 
 struct Node {
     op: Op,
-    /// The value depends on the height.
     tall: bool,
-    /// Contains a part that is sampled every 4 blocks inside of the chunk.
     flat: bool,
     memo: u32,
     cache: u32,
@@ -267,7 +261,7 @@ struct Pos {
     z: i32,
 }
 
-/// The chunk in steps of 4 blocks. `size` is negative for values outside of chunks.
+/// Chunk bounds in 4-block steps; negative size means outside any chunk.
 #[derive(Clone, Copy)]
 pub struct Area {
     pub x: i32,
@@ -296,7 +290,7 @@ struct Column {
     value: f64,
 }
 
-/// A new box: each slot gets a key whose x is in another slot, so no column ever finds an empty slot as its own.
+/// Pre-fills each slot with a key that hashes to a different slot so empty slots never hit.
 fn empty_columns() -> Box<[Column; 256]> {
     Box::new(std::array::from_fn(|slot| Column { x: (((slot >> 4) ^ 1) << 2) as i32, z: 0, value: 0.0 }))
 }
@@ -304,9 +298,7 @@ fn empty_columns() -> Box<[Column; 256]> {
 struct State {
     call: u64,
     memos: Vec<Memo>,
-    /// The same parts as in `memos`, for calls with many heights.
     shared: Vec<Option<Box<Shared>>>,
-    /// 256 columns for each cached part, made when first needed. The last ones are for whole formulas.
     caches: Vec<Option<Box<[Column; 256]>>>,
 }
 
@@ -325,18 +317,16 @@ pub struct Program {
 }
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
-/// Ids of freed programs, in the order they were freed. Each thread drops its states of these ids.
+/// Freed program ids; threads lazily drop matching thread-local states.
 static FREED: Mutex<Vec<usize>> = Mutex::new(Vec::new());
-/// The length of `FREED`, read without the lock.
 static FREED_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 thread_local! {
     static STATES: RefCell<Vec<Option<Box<State>>>> = const { RefCell::new(Vec::new()) };
-    /// How many entries of `FREED` this thread has already dropped.
     static FREED_SEEN: Cell<usize> = const { Cell::new(0) };
 }
 
-/// Frees a program. Every thread drops its states of it the next time it evaluates any program.
+/// Frees a program and schedules thread-local state cleanup on next evaluation.
 pub fn free(program: Box<Program>) {
     let mut freed = FREED.lock().unwrap_or_else(|e| e.into_inner());
     freed.push(program.id);
@@ -379,7 +369,7 @@ impl Reader<'_> {
 }
 
 impl Program {
-    /// Reads what `TerrainProgram` in Java wrote. None when anything is not as expected.
+    /// Loads a serialized terrain program from Java; returns None on invalid input.
     pub fn load(words: &[u64]) -> Option<Program> {
         let mut r = Reader { words, at: 0 };
         let mut p = Program::default();
@@ -391,7 +381,7 @@ impl Program {
         Some(p)
     }
 
-    /// Every record only refers to earlier ones, so there are no circles.
+    /// Records reference only earlier indices, guaranteeing an acyclic graph.
     fn record(&mut self, r: &mut Reader) -> Option<()> {
         let head = r.word()?;
         let (tall, flat) = (head & 256 != 0, head & 512 != 0);
@@ -513,7 +503,6 @@ impl Program {
         Some(())
     }
 
-    /// A part that is used twice, or that stays the same along a column, is remembered during a call.
     fn place_memos(&mut self) {
         let mut uses = vec![0u32; self.nodes.len()];
         let mut same = vec![false; self.nodes.len()];
@@ -525,7 +514,6 @@ impl Program {
         }
         for spline in &self.splines {
             if let Spline::Points { coordinate, .. } = spline {
-                // Neighbouring points of a spline ask for the same coordinates.
                 uses[*coordinate as usize] += 2;
             }
         }
@@ -567,12 +555,11 @@ impl Program {
     pub fn at(&self, node: u32, [x, y, z]: [i32; 3], area: Area) -> f64 {
         let mut value = 0.0;
         let cache = self.caches as u32 + node;
-        // Biomes ask for every height although most of these formulas are equal at all of them.
         self.with_state(|s| value = self.column_value(s, cache, node, Pos { x, y, z }, area));
         value
     }
 
-    /// Fills `out` with the values at `first` and at each block that is `step` higher than the one before.
+    /// Evaluates a vertical column starting at y in increments of step.
     pub fn column(&self, node: u32, [x, mut y, z]: [i32; 3], step: i32, area: Area, out: &mut [f64]) {
         self.with_state(|s| {
             for part in out.chunks_mut(LANES) {
@@ -581,13 +568,12 @@ impl Program {
                 self.lanes(s, node, &h, area, h.all(), &mut values);
                 part.copy_from_slice(&values[..part.len()]);
                 y = y.wrapping_add(step.wrapping_mul(LANES as i32));
-                // The next part has other heights.
                 s.call += 1;
             }
         })
     }
 
-    /// The highest of the blocks `top`, `top - step`, ... down to `bottom` whose value is above `limit`.
+    /// Returns the highest y in [bottom, top] (stepping down by step) with value > limit.
     pub fn highest(&self, node: u32, [x, z]: [i32; 2], [top, bottom, step]: [i32; 3], area: Area, limit: f64) -> Option<i32> {
         let mut found = None;
         self.with_state(|s| {
@@ -628,8 +614,6 @@ impl Program {
         value
     }
 
-    /// The value of `n` in a column, kept over calls. Only for parts that are equal at all heights, or for height 0,
-    /// and only where the value does not depend on the chunk that asks.
     fn cached(&self, s: &mut State, cache: u32, n: u32, p: Pos, area: Area) -> f64 {
         let slot = ((((p.x >> 2) & 15) << 4) | ((p.z >> 2) & 15)) as usize;
         if let Some(columns) = &s.caches[cache as usize] {
@@ -779,7 +763,7 @@ impl Program {
             Spline::Points { coordinate, points } => (*coordinate, points),
         };
         let v = self.eval(s, coordinate, p, area) as f32;
-        // Searches as the original does, so that NaN ends at the same point.
+        // Binary search matches vanilla so NaN lands on the same point.
         let (mut start, mut left) = (0, points.len());
         while left > 0 {
             let half = left / 2;
@@ -861,7 +845,7 @@ fn rarity_3d(v: f64) -> f64 {
 
 fn end_height(p: &[u8; 256], x: i32, z: i32) -> f32 {
     let (i, j, k, l) = (x / 2, z / 2, x % 2, z % 2);
-    // The overflow far away is part of the original.
+    // Wrapping overflow far from origin matches vanilla.
     let far = x.wrapping_mul(x).wrapping_add(z.wrapping_mul(z)) as f32;
     let mut height = island(100.0 - (far as f64).sqrt() as f32 * 8.0);
     for dx in -12..=12 {
@@ -888,7 +872,7 @@ fn island(v: f32) -> f32 {
     }
 }
 
-/// Math.max, where the overflow above makes NaN that has to stay.
+/// Matches Math.max so NaN from the overflow above is preserved.
 fn join(a: f32, b: f32) -> f32 {
     if a.is_nan() || a >= b {
         a
@@ -934,7 +918,6 @@ mod tests {
         v.to_bits()
     }
 
-    /// One noise with the numbers 0 to 255 in order.
     fn noise() -> Vec<u64> {
         let mut w = vec![0, d(0.3), d(0.7), d(0.1)];
         w.extend((0..32u64).map(|i| u64::from_le_bytes(std::array::from_fn(|b| (i * 8) as u8 + b as u8))));
@@ -955,7 +938,6 @@ mod tests {
     #[test]
     fn freed_programs_leave_no_state_in_other_threads() {
         use std::sync::mpsc::channel;
-        // Some(address): evaluate that program. None: evaluate another one. Each time, answer if the first has a state.
         let (ask, asks) = channel::<Option<usize>>();
         let (reply, answers) = channel();
         let thread = std::thread::spawn(move || {
@@ -1035,8 +1017,6 @@ mod tests {
         assert_eq!(p.at(1, [21, 70, 9], chunk), p.at(0, [21, 70, 9], OUTSIDE));
     }
 
-    /// Op 31 is MulOrAdd: a plain product, so 0 times NaN is NaN and +0 times -2 is -0. Op 28 is Ap2, which skips its
-    /// second part after a 0. TerrainProgram uses op 31 where NoiseChunk turns a mul with a constant into a MulOrAdd.
     #[test]
     fn mul_by_a_constant_is_a_plain_product() {
         let mut w = vec![24 | 256, d(0.0), d(0.0), d(0.0), d(1.0)];
@@ -1082,8 +1062,6 @@ mod tests {
         }
     }
 
-    /// A new column cache box holds keys that belong to no column of their slot: block column (i32::MIN, i32::MIN)
-    /// lands in slot 0 and must be calculated, not taken from the empty slot (N9).
     #[test]
     fn empty_cache_slots_are_never_hits() {
         let mut w = noise();

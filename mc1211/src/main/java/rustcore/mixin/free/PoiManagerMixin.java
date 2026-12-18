@@ -10,7 +10,7 @@ import rustcore.free.Global;
 import rustcore.free.Threads;
 
 /**
- * Part 1e: the village distance tracker of the POI manager runs its updates when asked; that happens under the LEAF lock too. setDirty and
+ * The village distance tracker of the POI manager runs its updates when asked; that happens under the LEAF lock too. setDirty and
  * onSectionLoad of PoiManager change the tracker after (or without) the SectionStorage part, so they hold LEAF over their whole body.
  *
  * <p>sectionsToVillage without queued updates only reads (runAllUpdates returns at once, then one level is read): it shares the read lock

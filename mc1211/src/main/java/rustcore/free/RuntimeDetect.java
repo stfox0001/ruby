@@ -25,16 +25,8 @@ import rustcore.detect.DetectEngine;
 import rustcore.detect.ReportStore;
 import rustcore.detect.StackClassifier;
 
-/**
- * Runtime concurrency detector, on-the-spot mod-lane mitigation (non-lockstep mode only),
- * local privacy-sanitized report collection ({@code ruby-reports/}), startup reminder, and {@code /ruby report}.
- *
- * <p>Switches:
- * <ul>
- *   <li>{@code -Druby.detect=off}: disables all runtime detection, reporting, and auto-lane mitigation (default: on).</li>
- *   <li>{@code -Druby.detect.lane=off}: disables automatic Gate.Lane mitigation while keeping detection and reporting (default: on).</li>
- * </ul>
- */
+/** Detects region concurrency failures and writes local privacy-sanitized reports.
+ * Optionally installs per-mod lanes outside lockstep. */
 public final class RuntimeDetect {
     private static final Logger LOG = LoggerFactory.getLogger("ruby");
 
@@ -43,7 +35,6 @@ public final class RuntimeDetect {
     public static final boolean LANE_ON = ON && !"off".equalsIgnoreCase(
             System.getProperty(RubyProperties.key("ruby.detect.lane"), "on").trim());
 
-    /** Fast-path guard: false until at least one dynamic lane has been installed. */
     private static volatile boolean hasLanes;
     private static volatile DetectEngine engine;
     private static volatile ReportStore.EnvironmentInfo cachedEnv;
@@ -109,10 +100,7 @@ public final class RuntimeDetect {
         }
     }
 
-    /**
-     * Hot-path hook before a work item (Block, Fluid, Entity, BlockEntity, TickingBlockEntity) runs in a region tick.
-     * When no dynamic lane has been installed, costs only a single volatile boolean read.
-     */
+    /** Hot-path hook before a region work item; costs one volatile read when no dynamic lanes exist. */
     public static void enterWork(Object work) {
         if (!ON || !hasLanes || work == null) return;
         String tickerType = work instanceof TickingBlockEntity tbe ? safeTickerType(tbe) : null;
@@ -143,13 +131,8 @@ public final class RuntimeDetect {
         }
     }
 
-    /**
-     * Item-level catch inside {@link RegionTick}. Records concurrency exceptions and, in non-lockstep mode,
-     * attaches a per-mod {@link Gate.Lane} so subsequent ticks serialize safely.
-     *
-     * @return true if the exception was absorbed after installing/activating a lane (tick continues to next item);
-     *         false if the caller must rethrow.
-     */
+    /** Item-level catch in RegionTick; records concurrency errors and may install a per-mod lane.
+     * Returns true if absorbed (tick continues), false if the caller must rethrow. */
     public static boolean handleWorkException(Throwable thrown, RegionData d, String phase, Object work) {
         if (!ON || thrown == null) return false;
         RegionThread rt = Threads.regionThread();
@@ -186,10 +169,7 @@ public final class RuntimeDetect {
         }
     }
 
-    /**
-     * Outer region-tick catch in {@link RegionThread}. Catches any concurrency exception that escaped
-     * outside item-level wrappers (e.g. chunks, tracker, or when auto-lane did not absorb).
-     */
+    /** Outer RegionThread catch for concurrency exceptions that escaped item-level wrappers. */
     public static void onRegionException(Throwable thrown, RegionData d) {
         if (!ON || thrown == null) return;
         if (LAST_HANDLED.get() == thrown) {
@@ -215,7 +195,6 @@ public final class RuntimeDetect {
         }
     }
 
-    /** Existing AUDIT hook: entity ticked twice in one tick without a mount/dismount (FreeLevel.doubleTick). */
     public static void onDoubleTick(Entity entity, FreeLevel fl) {
         if (!ON) return;
         try {
@@ -233,11 +212,9 @@ public final class RuntimeDetect {
                         out.reportFile() == null ? "" : out.reportFile().getFileName());
             }
         } catch (Throwable ignored) {
-            // Never disrupt audit logging.
         }
     }
 
-    /** Called from {@code RustCore.started(MinecraftServer)} after the server finishes starting. */
     public static void onServerStarted(MinecraftServer server) {
         currentServer = server;
         int n = ReportStore.countExistingReports(reportsDir());
@@ -246,7 +223,7 @@ public final class RuntimeDetect {
         }
     }
 
-    /** Executes {@code /ruby report} (op only): packages all reports in {@code ruby-reports/} into a zip. */
+    /** Executes /ruby report (op only) to zip all reports in ruby-reports/. */
     public static int zipReportsCommand(CommandSourceStack source) {
         flush();
         Path dir = reportsDir();
@@ -272,7 +249,6 @@ public final class RuntimeDetect {
         }
     }
 
-    /** Flushes any throttled occurrence count updates to disk on server stop. */
     public static void flush() {
         DetectEngine e = engine;
         if (e != null) e.flush();
@@ -295,7 +271,7 @@ public final class RuntimeDetect {
         }
     }
 
-    /** Privacy-safe region label: region ID and phase only (never world/dimension name or coordinates). */
+    /** Privacy-safe label using region ID and phase only (never world name or coordinates). */
     private static String regionLabel(RegionData d, String phase) {
         String r = d == null ? "region unknown" : "region " + d.region.id;
         return phase == null || phase.isEmpty() ? r : r + " (" + phase + ")";
@@ -338,7 +314,7 @@ public final class RuntimeDetect {
         return env;
     }
 
-    /** Collects online player names and world folder name to ensure they are redacted if present in messages. */
+    /** Collects online player names and world folder name for message redaction. */
     private static Collection<String> collectSecrets() {
         MinecraftServer s = currentServer;
         if (s == null) {
@@ -357,7 +333,6 @@ public final class RuntimeDetect {
                 }
             }
         } catch (Throwable ignored) {
-            // Never fail while gathering redaction hints.
         }
         return secrets;
     }

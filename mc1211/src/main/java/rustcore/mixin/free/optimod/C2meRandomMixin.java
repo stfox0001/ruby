@@ -8,7 +8,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import rustcore.free.Threads;
 
 /**
- * C2ME2 (C2ME fixes-worldgen-threading-issues, alpha.11.18): Level.random is C2ME's CheckedThreadLocalRandom, which throws (or with
+ * C2ME fixes-worldgen-threading-issues, alpha.11.18: Level.random is C2ME's CheckedThreadLocalRandom, which throws (or with
  * enforceSafeWorldRandomAccess off, silently draws other numbers) unless the drawing thread is Level.thread. With one region in free
  * mode that region draws the level's own sequence on its region thread, as the only user (RegionRandom). isSafe answers true for that
  * source on that thread during the unit; every other access keeps C2ME's check. Without C2ME this mixin has no target (@Pseudo).

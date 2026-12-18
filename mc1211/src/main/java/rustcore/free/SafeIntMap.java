@@ -13,12 +13,8 @@ import it.unimi.dsi.fastutil.objects.ObjectSet;
 import java.util.Iterator;
 import java.util.Map;
 
-/**
- * Part 1e, safe map of plan section 6: an Int2ObjectMap for the entity id lookup that all region threads read and change. Lookups by id
- * are lock-free. Walks go in the order entities entered the lookup, as with the vanilla Int2ObjectLinkedOpenHashMap (R17: @e selectors,
- * getAllEntities and spawn counts walk byId.values()), over a copy taken under the lock, so they never fail (rustcore.free.OrderedIdMap).
- * Null values are not allowed (the lookup never stores null).
- */
+/** Shares the entity ID map between region threads with lock-free lookups.
+ * Walks use a snapshot in vanilla insertion order, including selectors, all-entity queries and mob counts. */
 final class SafeIntMap<V> extends AbstractInt2ObjectMap<V> {
     private final OrderedIdMap<V> map = new OrderedIdMap<>();
 

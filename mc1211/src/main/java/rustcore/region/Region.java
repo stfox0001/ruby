@@ -23,9 +23,8 @@ import net.minecraft.world.level.levelgen.SingleThreadedRandomSource;
 import net.minecraft.world.phys.AABB;
 import rustcore.mixin.region.ChunkCacheAccess;
 
-/** The land and the entities of one group of players for one phase. Used by one thread only, except where the gate is locked. */
+/** Land and entities owned by one region or cell for a phase; single-threaded except under the gate lock. */
 public final class Region {
-    /** An entity which touched another region stays with the server thread for this many ticks. */
     private static final int SERIAL_TICKS = 200;
 
     final int id;
@@ -33,50 +32,40 @@ public final class Region {
     private final Regions all;
     private final Gate gate;
     final List<Entity> work = new ArrayList<>();
-    /**
-     * Cells: every loaded chunk of the level may be read without a stop. Blocks change only while all cells stand still (every block
-     * change stops the others), and chunks come and go only then too. Between regions with their own clocks this would not hold.
-     */
+    /** True for cell waves: all loaded chunks may be read without stopping because blocks and chunks
+     * only mutate while all cells are stopped. */
     private final boolean open;
-    /** Set while a player is changed in cells: that stops the others but does not keep the entity on the region's own thread. */
     private boolean quiet;
     final RandomSource random;
-    /** Null while the server thread ticks this region. Then nothing is stopped, only counted. A pool thread of the free regions for FreeCells. */
+    /** Worker thread running this region, or null when observed serially on the server thread. */
     Thread thread;
 
-    // For the gate.
     Gate.State state = Gate.State.READY;
     int target;
-    /** The last foreign entity which touched this region while it was in the middle of an entity of its own. */
     Entity touchedBy;
 
-    /** Others stand still until the end of this entity's tick, or until the call that asked for it ends. */
     private boolean held;
     private int depth;
-    /** The reasons already counted for this entity, except those of enter. */
     private int counted;
     volatile Entity current;
     private double x, z, reach;
 
-    // Chunks of the finished status in the first half, all others in the second.
     private final long[] positions = new long[512];
     private final ChunkStatus[] statuses = new ChunkStatus[512];
     private final ChunkAccess[] chunks = new ChunkAccess[512];
     private final boolean[] ticketed = new boolean[512];
     private int cacheOf;
-    /** The original keeps every chunk somebody asked for loaded for a tick. Added when the regions are done. */
+    /** Chunk tickets requested during parallel reads, applied after the phase to match vanilla. */
     final Long2IntOpenHashMap tickets = new Long2IntOpenHashMap();
     private final LongOpenHashSet awayChunks = new LongOpenHashSet();
     private long lastRead = ChunkPos.INVALID_CHUNK_POS;
 
     final int[] stops = new int[Why.ALL.length];
-    /** Stops which touched another region, by its number. */
     final int[] conflicts;
     volatile int ticked;
     int slept;
     long nanos, waited;
 
-    /** Without a seed it draws from the level, as shadow mode must. */
     Region(int id, Regions all, Gate gate, Long seed) {
         this.id = id;
         this.all = all;
@@ -89,7 +78,6 @@ public final class Region {
         Arrays.fill(positions, ChunkPos.INVALID_CHUNK_POS);
     }
 
-    /** On a worker. */
     void tickAll(Consumer<Entity> tick) {
         long begin = System.nanoTime();
         try {
@@ -113,15 +101,13 @@ public final class Region {
             z = entity.getZ();
             reach = ((Owned) entity).rustcore$reach();
             if (open) {
-                // C4: another entity may have moved this one since the wave was cut. The reach stored then holds only around the old spot:
-                // take at most what the cut leaves at the root's position of now, and nothing off this cell's land.
+                // Re-clamp reach to the root's current position in case another entity moved it since the cut.
                 double now;
                 try {
                     Entity root = entity.getRootVehicle();
                     now = all.cells.ownerAt(root.getX(), root.getZ()) == id
                             ? all.cells.reach(root.getX(), root.getZ()) - (root == entity ? 0 : Math.hypot(root.getX() - x, root.getZ() - z)) : 0;
                 } catch (Throwable thrown) {
-                    // A mod override of getRootVehicle that throws (M9): the most careful stops; the tick itself meets its guard.
                     now = 0;
                 }
                 reach = Math.max(0, Math.min(reach, now));
@@ -131,10 +117,9 @@ public final class Region {
         try {
             tick.accept(entity);
         } finally {
-            // Cells: the work of this entity for the next cut, without the time it waited for the others.
             if (open && entity != null) rustcore.cells.Cells.measured((Owned) entity, System.nanoTime() - begin - (waited - waitedBefore));
             depth = 0;
-            // C3: a LEAF lock left by an exception in this entity is given back before the others may run again.
+            // Release any leaked LEAF lock before letting other cells resume.
             if (open && thread instanceof rustcore.free.RegionThread rt) rt.afterCellEntity();
             if (held) {
                 held = false;
@@ -149,32 +134,27 @@ public final class Region {
         return id;
     }
 
-    /** True when only the server thread is at work, so hooks may count but not step in. */
     public boolean observed() {
         return thread == null;
     }
 
-    /** The numbers this cell draws from (Level.random of the free regions stands in for it while a cell runs). */
     public RandomSource random() {
         return random;
     }
 
-    /** Free regions: where the entities of the region stood when the wave began; null in the barrier prototype. */
     public rustcore.cells.Presence presence() {
         return all.presence;
     }
 
-    /** True when this region is a cell of rustcore.cells. */
     public boolean cells() {
         return open;
     }
 
-    /** The current entity of this thread, or null. */
     public Entity current() {
         return current;
     }
 
-    /** Cells: a player belongs to no cell, so changing one stops the others; but players are touched often and stay ticked first. */
+    /** Stops other cells for a player edit without marking the entity serial for future ticks. */
     public void holdPlayer(Why why) {
         quiet = true;
         try {
@@ -184,7 +164,6 @@ public final class Region {
         }
     }
 
-    /** Cells: whether this cell may change entity sections at this block without a stop. */
     public boolean ownsBlock(int x, int z) {
         return owner(x + 0.5, z + 0.5) == id;
     }
@@ -193,7 +172,7 @@ public final class Region {
         return held || depth > 0;
     }
 
-    /** Stops the others until {@link #leave}. Only when it has not stopped them already. */
+    /** Stops other regions until {@link #leave}; must not be called when already exclusive. */
     public void enter(Why why, int target) {
         stops[why.ordinal()]++;
         if (why.foreign()) away(target);
@@ -201,14 +180,13 @@ public final class Region {
         depth = 1;
     }
 
-    /** Every enter is the outer one: inside, the hooks see that the others stand still and do nothing. */
     public void leave() {
         if (depth == 0) return;
         depth = 0;
         if (!held) release();
     }
 
-    /** Stops the others until this entity has been ticked. */
+    /** Stops other regions until the current entity finishes ticking. */
     void hold(Why why, int target) {
         if (exclusive()) {
             touch(why, target);
@@ -220,13 +198,11 @@ public final class Region {
         held = true;
     }
 
-    /** Has the stop already, maybe for a matter of its own. That one did not wait for the region which is touched now. */
     public void touch(Why why, int target) {
         count(why, target);
         gate.touch(this, target);
     }
 
-    /** Once for each reason and entity. In shadow and split the real number may be higher for a reason that repeats in one tick. */
     public void count(Why why, int target) {
         int bit = 1 << why.ordinal();
         if ((counted & bit) != 0) return;
@@ -237,7 +213,7 @@ public final class Region {
 
     private void acquire(int target) {
         gate.stopOthers(this, target);
-        // Now this thread is the only one that does anything, so it may also be the server thread for those who ask.
+        // Exclusive now, so this worker may temporarily stand in as the server thread.
         gate.lend(thread);
     }
 
@@ -266,7 +242,7 @@ public final class Region {
         return owns(chunkX, chunkZ) ? id : all.owner(chunkX, chunkZ);
     }
 
-    /** Whose land a search for entities touches. It also looks 2 blocks around the box. */
+    /** Returns the region owning an entity search box (including vanilla's 2-block margin), or Gate.ANY. */
     public int owner(AABB box) {
         double dx = Math.max(Math.abs(box.minX - x), Math.abs(box.maxX - x)) + 10, dz = Math.max(Math.abs(box.minZ - z), Math.abs(box.maxZ - z)) + 10;
         if (dx * dx + dz * dz < reach * reach) return id;
@@ -284,7 +260,6 @@ public final class Region {
         return found;
     }
 
-    /** The region an entity belongs to. One that is not in the world yet belongs to its creator. */
     int owner(Entity entity) {
         if (entity == current || !rustcore.Platform.get().isAddedToWorld(entity)) return id;
         if (entity.level() != level) return Gate.ANY;
@@ -292,13 +267,12 @@ public final class Region {
         return owned.rustcore$phase() == all.number ? owned.rustcore$region() : owner(entity.getX(), entity.getZ());
     }
 
-    /** Before a block entity is given out: stops the others when it stands in another region. */
+    /** Stops other regions if the block entity at pos belongs to another region. */
     public void blockEntity(Level in, BlockPos pos) {
         int owner = in == level ? owner(pos.getX(), pos.getZ()) : Gate.ANY;
         if (owner != id) hold(Why.CHUNK, owner);
     }
 
-    /** In shadow and split: would a worker have to stop the others for this chunk? */
     public void reads(ServerChunkCache source, int chunkX, int chunkZ, boolean load) {
         long pos = ChunkPos.asLong(chunkX, chunkZ);
         if (pos == lastRead) return;
@@ -333,10 +307,8 @@ public final class Region {
         if (wanted < before) tickets.put(pos, wanted);
     }
 
-    /**
-     * ServerChunkCache.getChunk for a worker which has not stopped the others. Only reads what stands still in the phase, and never
-     * waits for the server thread. Blocks change only while all stand still, so a foreign chunk may be read again once it is here.
-     */
+    /** Worker-safe ServerChunkCache.getChunk; reads local/cached chunks lock-free and stops other
+     * regions only for foreign chunks or loads. */
     public ChunkAccess chunk(ServerChunkCache source, int chunkX, int chunkZ, ChunkStatus status, boolean load) {
         long pos = ChunkPos.asLong(chunkX, chunkZ);
         boolean here = source.level == level;
@@ -371,14 +343,14 @@ public final class Region {
         enter(why, owner);
         try {
             ChunkAccess chunk = source.getChunk(chunkX, chunkZ, status, load);
-            // Remembered before the others go on, since they may load chunks and make it old.
+            // Cache before releasing the stop so concurrent chunk loads cannot invalidate it first.
             return here ? store(pos, slot(chunkX, chunkZ, status), status, chunk) : chunk;
         } finally {
             leave();
         }
     }
 
-    /** ServerChunkCache.getChunkNow for a worker, which gets null from the original. */
+    /** Worker-safe ServerChunkCache.getChunkNow (vanilla returns null off the server thread). */
     public LevelChunk chunkNow(ServerChunkCache source, int chunkX, int chunkZ) {
         long pos = ChunkPos.asLong(chunkX, chunkZ);
         boolean here = source.level == level;

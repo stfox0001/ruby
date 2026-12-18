@@ -8,27 +8,15 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.ai.navigation.PathNavigation;
 
-/**
- * Part 1e, ServerLevel.sendBlockUpdated on a region thread (rustcore.mixin.free.ServerLevelMixin): which navigations recompute their
- * path for a collision-changing block update.
- *
- * <p>The mobs are those of the level's navigatingMobs whose zone is the calling thread's region, exactly as before. They are found the
- * cheaper way: the region's own entity list (RegionData.ents, which holds an entity exactly while its zone is that region:
- * RegionTickList.add/remove, FreeLevel.transfer, ended and move change both together) is walked with a lookup in navigatingMobs when it
- * is the smaller of the two; otherwise navigatingMobs is walked with the zone test. Both give the same set of mobs. The order of the
- * shouldRecomputePath and recomputePath calls among them is the list's order instead of the concurrent set's; neither is the original's
- * (an ObjectOpenHashSet over the whole level), and recomputePath only writes the mob's own navigation (path, timeLastRecompute,
- * hasDelayedRecomputation) and reads blocks through getChunkNow (PathNavigationRegion: no chunk load, no random), so the outcome does
- * not depend on the order. All shouldRecomputePath calls still come before the first recomputePath, as in the original.
- */
+/** Recomputes paths only for navigating mobs owned by the region, walking the smaller of the two equivalent sets.
+ * Keep all shouldRecomputePath calls before any recompute. Reordering within either pass is safe because recompute changes only that mob
+ * and reads already loaded chunks without drawing random. */
 public final class Navigating {
     private Navigating() {}
 
-    /**
-     * Must the caller use {@link #affected} instead of the original's walk over the whole level (or an optimisation mod's)? On a region
+    /** Must the caller use {@link #affected} instead of the original's walk over the whole level (or an optimisation mod's)? On a region
      * thread, and on the Server thread while other regions may tick (a chunk step between two windows): their mobs may change their
-     * paths right now. False in the window, in lockstep and without region threads.
-     */
+     * paths right now. False in the window, in lockstep and without region threads. */
     public static boolean onlyOwn() {
         return Threads.onRegionThread() || Global.stepOnServer();
     }

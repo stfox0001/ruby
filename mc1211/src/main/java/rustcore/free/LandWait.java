@@ -14,7 +14,8 @@ import net.minecraft.world.level.ChunkPos;
  */
 public final class LandWait {
     private static final boolean ON = !"false".equals(System.getProperty(rustcore.RubyProperties.key("ruby.free.teleportPause")));
-    private static final long LIMIT = 30_000_000_000L;
+    /** The original does not wait at all: a teleport waits for its land at most this long, then goes on as the original does. */
+    private static final long LIMIT = 1_000_000_000L;
     /** Holds the land for the teleport that follows at once; a few seconds, as it may be refused. */
     private static final TicketType TICKET = new TicketType(60L, TicketType.FLAG_LOADING | TicketType.FLAG_SIMULATION | TicketType.FLAG_KEEP_DIMENSION_ACTIVE);
 

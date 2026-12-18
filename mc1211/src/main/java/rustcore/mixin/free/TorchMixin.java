@@ -12,7 +12,7 @@ import org.spongepowered.asm.mixin.injection.Redirect;
 import rustcore.free.RegionData;
 
 /**
- * R2: RedstoneTorchBlock.RECENT_TOGGLES is a static WeakHashMap with one ArrayList per level (get also expunges, so it writes).
+ * RedstoneTorchBlock.RECENT_TOGGLES is a static WeakHashMap with one ArrayList per level (get also expunges, so it writes).
  * Pool threads tick torches of different regions of one level at the same time, and the map and list are not thread-safe
  * (IndexOutOfBounds or NPE, a crash, burnouts lost). The list also mixed the regions' clocks. During a region tick, the region's own list
  * stands in for it (RegionData.toggles, moved with the land by FreeLevel.move); outside region ticks the original map is used, as in

@@ -7,7 +7,7 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import rustcore.free.TickingRangeSnap;
 
-/** Part 1e: C2ME's NoOPTickingMap answers ticking ranges from the chunk holders' ticket levels; a change there bumps the version too. */
+/** C2ME's NoOPTickingMap answers ticking ranges from the chunk holders' ticket levels; a change there bumps the version too. */
 @Mixin(ChunkHolder.class)
 abstract class HolderLevelVersionMixin {
     @Inject(method = "setTicketLevel(I)V", at = @At("HEAD"), require = 1)

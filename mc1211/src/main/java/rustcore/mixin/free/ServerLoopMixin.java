@@ -10,13 +10,11 @@ import org.spongepowered.asm.mixin.injection.Redirect;
 import rustcore.free.Global;
 import rustcore.free.ServerTimes;
 
-/** Part 1d (plan section 2, loop of the Server thread): runServer calls Global.tick instead of tickServer. */
+/** Redirects the server tick loop through Global.tick and stops the region pool on exit or crash. */
 @Mixin(MinecraftServer.class)
 abstract class ServerLoopMixin implements ServerTimes {
     @Shadow
     private int tickCount;
-    // 1.21: tick times in nanoseconds (tickTimesNanos plus the running sum aggregatedTickTimesNanos), the smoothed average is
-    // smoothedTickTimeMillis, and the next tick is planned in nanoseconds (nextTickTimeNanos).
     @Shadow
     @Final
     private long[] tickTimesNanos;
@@ -34,13 +32,12 @@ abstract class ServerLoopMixin implements ServerTimes {
         if (!Global.deferPackets((MinecraftServer) (Object) this)) packets.processQueuedPackets();
     }
 
-    /** Server thread only: inside Global.tick, whose own tickServer call (the window) must run the original. */
+    /** Server thread only: prevents re-entering Global.tick from its own tickServer window call. */
     @org.spongepowered.asm.mixin.Unique
     private static boolean rustcore$inGlobal;
 
     @Redirect(method = "runServer", at = @At(value = "INVOKE", target = "Lnet/minecraft/server/MinecraftServer;tickServer(Ljava/util/function/BooleanSupplier;)V"))
     private void rustcore$globalTick(MinecraftServer self, BooleanSupplier haveTime) {
-        // Between two ticks: free regions start here once the mod scan passed (late install); the rest of this tick runs with them.
         Global.activateIfReady(self);
         Global g = Global.WINDOW ? Global.current() : null;
         if (g == null) {
@@ -55,16 +52,12 @@ abstract class ServerLoopMixin implements ServerTimes {
         }
     }
 
-    /**
-     * T1: a mod that runs its own server loop and calls tickServer itself (Carpet's modifiedRunLoop cancels the loop of runServer) never
-     * reaches the call above; such a tickServer goes through Global.tick here. Inside Global.tick (and without free regions) the original runs.
-     */
+    /** Intercepts tickServer calls from mods that replace runServer (such as Carpet), routing them through Global.tick. */
     @org.spongepowered.asm.mixin.injection.Inject(method = "tickServer", at = @At("HEAD"), cancellable = true)
     private void rustcore$tickFromOtherLoop(BooleanSupplier haveTime, org.spongepowered.asm.mixin.injection.callback.CallbackInfo ci) {
         if (rustcore$inGlobal) return;
         if (Thread.currentThread() == ((MinecraftServer) (Object) this).getRunningThread()) Global.activateIfReady((MinecraftServer) (Object) this);
         Global g = Global.WINDOW ? Global.current() : null;
-        // Only the Server thread's own loop; a call from another thread (a script on a region thread) keeps the original behaviour.
         if (g == null || Thread.currentThread() != ((MinecraftServer) (Object) this).getRunningThread()) return;
         ci.cancel();
         rustcore$inGlobal = true;
@@ -75,23 +68,26 @@ abstract class ServerLoopMixin implements ServerTimes {
         }
     }
 
+    @com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod(
+        method = "reloadResources(Ljava/util/Collection;)Ljava/util/concurrent/CompletableFuture;", require = 1)
+    private java.util.concurrent.CompletableFuture<Void> rustcore$movementWaitReload(java.util.Collection<String> packs,
+            com.llamalad7.mixinextras.injector.wrapoperation.Operation<java.util.concurrent.CompletableFuture<Void>> original) {
+        return Global.chunkWaitReload((MinecraftServer) (Object) this, () -> original.call(packs));
+    }
+
     /** Part 1e: the pool ends before the original stop saves anything. Normally it has already ended at the loop exit (below). */
     @org.spongepowered.asm.mixin.injection.Inject(method = "stopServer", at = @At("HEAD"))
     private void rustcore$stopRegions(org.spongepowered.asm.mixin.injection.callback.CallbackInfo ci) {
         Global.stopping((MinecraftServer) (Object) this);
     }
 
-    /**
-     * R16: the pool ends as soon as the loop of runServer ends, before anything of the stop runs: here before {@code stopped = true}
-     * in the finally block, so before stopServer and Fabric's SERVER_STOPPING at its head (Forge's ServerStoppingEvent comes even earlier,
-     * see free.forge.StoppingMixin). In the original nothing ticks any more there.
-     */
+    /** Stops the region pool at runServer exit before stopped=true, stopServer, or stopping events run. */
     @org.spongepowered.asm.mixin.injection.Inject(method = "runServer", at = @At(value = "FIELD", target = "Lnet/minecraft/server/MinecraftServer;stopped:Z", opcode = org.objectweb.asm.Opcodes.PUTFIELD))
     private void rustcore$stopRegionsAtLoopEnd(org.spongepowered.asm.mixin.injection.callback.CallbackInfo ci) {
         Global.stopping((MinecraftServer) (Object) this);
     }
 
-    /** R16: on a crash the pool ends before the crash report and onServerCrash, as nothing ticks there in the original. */
+    /** Stops the region pool on crash before crash-report construction so nothing ticks during crash handling. */
     @org.spongepowered.asm.mixin.injection.Inject(method = "runServer", at = @At(value = "INVOKE", target = "Lnet/minecraft/server/MinecraftServer;constructOrExtractCrashReport(Ljava/lang/Throwable;)Lnet/minecraft/CrashReport;"))
     private void rustcore$stopRegionsOnCrash(org.spongepowered.asm.mixin.injection.callback.CallbackInfo ci) {
         Global.stopping((MinecraftServer) (Object) this);
