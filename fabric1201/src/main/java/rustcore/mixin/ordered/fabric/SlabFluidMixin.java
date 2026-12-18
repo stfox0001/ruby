@@ -10,8 +10,8 @@ import org.spongepowered.asm.mixin.injection.Redirect;
 import rustcore.ordered.Slab;
 
 /**
- * Slab reads in vanilla updateFluidHeightAndDoFluidPushing(TagKey, double) (plan 5.2): the one level.getFluidState(pos) of the cell
- * loop; the tag test, heights and flow use the same FluidState instance. Only with kind SLAB. Owner: part A.
+ * Slab reads in vanilla updateFluidHeightAndDoFluidPushing(TagKey, double): the one level.getFluidState(pos) of the cell
+ * loop; the tag test, heights and flow use the same FluidState instance. Only with kind SLAB. 
  */
 @Mixin(Entity.class)
 public abstract class SlabFluidMixin {

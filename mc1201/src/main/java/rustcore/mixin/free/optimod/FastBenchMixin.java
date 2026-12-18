@@ -7,7 +7,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Redirect;
 
 /**
- * Optimisation plan item 6, FastWorkbench 8.0.4 (element, survival5, decbench): SlotUpdateManager.queueSlotUpdate puts the grid update
+ *, FastWorkbench 8.0.4 (element, survival5, decbench): SlotUpdateManager.queueSlotUpdate puts the grid update
  * of a crafting table into a static IdentityHashMap; players of several regions craft at once, so the put takes the map's lock. The
  * map is walked and cleared by its ServerTickEvent END handler, which runs in the window (all regions stopped), as before. Without
  * the mod this mixin has no target (it is @Pseudo).

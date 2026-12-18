@@ -9,7 +9,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Redirect;
 import rustcore.free.Snapshots;
 
-/** R8: drops are held back only while this region thread restores snapshots (rustcore.free.Snapshots); other threads use the level's field. */
+/** drops are held back only while this region thread restores snapshots (rustcore.free.Snapshots); other threads use the level's field. */
 @Mixin(Block.class)
 abstract class SnapBlockMixin {
     @Redirect(method = "popResource(Lnet/minecraft/world/level/Level;Ljava/util/function/Supplier;Lnet/minecraft/world/item/ItemStack;)V",

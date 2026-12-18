@@ -14,6 +14,9 @@ public interface ChunkMapAccess {
     @Accessor("entityMap")
     Int2ObjectMap<?> rustcore$entityMap();
 
+    @Accessor("viewDistance")
+    int rustcore$trackerViewDistance();
+
     @org.spongepowered.asm.mixin.Mutable
     @Accessor("entityMap")
     void rustcore$setEntityMap(Int2ObjectMap<?> map);

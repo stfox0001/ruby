@@ -14,10 +14,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.LockSupport;
 
-/**
- * A pool of region threads with an earliest-start-first scheduler, and the Server thread (the caller) with windows and chunk steps.
- * Counts every touch of a region or lane by a thread that may not touch it, and every time two threads were inside one at once.
- */
+/** Simulates a pool of region threads and a Server thread running windows and chunk steps,
+ * counting unauthorized resource accesses and concurrent overlaps. */
 final class Sim {
     interface Body {
         void tick(Ctx c, Region r, Random random);
@@ -45,7 +43,6 @@ final class Sim {
     private final List<Thread> pool = new ArrayList<>();
     private Body body;
 
-    /** Watchdog: last tick in LoadClock and wall time; start of the current wait in both; slow = a wait was extended for a busy machine. */
     private long lastProgress = LoadClock.now(), lastProgressWall = System.nanoTime(), lastTicks = -1, waitLoad = lastProgress, waitWall = lastProgressWall;
     private boolean slow;
 
@@ -102,7 +99,6 @@ final class Sim {
         synchronized (sched) {
             running.remove(r);
             long ideal = next.getOrDefault(r, 0L) + periodNs;
-            // Missed ticks are dropped.
             next.put(r, Math.max(System.nanoTime(), ideal));
         }
     }
@@ -135,7 +131,7 @@ final class Sim {
         }
     }
 
-    /** One thread inside a region or lane; counts what should never happen. */
+    /** Verifies gate permission and exclusive access while touching a region or lane. */
     void touch(Ctx c, Gate.Res r, Random random) {
         if (!gate.mayTouch(c, r)) {
             violations.incrementAndGet();
@@ -158,14 +154,13 @@ final class Sim {
         }
     }
 
-    /** The Server thread's work while it waits: chunk steps. */
     void serve() {
         steps.poll(gate);
         watchdog();
         Thread.yield();
     }
 
-    /** The window: all regions stopped, a few touched, the shared clock moves. */
+    /** Runs a Server window: stops all regions, touches a few, and advances the shared clock. */
     void window() {
         long start = System.nanoTime();
         gate.wantStop();
@@ -185,11 +180,8 @@ final class Sim {
         maxWindowNs = Math.max(maxWindowNs, ns);
     }
 
-    /**
-     * No region tick for HANG_NS of LoadClock time is a hang, as before, unless the machine was busy over that wait (LoadClock ran at least
-     * BUSY_WAIT times slower than the wall clock): then the threads are printed once and the watchdog waits on, up to WALL_CAP_NS of wall time
-     * without a tick. A deadlock leaves the CPU to others, so on a free machine it still fails after HANG_NS.
-     */
+    /** Detects hangs after HANG_NS of load-adjusted time without a region tick, extending up to
+     * WALL_CAP_NS when the host is busy. */
     void watchdog() {
         long now = LoadClock.now(), wall = System.nanoTime();
         long t = ticks.get();
@@ -233,14 +225,13 @@ final class Sim {
         }
     }
 
-    /** Stops the pool. Keeps serving chunk steps until every region thread has left. */
+    /** Stops worker threads while continuing to serve chunk steps until all exit. */
     void stop() {
         stopping = true;
         long start = LoadClock.now(), wallStart = System.nanoTime();
         while (pool.stream().anyMatch(Thread::isAlive)) {
             steps.poll(gate);
             LockSupport.parkNanos(100_000);
-            // HANG_NS of LoadClock time; on a busy machine longer, up to WALL_CAP_NS of wall time.
             if (LoadClock.now() - start > HANG_NS && LoadClock.ratio(wallStart, start) < LoadClock.BUSY_WAIT
                 || System.nanoTime() - wallStart > LoadClock.WALL_CAP_NS) hang("region threads do not end");
         }

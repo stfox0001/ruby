@@ -6,16 +6,9 @@ import net.minecraft.resources.ResourceKey;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 
-/**
- * Free mode: a POI type holder hashes by its key, not by its identity. Holder.Reference keeps Object.hashCode, and HotSpot makes an
- * identity hash lazily, from a sequence of the thread that asks first, at whatever point of that thread's life it asks. The POI type
- * holders are first hashed in play (PoiSection.byType, the Pair&lt;Holder, BlockPos&gt; set of AcquirePoi), so their hashes, and with
- * them the iteration order of those sets, change from run to run (the original game too: two runs of a villager breeder part at tick 172),
- * and with regions on pool threads they change sooner. AcquirePoi gives each POI of a failed search a JitteredLinearRetry drawn from
- * level.random in the order of that set, so the order decides which villager claims which bed or job site. Hashed by key the order is
- * the same in every run. Only stand-alone holders of the POI type registry: their key is set when they are made and never changes, so
- * the hash of one holder never changes either (intrusive holders get their key later and keep the identity hash).
- */
+/** Hashes standalone POI type holders by resource key instead of identity hash so POI set iteration
+ * order (and thus AcquirePoi RNG draws) stays deterministic across runs and pool threads.
+ * Only affects holders whose key is fixed at creation; intrusive holders keep identity hashing. */
 @Mixin(Holder.Reference.class)
 abstract class PoiTypeHashMixin<T> {
     @Shadow

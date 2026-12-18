@@ -3,13 +3,8 @@ package rustcore.free;
 import java.lang.reflect.Method;
 import java.net.URL;
 
-/**
- * Names the mod behind a call from a stack, for log lines that tell the user which mod did something (start-up check 4, a server task
- * that queues itself again). A mod's own class is the first frame outside Java, Minecraft, the loaders, Mixin and rustcore. A mixin's code
- * is merged into the Minecraft class it targets, so its frames carry that class's name: they are told by the merged method, through the
- * annotation Mixin puts on it (MixinMerged, the mixin class), or else by its name, which Fabric's Mixin decorates with the mod id
- * (handler$zbl000$modid$name, md1a2b3c$modid$lambda$...).
- */
+/** Identifies the mod responsible for a stack trace or merged mixin method for diagnostics,
+ * inspecting non-vanilla frames, MixinMerged annotations, and Fabric mixin method names. */
 public final class ModFrames {
     private ModFrames() {}
 
@@ -39,11 +34,7 @@ public final class ModFrames {
         return NONE;
     }
 
-    /**
-     * check4-c2me: the mixins (not rustcore's) merged into a class whose merged method's name holds every one of words (lower case), as
-     * "mixin X [jar]" joined by "; ", or null when none. Used when an add was taken away and nothing named the mod at that moment: the
-     * mods whose code sits in the add are the candidates.
-     */
+    /** Lists non-rustcore mixins merged into k whose method names contain all given words, or null. */
     public static String hooks(Class<?> k, String... words) {
         java.util.Set<String> out = new java.util.LinkedHashSet<>();
         try {
@@ -63,16 +54,11 @@ public final class ModFrames {
                 if (id != null && !id.equals("ruby")) out.add("mod " + id + " (" + n + ")");
             }
         } catch (Throwable ignored) {
-            // a class that cannot be looked at names nobody
         }
         return out.isEmpty() ? null : String.join("; ", out);
     }
 
-    /**
-     * check4-c2me: the mods with code merged into k that looks like a hook on an entity add: a merged method whose first parameter is
-     * an entity (or a subclass), whose last is a mixin callback info, and whose name has "add" or "spawn" in it. Candidates, as
-     * hooks(...) gives them; null when none.
-     */
+    /** Lists non-rustcore mixins merged into k that look like entity add/spawn hooks, or null. */
     public static String addHooks(Class<?> k, Class<?> entity) {
         java.util.Set<String> out = new java.util.LinkedHashSet<>();
         try {
@@ -92,7 +78,6 @@ public final class ModFrames {
                 if (id != null && !id.equals("ruby")) out.add("mod " + id + " (" + n + ")");
             }
         } catch (Throwable ignored) {
-            // a class that cannot be looked at names nobody
         }
         return out.isEmpty() ? null : String.join("; ", out);
     }
@@ -103,7 +88,7 @@ public final class ModFrames {
             || c.startsWith("com.llamalad7.") || c.startsWith("net.neoforged.") || c.startsWith("org.apache.");
     }
 
-    /** The mixin class named by MixinMerged on the method, or null (no such method, not merged, or the class cannot be looked at). */
+    /** Returns the mixin class from a method's MixinMerged annotation, or null. */
     static String mixinOf(String cls, String method) {
         try {
             Class<?> k = Class.forName(cls, false, ModFrames.class.getClassLoader());
@@ -116,12 +101,11 @@ public final class ModFrames {
                 }
             }
         } catch (Throwable ignored) {
-            // a class that cannot be loaded here says nothing
         }
         return null;
     }
 
-    /** The mod id in a name Fabric's Mixin gave a merged method, or null. */
+    /** Extracts the mod ID from a Fabric Mixin decorated method name, or null. */
     static String modIdIn(String m) {
         String[] p = m.split("\\$");
         if (p.length >= 4 && (p[0].equals("handler") || p[0].equals("redirect") || p[0].equals("modify") || p[0].equals("localvar")
@@ -130,7 +114,7 @@ public final class ModFrames {
         return null;
     }
 
-    /** " [file.jar]" for the jar a class comes from, or "" if that cannot be told. */
+    /** Returns " [file.jar]" for the jar containing cls, or "". */
     static String jarOf(String cls) {
         try {
             URL u = ModFrames.class.getClassLoader().getResource(cls.replace('.', '/') + ".class");

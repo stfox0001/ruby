@@ -15,16 +15,14 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.ModifyArg;
 import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import rustcore.free.Global;
 
-/**
- * Part 1d, chunk steps (plan section 4): chunk work that touches land enters the owner region of its section. The async bodies get a
- * wrapped executor, so the Runnable that completes them becomes a step; the synchronous ones run as a step or queue themselves.
- * Everything here does nothing unless mode window is on (Global.wrap and Global.asStep return the original then).
- */
+/** Routes chunk lifecycle steps that touch land through the owning region (no-op unless window mode is on).
+ * Async continuations get wrapped executors; synchronous hooks run as steps or queue themselves. */
 @Mixin(ChunkMap.class)
 abstract class ChunkStepsMixin {
     @Shadow
@@ -41,27 +39,44 @@ abstract class ChunkStepsMixin {
         throw new AssertionError();
     }
 
-    // The body of protoChunkToFullChunk: see ChunkFullStepMixin (no @Redirect there, ModernFix redirects the same call).
+    @org.spongepowered.asm.mixin.Unique
+    private static final ThreadLocal<ChunkHolder> rustcore$accessibleHolder = new ThreadLocal<>();
 
-    /** prepareTickingChunk: postProcessGeneration and startTickingChunk. */
+    @Inject(method = "prepareAccessibleChunk", at = @At("HEAD"), require = 0)
+    private void rustcore$accessibleBegin(ChunkHolder holder, CallbackInfoReturnable<?> cir) {
+        if (rustcore.free.ChunkWait.ON) rustcore$accessibleHolder.set(holder);
+    }
+
+    // Keep prepareAccessibleChunk's completion (and C2ME inline continuations) under the chunk's owner.
+    @ModifyArg(method = "prepareAccessibleChunk", at = @At(value = "INVOKE",
+        target = "Ljava/util/concurrent/CompletableFuture;thenApplyAsync(Ljava/util/function/Function;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;"),
+        index = 1, require = 0)
+    private Executor rustcore$accessibleExecutor(Executor ex) {
+        ChunkHolder holder = rustcore$accessibleHolder.get();
+        rustcore$accessibleHolder.remove();
+        return holder == null ? ex : Global.wrapChunkWaitAccessible(level, holder.getPos(), ex);
+    }
+
+    @Inject(method = "prepareAccessibleChunk", at = @At("RETURN"), require = 0)
+    private void rustcore$accessibleEnd(ChunkHolder holder, CallbackInfoReturnable<?> cir) {
+        if (rustcore.free.ChunkWait.ON) rustcore$accessibleHolder.remove();
+    }
+
     @Redirect(method = "prepareTickingChunk", at = @At(value = "INVOKE", target = "Ljava/util/concurrent/CompletableFuture;thenApplyAsync(Ljava/util/function/Function;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;"))
     private CompletableFuture<Object> rustcore$tickingStep(CompletableFuture<Object> f, Function<Object, Object> body, Executor ex, ChunkHolder holder) {
         return f.thenApplyAsync(body, Global.wrap(level, holder.getPos(), ex));
     }
 
-    /** prepareTickingChunk, its sending part. */
     @Redirect(method = "prepareTickingChunk", at = @At(value = "INVOKE", target = "Ljava/util/concurrent/CompletableFuture;thenAcceptAsync(Ljava/util/function/Consumer;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;"))
     private CompletableFuture<Void> rustcore$sendStep(CompletableFuture<Object> f, Consumer<Object> body, Executor ex, ChunkHolder holder) {
         return f.thenAcceptAsync(body, Global.wrap(level, holder.getPos(), ex));
     }
 
-    /** The whole body of scheduleUnload, so remove, save and unload stay one piece. */
     @Redirect(method = "scheduleUnload", at = @At(value = "INVOKE", target = "Ljava/util/concurrent/CompletableFuture;thenAcceptAsync(Ljava/util/function/Consumer;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;"))
     private CompletableFuture<Void> rustcore$unloadStep(CompletableFuture<Object> f, Consumer<Object> body, Executor ex, long pos, ChunkHolder holder) {
         return f.thenAcceptAsync(body, Global.wrap(level, holder.getPos(), ex));
     }
 
-    /** Status changes, up and down (down is called synchronously inside the ticket update; it never waits there). */
     @Inject(method = "onFullChunkStatusChange", at = @At("HEAD"), cancellable = true)
     private void rustcore$statusStep(ChunkPos pos, FullChunkStatus status, CallbackInfo ci) {
         if (Global.asStep(level, pos.x, pos.z, () -> onFullChunkStatusChange(pos, status))) ci.cancel();
@@ -74,14 +89,8 @@ abstract class ChunkStepsMixin {
         throw new AssertionError();
     }
 
-    /**
-     * Item 24: sending a chunk to a player builds its packet from the chunk's block entity map (a HashMap, walked in
-     * ClientboundLevelChunkPacketData.<init>) and then updates the tracked entities of the chunk. Only the region that owns the chunk
-     * changes those, so the send runs as that region's: on a region thread it enters the owner region (a player's move near a border
-     * sends chunks of the next region), and on the Server thread outside the window and outside a step for that region (C2ME's
-     * no-tick view distance sends chunks from its own callbacks, which ran in Global.serve while the owner ticked) it runs as a step of
-     * the chunk's section. DeceasedCraft: ConcurrentModificationException in ClientboundLevelChunkPacketData.<init> under ChunkMap.
-     */
+    /** Runs playerLoadedChunk under the chunk's owner region (touch on region thread, step on Server thread)
+     * to prevent concurrent mutation of the chunk's block entity map and tracked entities. */
     @Inject(method = "playerLoadedChunk", at = @At("HEAD"), cancellable = true)
     private void rustcore$sendAsOwner(net.minecraft.server.level.ServerPlayer player,
             org.apache.commons.lang3.mutable.MutableObject<net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket> packet,
@@ -94,7 +103,6 @@ abstract class ChunkStepsMixin {
         if (Global.asStep(level, pos.x, pos.z, () -> playerLoadedChunk(player, packet, chunk))) ci.cancel();
     }
 
-    /** True while saveChunkIfNeeded (the save scan of processUnloads) runs; Server thread only. */
     @org.spongepowered.asm.mixin.Unique
     private boolean rustcore$scan;
 
@@ -108,11 +116,7 @@ abstract class ChunkStepsMixin {
         rustcore$scan = false;
     }
 
-    /**
-     * Guard at the bottom: a save on a region the Server thread did not enter runs as a step, or queues itself. A queued save answers what
-     * the original save of that chunk answers to the save scan (true for a full chunk), so saveChunkIfNeeded counts it and puts the chunk's
-     * 10 s cooldown as the original does; other callers get false.
-     */
+    /** Runs or queues chunk saves under the owner region, returning the expected scan result for saveChunkIfNeeded. */
     @Inject(method = "save(Lnet/minecraft/world/level/chunk/ChunkAccess;)Z", at = @At("HEAD"), cancellable = true)
     private void rustcore$saveStep(ChunkAccess chunk, CallbackInfoReturnable<Boolean> cir) {
         boolean scan = rustcore$scan;

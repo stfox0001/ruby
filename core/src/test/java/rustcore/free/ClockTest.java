@@ -4,13 +4,12 @@ import static rustcore.free.ModelTest.check;
 
 import java.util.Random;
 
-/** Plan section 7: shared game time, private scheduled-tick clocks, tick count. */
+/** Tests shared game time, private scheduled-tick clocks, and tick counts. */
 final class ClockTest {
     private ClockTest() {}
 
     static void run() {
         Random random = new Random(7);
-        // Regions that tick once per this many windows (1 = full speed), and one that varies.
         for (int every : new int[] {1, 2, 3, 4, 7, 20, 0, -1}) shown(random, every);
         count(random);
         delays(random);
@@ -19,10 +18,7 @@ final class ClockTest {
         System.out.println("clock done");
     }
 
-    /**
-     * K1: frozen ticks (hold) keep tickTime and never lower the shown time, follow a shared time that moved, and count +1 each. After the
-     * freeze the region goes on as a region that was never frozen at the same shared time.
-     */
+    /** Verifies frozen ticks keep tickTime, never lower shown time, and increment count. */
     private static void hold(Random random) {
         for (int i = 0; i < 2_000; i++) {
             long game = 10_000L + random.nextInt(1000);
@@ -52,11 +48,7 @@ final class ClockTest {
         }
     }
 
-    /**
-     * R18: regions paced on their own run ahead of a shared time synced to the game's (mc1201 part 1e, no window()). After join the
-     * survivor's next tick is later than both shown times and tick counts, and tickTime is untouched; without join the victim's area
-     * can go back.
-     */
+    /** Verifies Clock.join advances the survivor past both merged clocks while keeping tickTime. */
     private static void join(Random random) {
         boolean rising = true, fell = false;
         for (int i = 0; i < 20_000; i++) {
@@ -86,7 +78,7 @@ final class ClockTest {
         check(fell, "without join the victim's area can go back (the R18 case)");
     }
 
-    /** Shown time always rises, stays less than s behind, and "% 20 == 0" hits about once per 20 region ticks, never locked out. */
+    /** Verifies shown time is monotonic, bounded behind global, and hits % 20 near 1/20. */
     private static void shown(Random random, int every) {
         Clock clock = new Clock(1_000_000, 0);
         Clock.Own own = clock.fresh();
@@ -95,10 +87,8 @@ final class ClockTest {
         long last = own.shown();
         boolean rising = true, close = true;
         for (int w = 0; w < 400_000; w++) {
-            // A fast region at full speed, so the shared time catches up with the furthest one.
             clock.tick(fast, random.nextDouble());
             clock.window(Math.max(own.shown(), fast.shown()));
-            // every = 0: irregular, 1 to 30 windows per tick. every = -1: about full speed with jitter, 0 to 2 ticks per window.
             int step = every == 0 ? 1 + random.nextInt(30) : Math.max(every, 1);
             if (every > 0 && w % step != 0) continue;
             if (every == 0 && random.nextInt(step) != 0) continue;
@@ -135,7 +125,7 @@ final class ClockTest {
         return o.seen;
     }
 
-    /** Own count: +1 per tick, jumps by 240 when 240 behind, so parity and intervals hold. */
+    /** Verifies tick count steps by +1 or jumps by COUNT_JUMP when behind. */
     private static void count(Random random) {
         Clock clock = new Clock(0, 0);
         Clock.Own own = clock.fresh();
@@ -157,7 +147,7 @@ final class ClockTest {
         check(jumps > 0 && maxBehind < Clock.COUNT_JUMP + 5, "tick count jumps and stays within 240 of the server's");
     }
 
-    /** Delays survive conversion between clocks 50,000 apart, saving, loading and shifting. */
+    /** Verifies scheduled-tick delays survive cross-clock conversion, save, load, and shift. */
     private static void delays(Random random) {
         Clock clock = new Clock(500_000, 0);
         Clock.Own a = clock.fresh();
@@ -170,10 +160,8 @@ final class ClockTest {
                 clock.tick(a, random.nextDouble());
                 if (random.nextBoolean()) clock.tick(b, random.nextDouble());
             }
-            // A caller in A schedules into B (entered), with the trigger it computed from its own visible time.
             long trigger = Clock.schedule(a.shown(), a.shown() + delay, b);
             if (trigger - b.tickTime() != delay) ok = false;
-            // B saves the chunk, A loads it.
             long saved = Clock.save(trigger, b);
             long loaded = Clock.unpack(saved, a);
             if (loaded - a.tickTime() != delay) ok = false;

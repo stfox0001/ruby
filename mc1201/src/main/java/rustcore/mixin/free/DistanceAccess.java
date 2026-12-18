@@ -15,7 +15,7 @@ public interface DistanceAccess {
     @Accessor("tickets")
     it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<net.minecraft.util.SortedArraySet<net.minecraft.server.level.Ticket<?>>> rustcore$tickets();
 
-    /** A3: FreeLevel.eligible's pre-filter; rustcore.free.SpawnAudit checks that anyPlayerCloseEnoughForSpawning tests it first. */
+    /** FreeLevel.eligible's pre-filter; rustcore.free.SpawnAudit checks that anyPlayerCloseEnoughForSpawning tests it first. */
     @org.spongepowered.asm.mixin.gen.Invoker("hasPlayersNearby")
     boolean rustcore$hasPlayersNearby(long chunk);
 

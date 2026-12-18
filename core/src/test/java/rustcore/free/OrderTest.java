@@ -10,7 +10,7 @@ import java.util.Random;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * R17: the free-mode entity id lookup walks in insertion order, as the vanilla Int2ObjectLinkedOpenHashMap does, not in hash order.
+ * The free-mode entity id lookup walks in insertion order, as the vanilla Int2ObjectLinkedOpenHashMap does, not in hash order.
  * Single-thread random changes are checked against a LinkedHashMap; walks during changes from other threads never fail.
  */
 final class OrderTest {

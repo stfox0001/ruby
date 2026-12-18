@@ -35,15 +35,14 @@ import org.spongepowered.asm.mixin.gen.Accessor;
 import org.spongepowered.asm.mixin.gen.Invoker;
 import org.spongepowered.asm.mixin.transformer.meta.MixinMerged;
 
-/** Decides whether the path rules are still the ones that path.rs was written from. */
+/** Decides whether the runtime pathfinding rules still match what path.rs implements. */
 final class PathGates {
-    // Runtime names: SRG on Forge (m_5939_, m_203441_, m_6056_, m_21439_), intermediary on Fabric. See Platform.method.
     static final String COLLISION_SHAPE = Platform.get().method("getCollisionShape");
     private static final String STAND_ON_FLUID = Platform.get().method("canStandOnFluid");
     private static final String MAX_FALL = Platform.get().method("getMaxFallDistance");
     private static final String MALUS = Platform.get().method("getPathfindingMalus");
 
-    /** Their numbers are used in path.rs. */
+    /** Ordinals must match path.rs. */
     private static final String TYPES = "BLOCKED OPEN WALKABLE WALKABLE_DOOR TRAPDOOR POWDER_SNOW DANGER_POWDER_SNOW FENCE LAVA WATER WATER_BORDER RAIL UNPASSABLE_RAIL "
         + "DANGER_FIRE DAMAGE_FIRE DANGER_OTHER DAMAGE_OTHER DOOR_OPEN DOOR_WOOD_CLOSED DOOR_IRON_CLOSED BREACH LEAVES STICKY_HONEY COCOA DAMAGE_CAUTIOUS";
 
@@ -53,16 +52,13 @@ final class PathGates {
         PathFinder.class, NodeEvaluator.class, WalkNodeEvaluator.class, PathNavigationRegion.class, Node.class, Target.class, BinaryHeap.class,
         BlockCollisions.class, CollisionGetter.class, EntityCollisionContext.class, Shapes.class, LiquidBlock.class, BlockBehaviour.class, BlockBehaviour.BlockStateBase.class,
     };
-    /** Mixins read and found harmless, or ported. */
+    /** Mixins reviewed as harmless or ported to path.rs. */
     private static final Set<String> REVIEWED = Set.of(
         "hordelab.mixin.PathFinderMixin",
-        // Nobody may have registered a type, see fabricTypes.
         "net.fabricmc.fabric.mixin.content.registry.LandPathNodeMakerMixin",
         "net.fabricmc.fabric.mixin.object.builder.AbstractBlockAccessor",
-        // Asked once per search: what a rail counts as, and whether dangers beside the way matter.
         "com.bawnorton.walkablerails.mixin.WalkNodeEvaluatorMixin",
         "com.corosus.mobtimizations.mixin.MixinWalkNodeEvaluator",
-        // Caches with the same answers, which PathTable reads, and air where no chunk is loaded.
         "me.jellysquid.mods.lithium.mixin.ai.pathing.LandPathNodeMakerMixin",
         "me.jellysquid.mods.lithium.mixin.ai.pathing.ChunkCacheMixin",
         "me.jellysquid.mods.lithium.mixin.ai.pathing.AbstractBlockStateMixin",
@@ -71,18 +67,13 @@ final class PathGates {
         "me.jellysquid.mods.lithium.mixin.shapes.lazy_shape_context.EntityShapeContextMixin",
         "org.embeddedt.modernfix.common.mixin.perf.reduce_blockstate_cache_rebuilds.BlockStateBaseMixin",
         "malte0811.ferritecore.mixin.blockstatecache.BlockStateBaseMixin",
-        // The shape comparison that was ported. CreativeCore only changes it for its own class, which PathTable refuses.
         "me.jellysquid.mods.lithium.mixin.shapes.specialized_shapes.VoxelShapesMixin",
         "me.jellysquid.mods.lithium.mixin.shapes.shape_merging.VoxelShapesMixin",
         "me.jellysquid.mods.lithium.mixin.shapes.optimized_matching.VoxelShapesMixin",
         "team.creative.creativecore.mixin.ShapesMixin",
-        // Facades are looked up in a map that only a client fills, unless the world is a ServerLevel.
         "com.portingdeadmods.cable_facades.mixins.BlockStateBaseMixin",
-        // Asks the listeners, see fluidListeners.
         "be.florens.expandability.mixin.fluidcollision.BlockStateBaseMixin",
-        // Pure allocation/stream optimizations in PathFinder.findPath (reduceStreams, replaceMap, replaceSet, noHashSet); same path rules.
         "me.wesley1808.servercore.mixin.optimizations.misc.PathFinderMixin",
-        // Not about paths or shapes.
         "toni.redirected.mixin.net.minecraft.world.level.pathfinder.NodeMixin",
         "toni.redirected.mixin.net.minecraft.world.level.pathfinder.TargetMixin",
         "net.kyrptonaught.customportalapi.mixin.portalLighters.FluidBlockPlacedMixin",
@@ -97,19 +88,14 @@ final class PathGates {
         "com.corosus.watut.mixin.BlockBehaviorUse",
         "blusunrize.immersiveengineering.mixin.coremods.AbstractBlockStateMixin",
         "org.violetmoon.quark.mixin.mixins.BlockBehaviourMixin");
-    /** All three act only for players. */
     private static final String[] REVIEWED_LISTENERS = {
         "com.cozary.nameless_trinkets.items.trinkets.Nelumbo ", "com.cozary.nameless_trinkets.items.trinkets.DarkNelumbo ", "artifacts.forge.event.SwimEventsForge$$Lambda",
     };
 
-    /** Radium compares shapes with its own rounding, which is the one that was ported. */
     static boolean radiumShapes;
-    /** Radium counts the blocks of a section by tags and does not count again after a reload. */
     static boolean radiumCounts;
-    /** Switches that mods added to the evaluator. Two mobs of one kind can differ in them. */
     private static final List<Field> SWITCHES = new ArrayList<>();
     private static MethodHandle canAvoidHazards;
-    /** What liquid sources hold. A mob that can stand on one of them collides with it, see standsOnFluid. */
     private static final List<FluidState> SOURCES = new ArrayList<>();
     private static boolean customNpcs;
 
@@ -123,13 +109,12 @@ final class PathGates {
 
     private PathGates() {}
 
-    /** What nobody has read yet. It may be harmless, so the search has to prove itself against the original. */
+    /** Unreviewed mixins/listeners that require stricter shadow verification before trusting Rust results. */
     static final List<String> UNREAD = new ArrayList<>();
 
-    /** Integrated server: the world was opened to LAN, so it never pauses and the search may run as on a dedicated server (PathSearch.lanCheck). */
     static volatile boolean lanOpen;
 
-    /** Everything that forbids the Rust search. */
+    /** Returns blocking incompatibilities that disable Rust pathfinding. */
     static List<String> problems() {
         UNREAD.clear();
         List<String> problems = new ArrayList<>();
@@ -137,7 +122,6 @@ final class PathGates {
         StringBuilder types = new StringBuilder();
         for (BlockPathTypes type : BlockPathTypes.values()) types.append(types.isEmpty() ? "" : " ").append(type.name());
         if (!(types + " ").startsWith(TYPES + " ")) problems.add("other path types: " + types);
-        // A mod may have added a member whose signature names a class the server lacks; reading the members then throws.
         try {
             if (!declares(LivingEntity.class, STAND_ON_FLUID) || !declares(Mob.class, MAX_FALL) || !declares(Mob.class, MALUS) || !declares(LiquidBlock.class, COLLISION_SHAPE)) {
                 problems.add("other method names");
@@ -175,7 +159,7 @@ final class PathGates {
                 if (merged.mixin().startsWith("me.jellysquid.mods.lithium.mixin.shapes.optimized_matching.")) radiumShapes = true;
                 if (merged.mixin().startsWith("me.jellysquid.mods.lithium.mixin.ai.pathing.")) radiumCounts = true;
                 if (!REVIEWED.contains(merged.mixin()) && !merged.mixin().startsWith("rustcore.")) {
-                    // A Rust answer cancels findPath at HEAD, so handlers of other mods in PathFinder would stop running; comparing cannot see that.
+                    // Cancelling PathFinder.findPath at HEAD would bypass other mods' handlers, so reject them outright.
                     boolean handler = type == PathFinder.class && !method.isAnnotationPresent(Accessor.class) && !method.isAnnotationPresent(Invoker.class);
                     (handler ? problems : UNREAD).add(merged.mixin() + " in " + type.getSimpleName() + "." + method.getName());
                 }
@@ -190,7 +174,6 @@ final class PathGates {
             }
         }
         customNpcs = false;
-        // PathTable bakes one answer per state, but Fabric asks the providers per position with the real world.
         fabricTypes(problems);
         fluidListeners(UNREAD);
         canAvoidHazards = null;
@@ -198,7 +181,6 @@ final class PathGates {
             Class<?> type = Class.forName("com.corosus.mobtimizations.Mobtimizations");
             canAvoidHazards = MethodHandles.publicLookup().findStatic(type, "canAvoidHazards", MethodType.methodType(boolean.class, Mob.class));
         } catch (ClassNotFoundException e) {
-            // Not installed.
         } catch (ReflectiveOperationException e) {
             UNREAD.add("unknown version of Mobtimizations");
         } catch (LinkageError e) {
@@ -207,7 +189,6 @@ final class PathGates {
         return problems;
     }
 
-    /** Fabric lets mods give blocks other path types. */
     private static void fabricTypes(List<String> problems) {
         try {
             for (Field field : Class.forName("net.fabricmc.fabric.api.registry.LandPathNodeTypesRegistry").getDeclaredFields()) {
@@ -216,18 +197,15 @@ final class PathGates {
                 if (!((Map<?, ?>) field.get(null)).isEmpty()) problems.add("path types registered through Fabric");
             }
         } catch (ClassNotFoundException e) {
-            // Not installed.
         } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
             problems.add("cannot read Fabric's path types: " + e);
         }
     }
 
-    /** ExpandAbility lets mods make fluids solid for a creature. Read through the loader's events, see Platform. */
     private static void fluidListeners(List<String> problems) {
         customNpcs |= Platform.get().solidFluidListeners(problems, REVIEWED_LISTENERS);
     }
 
-    /** Scripts start after the server and can be switched on at any time. */
     static boolean scriptsListen() throws ReflectiveOperationException {
         return customNpcs && Gates.customNpcsScriptsOn();
     }
@@ -239,7 +217,6 @@ final class PathGates {
         return false;
     }
 
-    /** Whether a class between these two has its own version of the method. */
     static boolean overrides(Class<?> type, Class<?> base, String name) {
         try {
             for (Class<?> c = type; c != null && c != base; c = c.getSuperclass()) {
@@ -264,10 +241,7 @@ final class PathGates {
         return PLAIN_MOB.get(mob.getClass());
     }
 
-    /**
-     * PathTable stores liquids as empty. LiquidBlock gives a mob a stable shape on a source when canStandOnFluid is true, and
-     * mods change LivingEntity.canStandOnFluid with mixins that no class check sees, so the mob itself is asked.
-     */
+    /** PathTable treats liquids as empty, so query the mob directly in case mixins alter canStandOnFluid. */
     static boolean standsOnFluid(Mob mob) {
         for (FluidState fluid : SOURCES) {
             if (mob.canStandOnFluid(fluid)) return true;
@@ -275,7 +249,6 @@ final class PathGates {
         return false;
     }
 
-    /** Mobtimizations does not let monsters look for dangers beside their way. */
     static boolean skipsNeighbours(Mob mob) throws Throwable {
         return canAvoidHazards != null && !(boolean) canAvoidHazards.invokeExact(mob);
     }

@@ -9,7 +9,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import rustcore.free.Threads;
 
 /**
- * Item 21 (Create railway network): TrackGraph holds unsynchronized HashMaps/IdentityHashMaps/ArrayLists shared across all dimensions
+ * TrackGraph holds unsynchronized HashMaps/IdentityHashMaps/ArrayLists shared across all dimensions
  * and regions. All readers and mutators take the shared Create railway Gate.Lane.
  */
 @Pseudo

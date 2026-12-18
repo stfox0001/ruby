@@ -10,7 +10,7 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Mutable;
 import org.spongepowered.asm.mixin.gen.Accessor;
 
-/** Part 1e: the maps of the entity manager that region threads share get safe replacements (plan section 6, LEAF / safe map row). */
+/** The maps of the entity manager that region threads share get safe replacements (using the LEAF lock). */
 @Mixin(PersistentEntitySectionManager.class)
 public interface EntityManagerAccess {
     @Accessor("knownUuids")

@@ -5,10 +5,8 @@ import net.minecraft.util.KeyDispatchDataCodec;
 import net.minecraft.world.level.levelgen.DensityFunction;
 import sun.misc.Unsafe;
 
-/**
- * A formula that Rust calculates. To the original it is a single step without parts, so a chunk does not copy what is
- * inside of it. The checking kind also runs the original and returns its value.
- */
+/** DensityFunction leaf evaluated in Rust; opaque to NoiseChunk so it does not wrap inner parts.
+ * In checking mode, also runs the original and returns its value. */
 public final class RustDensity implements DensityFunction {
     private static final Unsafe U = SettledFluids.UNSAFE;
     private static final ThreadLocal<Buffer> BUFFERS = ThreadLocal.withInitial(Buffer::new);
@@ -40,19 +38,13 @@ public final class RustDensity implements DensityFunction {
     final int node;
     final DensityFunction original;
     private final boolean check;
-    /** Whether it stands where the original asks for all blocks of a cell; caches inside of the original behave differently there. */
     private final boolean cell;
     private final double min, max;
-    /** The chunk in steps of 4 blocks; the size is -1 until a chunk takes the formula. */
     private final int x, z, size;
-    /** Fast kind: the visitor of the chunk (NoiseChunk.wrap), so that a Rust error can run the original as the chunk would. */
     private final Visitor chunk;
-    /** The original seen through {@link #chunk}, made at the first Rust error (or when the chunk wraps it, if {@link #eager}). */
     private DensityFunction fallback;
-    /**
-     * Fast kind under a flat_cache that stays in Java: NoiseChunk.FlatCache computes it while the chunk is still wrapping, where
-     * fallback() must not wrap (HashMap.computeIfAbsent would throw), so the original is wrapped at once, where vanilla wraps it.
-     */
+    /** Under a Java FlatCache, wrap fallback eagerly during mapAll because lazy wrapping
+     * inside computeIfAbsent would throw. */
     boolean eager;
 
     RustDensity(Terrain.Formulas formulas, int node, DensityFunction original, boolean check, boolean cell) {
@@ -73,7 +65,6 @@ public final class RustDensity implements DensityFunction {
         this.chunk = chunk;
     }
 
-    /** The formula for a chunk, where flat parts are sampled every 4 blocks. */
     public RustDensity in(int x, int z, int size) {
         if (this.size >= 0 || !check && chunk == null && !formulas.program.flat(node)) return this;
         RustDensity placed = new RustDensity(formulas, node, original, check, cell, min, max, x, z, size, chunk);
@@ -87,7 +78,7 @@ public final class RustDensity implements DensityFunction {
         double value = NativeLib.terrainAt(formulas.handle, node, at.blockX(), at.blockY(), at.blockZ(), x, z, size);
         if (!check) {
             if (value == value) return value;
-            // NaN after a Rust error (or a real NaN, then the original gives NaN too): the original decides, as in fillArray.
+            // On NaN (Rust error or genuine NaN), let the original decide.
             double right = fallback().compute(at);
             if (right == right) formulas.failed(this, "at " + at.blockX() + " " + at.blockY() + " " + at.blockZ());
             return right;
@@ -97,12 +88,11 @@ public final class RustDensity implements DensityFunction {
         return right;
     }
 
-    /** Whether {@link #highest} may be used. While checking, the original asks for every height itself. */
     public boolean quick() {
         return !check;
     }
 
-    /** The highest block where the formula is above the limit, or Integer.MAX_VALUE; Integer.MIN_VALUE after a Rust error (callers then use the original). */
+    /** Highest block above limit, Integer.MAX_VALUE if none, or Integer.MIN_VALUE on Rust error. */
     public int highest(int blockX, int blockZ, int top, int bottom, int step, double limit) {
         int y = NativeLib.terrainHighest(formulas.handle, node, blockX, blockZ, top, bottom, step, limit, x, z, size);
         if (y == Integer.MIN_VALUE) formulas.failed(this, "in the height search at " + blockX + " " + blockZ);
@@ -139,7 +129,6 @@ public final class RustDensity implements DensityFunction {
         }
         int error = NativeLib.terrainFill(formulas.handle, node, points + 8L * count, count, column ? step : 0, x, z, size, out);
         if (error != 0) {
-            // A Rust error must not break the chunk: the original fills the values, as it does without rustcore.
             formulas.failed(this, error + " while filling");
             fallback().fillArray(values, provider);
             return;
@@ -158,10 +147,7 @@ public final class RustDensity implements DensityFunction {
         for (int i = 0; i < count; i++) formulas.compare(this, mine[i], values[i], where[3 * i], where[3 * i + 1], where[3 * i + 2]);
     }
 
-    /**
-     * The original as the chunk sees it, with the chunk's flat_cache, cache_2d and cache_once. The fast kind lets the chunk wrap
-     * them only at the first Rust error, so nothing is calculated before; leaves hold no interpolated or cell caches.
-     */
+    /** Lazily wraps the original with the chunk's visitor on first Rust error. */
     private DensityFunction fallback() {
         if (check || chunk == null) return original;
         if (fallback == null) fallback = original.mapAll(chunk);
@@ -193,11 +179,8 @@ public final class RustDensity implements DensityFunction {
         return original.codec();
     }
 
-    /**
-     * A chunk keeps one copy of equal formulas. The limits count too, because the original skips parts because of them. The
-     * original must be equal too: the checking kind runs it, the fast kind after a Rust error (a node can stand for originals
-     * with and without cache_once). So two leaves are one in a chunk exactly where their originals are one in vanilla.
-     */
+    /** Matches vanilla NoiseChunk deduplication: includes min/max bounds and original
+     * so two leaves merge only where their originals would. */
     @Override
     public boolean equals(Object other) {
         return other instanceof RustDensity r && r.formulas == formulas && r.node == node && r.check == check && r.cell == cell

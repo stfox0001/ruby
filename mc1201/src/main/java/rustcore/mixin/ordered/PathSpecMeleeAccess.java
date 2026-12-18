@@ -4,7 +4,7 @@ import net.minecraft.world.entity.ai.goal.MeleeAttackGoal;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.gen.Accessor;
 
-/** Kind pathspec (part B): when MeleeAttackGoal will look for a new path. Applies only with kind pathspec on. */
+/** Kind pathspec: when MeleeAttackGoal will look for a new path. Applies only with kind pathspec on. */
 @Mixin(MeleeAttackGoal.class)
 public interface PathSpecMeleeAccess {
     @Accessor("ticksUntilNextPathRecalculation")

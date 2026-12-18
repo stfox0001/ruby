@@ -9,7 +9,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import rustcore.free.Threads;
 
 /**
- * Item 21 (Create railway network): TrackPropagator.onRailAdded and onRailRemoved mutate Create.RAILWAYS and TrackGraph from block
+ * TrackPropagator.onRailAdded and onRailRemoved mutate Create.RAILWAYS and TrackGraph from block
  * ticks and block removals on region threads. Both take the shared Create railway Gate.Lane for the rest of the unit.
  */
 @Pseudo

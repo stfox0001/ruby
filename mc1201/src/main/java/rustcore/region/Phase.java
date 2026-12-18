@@ -37,37 +37,28 @@ import rustcore.mixin.region.ChunkCacheAccess;
 import rustcore.mixin.region.LevelAccess;
 import rustcore.mixin.region.TickListAccess;
 
-/**
- * Runs the entity loop of ServerLevel.tick: players first, then all regions at the same time, then what is left over. Everything
- * else of the tick stays on the server thread and as it was.
- */
+/** Runs the ServerLevel entity tick loop: players first, then regions/cells in parallel, then the serial remainder. */
 public final class Phase {
     public enum Mode {
-        /** The original loop, only timed. */
         OFF,
-        /** The original loop and order. Counts and times what regions would do. */
         SHADOW,
-        /** The order and the random numbers of regions, but all on the server thread. */
         SPLIT,
         PARALLEL
     }
 
     static final Logger LOG = LoggerFactory.getLogger("ruby");
     private static final Set<String> KNOWN = Set.of("minecraft", "forge", "ruby", "hordelab");
-    /** Written after an error that looks like a race: the world may be damaged, so a person has to look before the next try. */
+    /** Sentinel file written after a suspected race; parallel stays off until deleted. */
     private static final Path STOPPED = Path.of("config", "rustcore-regions-off.txt");
-    /** One worker for each region, but two cores stay free for the system and the garbage collector. */
     private static final int WORKERS = Math.max(1, Integer.getInteger(rustcore.RubyProperties.key("ruby.regionWorkers"), Runtime.getRuntime().availableProcessors() / 2 - 2));
 
-    /** True only while regions run (with free regions: while any wave of cells runs). Not volatile: workers start and end with a lock, and the hooks read it very often. */
+    /** True while regions or cell waves run. Non-volatile: workers synchronize via the gate lock. */
     public static boolean active;
-    /** True only while a wave of cells runs (rustcore.cells). Some hooks then let reads through that only change while all cells stand still. */
+    /** True while a cell wave runs, letting hooks allow reads that only mutate when cells are idle. */
     public static boolean cellWave;
-    /** Changes when chunks were loaded or unloaded within the phase, which happens only while all stand still. */
     static int chunkChanges;
     static int number;
     static Thread server;
-    /** In shadow and split: the region whose entity the server thread is ticking. */
     private static Region serial;
 
     private static Mode mode = Mode.OFF, wanted;
@@ -81,19 +72,16 @@ public final class Phase {
 
     private Phase() {}
 
-    // What the hooks ask.
-
-    /** The region this thread ticks right now, or null. */
+    /** Returns the region currently ticked by this thread, or null. */
     public static Region region() {
         if (!active) return null;
         Thread thread = Thread.currentThread();
         if (thread instanceof RegionThread worker) return worker.region;
-        // A pool thread of the free regions while it runs a cell (FreeCells).
         if (thread instanceof FreeCells.Worker cells) return cells.cell();
         return thread == server ? serial : null;
     }
 
-    /** Stops the others for one call. The caller has to make the call itself and then leave. Null: nothing to do, go on. */
+    /** Stops other regions for a single call; caller must release the returned region, or proceed if null. */
     public static Region stop(Why why) {
         Region r = region();
         if (r == null || r.exclusive()) return null;
@@ -105,19 +93,18 @@ public final class Phase {
         return r;
     }
 
-    /** Stops the others until the entity has been ticked. For what is rare, or goes on after the call. */
+    /** Stops other regions until the current entity finishes ticking. */
     public static void hold(Why why) {
         Region r = region();
         if (r != null && !r.exclusive()) r.hold(why, r.id);
     }
 
-    /** The same for what has no known reach. */
     public static void holdAll(Why why) {
         Region r = region();
         if (r != null) r.hold(why, Gate.ANY);
     }
 
-    /** Before an entity is changed: stops the others when it is not of this region. */
+    /** Before mutating an entity, stops other regions if it belongs to a different region. */
     public static void change(Why why, Entity entity) {
         Region r = region();
         if (r == null || entity == r.current || entity == null) return;
@@ -137,7 +124,6 @@ public final class Phase {
         if (owner != r.id) r.hold(Why.MOVE, owner);
     }
 
-    /** True on every worker. They run inside the tick of the server, where a task for the server thread is done at once. */
     public static boolean worker() {
         return active && Thread.currentThread() instanceof RegionThread;
     }
@@ -146,7 +132,7 @@ public final class Phase {
         if (active) chunkChanges++;
     }
 
-    /** Makes a thread the server thread for all who ask a level or its chunks. Only while nobody else runs. */
+    /** Temporarily assigns the level's server thread reference; call only while no other region runs. */
     static void lend(Thread thread) {
         for (ServerLevel level : levels) {
             ((LevelAccess) level).rustcore$thread(thread);
@@ -154,9 +140,7 @@ public final class Phase {
         }
     }
 
-    // The phase.
-
-    /** Replaces entityTickList.forEach in ServerLevel.tick. */
+    /** Entry point replacing entityTickList.forEach in ServerLevel.tick. */
     public static void run(ServerLevel level, EntityTickList list, Consumer<Entity> tick) {
         long begin = System.nanoTime();
         stats.entities += ((TickListAccess) list).rustcore$active().size();
@@ -173,7 +157,6 @@ public final class Phase {
         }
         Regions regions = mode == Mode.OFF || watched(level) ? null : Regions.of(level, HISTORY.computeIfAbsent(level, l -> new History()));
         if (regions == null) {
-            // Ordered parallel (off by default, constants): the window of the level's loop, and the lockstep hash after it.
             if (rustcore.ordered.OrderedFlag.ON || rustcore.ordered.WorldHash.ON) rustcore.ordered.Ordered.walk(level, list::forEach, tick);
             else list.forEach(tick);
         } else {
@@ -190,18 +173,17 @@ public final class Phase {
         stats.phase += System.nanoTime() - begin;
     }
 
-    /** The profiler and Forge's timings follow one entity at a time. */
     private static boolean watched(ServerLevel level) {
         return level.getProfiler() != InactiveProfiler.INSTANCE || rustcore.Platform.get().entityTimingsOn();
     }
 
     private static void divided(ServerLevel level, EntityTickList list, Consumer<Entity> tick, Regions regions, long begin) {
         History history = HISTORY.get(level);
-        // New entities do not tick in the tick they appear in, and removed ones are skipped by the original code, so a copy means the same.
+        // Vanilla skips newly added and removed entities during the loop, so snapshotting the list preserves behaviour.
         List<Entity> all = new ArrayList<>();
         list.forEach(all::add);
         regions.regions = new Region[regions.count];
-        // Seeds are drawn here, one after another, so they do not depend on timing.
+        // Draw region seeds sequentially so RNG does not depend on thread scheduling.
         for (int i = 0; i < regions.count; i++) regions.regions[i] = new Region(i, regions, gate, mode == Mode.SHADOW ? null : level.random.nextLong());
         regions.divide(all, number);
         long t = System.nanoTime();
@@ -232,18 +214,11 @@ public final class Phase {
         stats.joined += history.end(sum + left, level.getGameTime());
     }
 
-    /**
-     * rustcore.cells: the whole level is one region, and its entity phase is cut into cells. Players first, then up to Cells.WAVES waves:
-     * each wave cuts the entities that are left into rectangles of chunks and ticks those at least Cells.BAND blocks away from every cut
-     * at the same time, on the gate and the hooks of the prototype, with a barrier at the end. Entities in a band wait for the next wave,
-     * whose cuts lie elsewhere. What is left after the last wave, and every entity with a reason of its own, is ticked here, in order.
-     */
+    /** Ticks the level in spatial cell waves; entities in cut bands or with special constraints run serially after the waves. */
     private static void cells(ServerLevel level, EntityTickList list, Consumer<Entity> tick, long begin) {
         List<Entity> all = new ArrayList<>();
         list.forEach(all::add);
         List<Entity> wave = new ArrayList<>(all.size()), left = new ArrayList<>();
-        // Pinning, with cells off inside pinned areas: their entities never go into a wave; they tick serially after
-        // the waves (in the list's order, before those left in the bands), as the bands do. Without pinned sections nothing changes here.
         it.unimi.dsi.fastutil.longs.LongOpenHashSet pinned = null;
         if (rustcore.Pinned.cellsOff()) {
             net.minecraft.server.level.DistanceManager dm = ((rustcore.mixin.cells.PinChunksAccess) level.getChunkSource()).rustcore$pinDistanceManager();
@@ -254,7 +229,6 @@ public final class Phase {
         for (Entity e : all) {
             if (e instanceof ServerPlayer) continue;
             if (pinned != null) {
-                // M9: a mod's getRootVehicle may throw; such an entity is ticked serially, as a pinned one.
                 Entity root;
                 try {
                     root = e.getRootVehicle();
@@ -270,8 +244,7 @@ public final class Phase {
             wave.add(e);
         }
         int maxCells = Math.min(Cells.MAX, Math.max(2, WORKERS));
-        // When no wave can run (CellMap.build refuses FEW for exactly this), everything is ticked below in the list's own order, as
-        // without cells: players first only when cells really run.
+        // Only tick players first when at least one wave can run; otherwise preserve vanilla list order.
         boolean inOrder = Cells.WAVES < 1 || wave.size() < 2 * Cells.MIN || maxCells < 2;
         if (!inOrder) for (Entity e : all) if (e instanceof ServerPlayer) tick.accept(e);
         long afterPlayers = System.nanoTime();
@@ -280,7 +253,6 @@ public final class Phase {
         if (counted) Cells.tick(all.size());
         int[] reasons = new int[Regions.Serial.values().length];
         reasons[Regions.Serial.PINNED.ordinal()] += pinnedCount;
-        // One choice of prices and gain for all waves of this tick, made by rustcore.cells.Plan on earlier ticks.
         rustcore.cells.Plan.Choice choice = rustcore.cells.Plan.choice();
         for (int w = 0; w < Cells.WAVES && !wave.isEmpty(); w++) {
             long t0 = System.nanoTime();
@@ -293,7 +265,6 @@ public final class Phase {
                 try {
                     root = e.getRootVehicle();
                 } catch (Throwable thrown) {
-                    // A mod override: divideCells sends this one to the original consumer and its guard.
                     root = e;
                 }
                 xs[i] = root.getX();
@@ -304,7 +275,6 @@ public final class Phase {
                     measured++;
                 }
             }
-            // An entity not measured yet (new, or never ticked in cells) counts as the average one.
             double usual = measured > 0 ? known / measured : 1;
             for (int i = 0; i < n; i++) if (!(ws[i] > 0)) ws[i] = usual;
             if (counted && w == 0 && Cells.sampleDensest(level.getGameTime())) Cells.densest(CellMap.densest(xs, zs, ws, n), CellMap.chunks(xs, zs, n));
@@ -335,7 +305,6 @@ public final class Phase {
             active = true;
             if (mode == Mode.PARALLEL) {
                 Region[] order = regions.regions.clone();
-                // Heaviest cell first, by the measured work, so that it does not start last.
                 Arrays.sort(order, (a, b) -> Double.compare(map.work(b.id), map.work(a.id)));
                 together(regions.regions, order, tick, 0);
             } else {
@@ -379,14 +348,11 @@ public final class Phase {
             if (counted) Cells.wave(map, given, t1 - t0, t2 - t1, sum, longest, mode == Mode.PARALLEL ? threads.size() : 1, stats.stop - stopBefore, waited);
             wave = next;
         }
-        // In the band after the last wave, or no cut found.
         reasons[Regions.Serial.STRIP.ordinal()] += wave.size();
         left.addAll(wave);
         long t = System.nanoTime();
-        // Measured too, so that the next cut knows their work when they leave the band.
         long before = t;
         List<Entity> rest = inOrder ? all : left;
-        // Ordered parallel (off by default): one window over the serial remainder, the dense heart of the horde.
         if (rustcore.ordered.OrderedFlag.ON) rustcore.ordered.Ordered.loopStart(rustcore.ordered.Ordered.cellsKey(level), rest);
         try {
         for (Entity e : rest) {
@@ -414,9 +380,7 @@ public final class Phase {
         }
     }
 
-    /** Returns the time of what regions would leave over. */
     private static long shadow(EntityTickList list, Consumer<Entity> tick, Regions regions, History history) {
-        // Left over, players, number of left over entities so far.
         long[] left = new long[3];
         active = true;
         list.forEach(entity -> {
@@ -444,7 +408,6 @@ public final class Phase {
         return left[0];
     }
 
-    /** Split and parallel. Returns the time of the left over entities. */
     private static long apart(ServerLevel level, Consumer<Entity> tick, Regions regions, History history, long begin) {
         for (Entity player : regions.players) tick.accept(player);
         long t = System.nanoTime();
@@ -498,7 +461,6 @@ public final class Phase {
         }
     }
 
-    /** False when the time was over before the regions were done. */
     private static boolean together(Region[] regions, Region[] order, Consumer<Entity> tick, long giveUp) {
         while (THREADS.size() < Math.min(WORKERS, order.length)) {
             RegionThread thread = new RegionThread(gate, THREADS.size() + 1);
@@ -509,7 +471,7 @@ public final class Phase {
         return gate.finish(giveUp);
     }
 
-    /** Ends the tick as the original would, with the same exception. */
+    /** Records possible races and rethrows the original exception to match vanilla failure handling. */
     private static void failed(Throwable error) {
         if (looksLikeRace(error)) {
             StringWriter text = new StringWriter();
@@ -532,7 +494,6 @@ public final class Phase {
             if (e instanceof ConcurrentModificationException || String.valueOf(e.getMessage()).contains("multiple threads")) return true;
             StackTraceElement[] stack = e.getStackTrace();
             boolean broken = e instanceof IndexOutOfBoundsException || e instanceof NullPointerException || e instanceof ClassCastException;
-            // A collection that breaks inside itself.
             if (broken && stack.length > 0 && (stack[0].getClassName().startsWith("java.util.") || stack[0].getClassName().startsWith("it.unimi.dsi.fastutil."))) return true;
         }
         return false;
@@ -543,14 +504,12 @@ public final class Phase {
         throw (T) error;
     }
 
-    // Switching and reports.
-
     public static void start() {
         if (!Hooks.INSTALLED) {
             if (Hooks.ASKED.equals("free")) {
-                if ("turn".equals(rustcore.free.Free.MODE)) LOG.info("[ruby] regions=free: independent region clocks, mode turn (part 1c: regions tick one after another on the Server thread)");
-                else if ("window".equals(rustcore.free.Free.MODE)) LOG.info("[ruby] regions=free: independent region clocks, mode window (part 1d: window loop, region ticks in turn on the Server thread)");
-                else if ("free".equals(rustcore.free.Free.MODE)) LOG.info("[ruby] regions=free: independent region clocks, mode free (part 1e: region ticks on region threads)");
+                if ("turn".equals(rustcore.free.Free.MODE)) LOG.info("[ruby] regions=free: independent region clocks, mode turn (regions tick one after another on the Server thread)");
+                else if ("window".equals(rustcore.free.Free.MODE)) LOG.info("[ruby] regions=free: independent region clocks, mode window (window loop, region ticks in turn on the Server thread)");
+                else if ("free".equals(rustcore.free.Free.MODE)) LOG.info("[ruby] regions=free: independent region clocks, mode free (region ticks on region threads)");
                 else LOG.warn("[ruby] regions=free: mode {} does not exist, use free, window or turn; the levels run without regions", rustcore.free.Free.MODE);
             }
             else if (!Hooks.ASKED.equals("off")) LOG.warn("[ruby] regions: unknown value {}, use off, on, shadow, split or parallel", Hooks.ASKED);
@@ -575,7 +534,7 @@ public final class Phase {
         server = null;
     }
 
-    /** The switch happens at the end of the server tick. */
+    /** Schedules a mode switch for the end of the current server tick. */
     public static int ask(Mode next, CommandSourceStack source) {
         if (!Hooks.INSTALLED) {
             String text = "[ruby] regions stay OFF: this server was started without -Druby.regions=on, so the hooks are not there";
@@ -588,7 +547,7 @@ public final class Phase {
         return 1;
     }
 
-    /** At the end of every server tick. */
+    /** Called at the end of every server tick to apply mode switches and periodic reports. */
     public static void tick(MinecraftServer running) {
         if (!Hooks.INSTALLED) return;
         stats.ticks++;
@@ -615,7 +574,7 @@ public final class Phase {
         randoms(next == Mode.SPLIT || next == Mode.PARALLEL);
     }
 
-    /** Done late, so that it stands in front of what other mods put there. */
+    /** Wrapped late so RegionRandom sits in front of wrappers installed by other mods. */
     private static void randoms(boolean ours) {
         for (ServerLevel level : levels) {
             if (ours && !(level.random instanceof RegionRandom)) ((LevelAccess) level).rustcore$random(new RegionRandom(level.random));
@@ -640,7 +599,6 @@ public final class Phase {
         others.addAll(rustcore.Platform.get().modIds());
         others.removeAll(KNOWN);
         others.removeAll(rustcore.Platform.get().builtinModIds());
-        // With -Druby.scan=on the scan decides about other mods; without it parallel needs a server without them.
         if (!others.isEmpty()) return "parallel is only for a server without other mods, and there are " + others.size() + ": " + others;
         if (Files.exists(STOPPED)) return STOPPED + " exists after an earlier error. Read it, check the world, then delete it";
         if (rustcore.Platform.get().removesErroringEntities()) return "removeErroringEntities would hide errors of the workers";
@@ -648,7 +606,6 @@ public final class Phase {
         return unknown != null ? unknown : RegionCheck.test(running.overworld());
     }
 
-    /** Runs one piece of work on a worker which owns the whole level. Returns what is wrong, or null. */
     static String onWorker(ServerLevel level, Runnable work) {
         randoms(true);
         number++;
@@ -659,7 +616,7 @@ public final class Phase {
         active = true;
         try {
             if (!together(whole.regions, whole.regions, e -> work.run(), 5_000_000_000L)) {
-                // It waits for the server thread, which goes on now. This gate and its thread must not be used again.
+                // Worker is stuck waiting on the server thread; abandon this gate and thread permanently.
                 stuck = true;
                 gate.abandon();
                 return "the test on a worker did not end within 5 s";
@@ -672,10 +629,8 @@ public final class Phase {
         }
     }
 
-    /** Also compares all lists of entities. */
     public static int status(CommandSourceStack source) {
         List<String> lines = new ArrayList<>();
-        // The default free regions (rustcore.free) are not this barrier prototype: then say how they run instead of "OFF, not installed".
         if (!Hooks.INSTALLED && rustcore.free.Free.ON) lines.add(rustcore.free.Global.statusLine());
         else lines.add("[ruby] regions " + mode + (Hooks.INSTALLED ? "" : ", not installed: start with -Druby.regions=on"));
         if (Hooks.INSTALLED && (checked || Hooks.missing().isEmpty())) {

@@ -3,7 +3,7 @@ package rustcore.ordered;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
 
-/** Claim (plan 5.2): states, and that exactly one of several racing threads wins, also against cancel and reset. */
+/** Claim: states, and that exactly one of several racing threads wins, also against cancel and reset. */
 public final class ClaimTest {
     private ClaimTest() {}
 

@@ -22,8 +22,8 @@ import rustcore.ordered.Audit;
 import rustcore.ordered.Slab;
 
 /**
- * Slab reads in BlockCollisions.computeNext (plan 5.2). Only with kind SLAB (OrderedPlugin). Owner: part A.
- * 1.20.1 and Forge 47.4 have the same body: the cursor walks floor(min - 1e-7) - 1 .. floor(max + 1e-7) + 1 on each axis, gets the
+ * Slab reads in BlockCollisions.computeNext. Only with kind SLAB (OrderedPlugin). 
+ * 1.20.1 and Forge 47.4 have the same body: the cursor walks floor(min - 1e-7) - 1.. floor(max + 1e-7) + 1 on each axis, gets the
  * chunk with collisionGetter.getChunkForCollisions (kept as it is) and reads chunk.getBlockState(pos). The slab answers only when the
  * whole cursor lies inside it, the getter is the entity's own level, the iterator is not the suffocation one, and the chunk is a
  * plain LevelChunk (whose getBlockState is what the copies hold). Everything after the read (shape, tests, order) is untouched.

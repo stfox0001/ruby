@@ -8,7 +8,7 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import rustcore.free.Threads;
 
-/** Forge only (ITeleporter). Part 1e: ServerPlayer overrides changeDimension; the same stopAll before any original code. */
+/** Forge only (ITeleporter). ServerPlayer overrides changeDimension; the same stopAll before any original code. */
 @Mixin(ServerPlayer.class)
 abstract class PlayerDimensionMixin {
     @Inject(method = "changeDimension(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraftforge/common/util/ITeleporter;)Lnet/minecraft/world/entity/Entity;", at = @At("HEAD"), remap = false)

@@ -9,7 +9,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Pins and deferred frees (plan section 6). Plain program: java -cp core/classes/java/main;core/classes/java/test
+ * Pins and deferred frees. Plain program: java -cp core/classes/java/main;core/classes/java/test
  * rustcore.ordered.BlockEpochTest [seconds]. Exit code 0 only if every check passed.
  */
 public final class BlockEpochTest {

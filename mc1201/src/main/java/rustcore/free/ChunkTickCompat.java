@@ -5,14 +5,8 @@ import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import net.minecraft.server.level.ServerLevel;
 
-/**
- * Free regions never call ServerChunkCache.tickChunks (each region ticks its own chunks), so mods' injections into it do not run. The ones
- * whose effect the region chunk part needs are called here, at the same place of the region's chunk part.
- *
- * <p>ServerCore (optimizations.ticking.chunk.random): at the start of tickChunks it draws the level's next ice-and-snow chunk
- * ({@code servercore$resetIceAndSnowTick}, one nextInt(16) from level.random); tickChunk then counts down to it. Without the reset ice and
- * snow would stop forming after the first chunks. S2: the counter itself is kept per region ({@link IceAndSnowRewrite}, {@link #iceGet}).
- */
+/** Replays mod hooks injected into ServerChunkCache.tickChunks (which free regions bypass),
+ * including ServerCore's per-region ice-and-snow tick counter reset. */
 public final class ChunkTickCompat {
     private static final MethodHandle ICE_AND_SNOW = find("servercore$resetIceAndSnowTick");
 
@@ -26,7 +20,7 @@ public final class ChunkTickCompat {
         }
     }
 
-    /** At the start of a region's chunk part, where the original tickChunks starts. */
+    /** Invokes mod tickChunks entry hooks at the start of a region's chunk phase. */
     static void startChunks(ServerLevel level) {
         if (ICE_AND_SNOW == null) return;
         try {
@@ -38,13 +32,12 @@ public final class ChunkTickCompat {
         }
     }
 
-    /** S2 (IceAndSnowRewrite): ServerCore's read of its counter. During a region tick of this level the region's own, else the field's value. */
+    /** Redirects ServerCore's ice-and-snow counter reads/writes to per-region state during a region tick. */
     public static int iceGet(Object level, int field) {
         RegionData d = RegionData.current();
         return d != null && d.fl.level == level ? d.iceAndSnow : field;
     }
 
-    /** S2: ServerCore's write of its counter; during a region tick of this level it goes to the region's own (the field is written too, unread). */
     public static void iceTake(Object level, int value) {
         RegionData d = RegionData.current();
         if (d != null && d.fl.level == level) d.iceAndSnow = value;

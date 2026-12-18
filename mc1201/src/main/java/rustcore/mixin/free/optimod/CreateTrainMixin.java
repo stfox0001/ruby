@@ -7,9 +7,7 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import rustcore.free.Threads;
 
-/**
- * Item 21 (Create railway network): Train tick and track detachment read and mutate TrackGraph, SignalEdgeGroup and global train state.
- */
+/** Train tick and track detachment read and mutate TrackGraph, SignalEdgeGroup and global train state. */
 @Pseudo
 @Mixin(targets = "com.simibubi.create.content.trains.entity.Train", remap = false)
 abstract class CreateTrainMixin {

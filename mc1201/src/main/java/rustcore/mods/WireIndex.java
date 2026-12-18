@@ -18,21 +18,14 @@ import java.util.function.Function;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.ChunkPos;
 
-/**
- * Immersive Engineering walks every connector of the level for each chunk a player starts or stops to see (getAllConnectorsIn), and every
- * wire network of the level on every tick (GlobalWireNetwork.update), also those with nothing to do. Both grow with the explored world;
- * on a DeceasedCraft world they were 40% of the Server thread, in the window where every region waits.
- * Here the connectors are also kept by chunk, and update visits only networks that have a ticking handler or a task for the next tick.
- * -Druby.mods.wireIndex=false turns it off; -Druby.mods.check=true compares with the full walks.
- */
+/** Indexes Immersive Engineering connectors by chunk and tracks active wire networks so
+ * chunk queries and per-tick updates skip unrelated chunks and idle networks. */
 public final class WireIndex {
     public static final boolean ON = !"false".equals(System.getProperty(rustcore.RubyProperties.key("ruby.mods.wireIndex")));
     public static final AtomicLong nets = new AtomicLong(), ticked = new AtomicLong(), missed = new AtomicLong();
     private static final org.slf4j.Logger LOG = LogUtils.getLogger();
 
-    /** On LocalWireNetwork. */
     public interface Net {
-        /** Nothing to do in update: no ticking handler, no task for the next tick. */
         boolean rustcore$idle();
 
         void rustcore$owner(Nets nets);
@@ -62,9 +55,8 @@ public final class WireIndex {
         }
     }
 
-    /**
-     *  localNetsByPos, with its keys also by chunk. Every way to add or remove a key that the mod uses is
-     *  followed, under the map's own lock, as regions may change wires at the same time. Lock order: Points, then Nets. */
+    /** Synchronized localNetsByPos with a secondary chunk index for concurrent region updates.
+     * Lock order: Points, then Nets. */
     public static final class Points extends HashMap<Object, Object> {
         private final transient Map<Long, Set<Object>> chunks = new HashMap<>();
 
@@ -127,7 +119,7 @@ public final class WireIndex {
             chunks.clear();
         }
 
-        /** As getAllConnectorsIn. A key taken away through a view is filtered here. */
+        /** Returns connectors in pos, filtering any keys removed through map views. */
         public synchronized Collection<Object> in(ChunkPos pos) {
             List<Object> out = new ArrayList<>();
             Set<Object> s = chunks.get(pos.toLong());
@@ -142,7 +134,7 @@ public final class WireIndex {
         }
     }
 
-    /** localNetSet, with the networks that may have work. */
+    /** Synchronized localNetSet tracking networks that have ticking work. */
     public static final class Nets extends ReferenceOpenHashSet<Object> {
         private final transient ReferenceOpenHashSet<Object> awake = new ReferenceOpenHashSet<>();
 
@@ -167,7 +159,6 @@ public final class WireIndex {
             awake.add(net);
         }
 
-        /** What update has to visit: the idle ones would do nothing. */
         public synchronized Object[] due(Object[] type) {
             List<Object> out = new ArrayList<>();
             for (Iterator<Object> it = awake.iterator(); it.hasNext(); ) {

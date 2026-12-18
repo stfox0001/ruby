@@ -15,7 +15,7 @@ import org.spongepowered.asm.mixin.injection.Redirect;
 import rustcore.free.Threads;
 
 /**
- * Part 1e: ChunkMap.playerLoadedChunk walks entityMap.values() to show the entities of a chunk a player just got. In free mode it runs
+ * ChunkMap.playerLoadedChunk walks entityMap.values() to show the entities of a chunk a player just got. In free mode it runs
  * outside the window: on the Server thread in Global.serve (a chunk task: the chunk send of prepareTickingChunk, or C2ME's
  * onMakeChunkAccessible) and on a region thread (ChunkMap.move to updateChunkTracking), while region threads add and remove tracked
  * entities. The walk of the synchronized entityMap (SafeMaps) without its lock then broke: NullPointerException "this.wrapped is null"

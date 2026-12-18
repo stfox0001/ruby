@@ -9,7 +9,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import rustcore.free.Threads;
 
 /**
- * Item 21 (Create railway network): SignalPropagator walks TrackGraph edges and mutates Create.RAILWAYS.signalEdgeGroups, EdgeData,
+ * SignalPropagator walks TrackGraph edges and mutates Create.RAILWAYS.signalEdgeGroups, EdgeData,
  * SignalBoundary and Train.updateSignalBlocks.
  */
 @Pseudo

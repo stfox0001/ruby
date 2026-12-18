@@ -23,11 +23,8 @@ import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
-/**
- * Deduplicated local report writer and zip packager for {@code ruby-reports/}.
- * Each distinct (modId, class#method, exceptionType) writes one sanitized report file;
- * subsequent occurrences increment the counter in place.
- */
+/** Deduplicated local report writer and zip packager for {@code ruby-reports/}.
+ * Writes one sanitized file per (modId, location, exceptionType) and updates its count in place. */
 public final class ReportStore {
     private static final DateTimeFormatter ZIP_TIME = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").withZone(ZoneOffset.UTC);
     private static final long REWRITE_THROTTLE_NS = 5_000_000_000L;
@@ -46,7 +43,6 @@ public final class ReportStore {
             Map<String, String> rubyProperties,
             Map<String, String> mods
     ) {
-        /** Collects JVM-level -Druby.* and -Drustcore.* properties, sorted and sanitized. */
         public static Map<String, String> collectRubyProperties() {
             Map<String, String> out = new TreeMap<>();
             for (String key : System.getProperties().stringPropertyNames()) {
@@ -143,8 +139,6 @@ public final class ReportStore {
             rec.dirty = true;
         }
         long now = System.nanoTime();
-        // Always write on first 10 occurrences (keeps tests and initial occurrences immediately up to date),
-        // then throttle rewrites to at most once every 5 seconds until flush().
         if (created[0] || count <= 10 || rec.dirty || (now - rec.lastWriteNs) >= REWRITE_THROTTLE_NS) {
             writeRecord(rec, now);
         } else {
@@ -267,7 +261,6 @@ public final class ReportStore {
         return s == null || s.isEmpty() ? "unknown" : s;
     }
 
-    /** Counts existing {@code .txt} report files in {@code dir}. */
     public static int countExistingReports(Path dir) {
         if (dir == null || !Files.isDirectory(dir)) return 0;
         try (Stream<Path> s = Files.list(dir)) {
@@ -277,10 +270,7 @@ public final class ReportStore {
         }
     }
 
-    /**
-     * Packages all {@code .txt} reports in {@code dir} into a zip file inside {@code dir}.
-     * Returns the created zip path, or {@code null} if there are no reports to package.
-     */
+    /** Zips all {@code .txt} reports in {@code dir}, returning the zip path or null if none exist. */
     public static Path zipReports(Path dir) throws IOException {
         if (dir == null || !Files.isDirectory(dir)) return null;
         List<Path> files;

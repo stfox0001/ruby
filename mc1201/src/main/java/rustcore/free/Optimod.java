@@ -16,19 +16,8 @@ public final class Optimod {
 
     private Optimod() {}
 
-    /**
-     * Inactive navigations of Canary / Radium / Lithium (mixin.entity.inactive_navigations). Called when a ServerLevel is made,
-     * after their constructor hook (rustcore.mixin.free.NavigationsMixin has a higher priority):
-     * <ul>
-     * <li>they replace navigatingMobs with a plain ReferenceOpenHashSet in their constructor hook; if that ran after SafeMaps.install,
-     * the concurrent set is put back (same content);
-     * <li>their activeNavigations set (ReferenceOpenHashSet, changed whenever a mob gets or drops a path, so on every region thread)
-     * becomes a SyncRefSet with the same content.
-     * </ul>
-     * Their rule itself stays: on a region thread rustcore's sendBlockUpdated walks only the navigating mobs of its own region and
-     * recomputes those whose shouldRecomputePath is true, which is false for every mob the mods count as inactive (no path); on the
-     * Server thread their own code walks activeNavigations.
-     */
+    /** Restores concurrent navigatingMobs and wraps Lithium-family level caches/sets for region
+     * threads while preserving their inactive navigation and server-thread cache rules. */
     public static void levelMade(ServerLevel level) {
         if (!Global.THREADS || FreeLevel.of(level) == null) return;
         FreeServerLevelAccess sl = (FreeServerLevelAccess) level;
@@ -59,7 +48,6 @@ public final class Optimod {
         }
     }
 
-    /** Calls WorldBorderListenerOnce.onAreaReplaced(border) of Lithium's listener (rustcore.mixin.free.BorderListenersMixin). */
     public static void borderReplaced(Object listener, Object border) {
         try {
             REPLACED.get(listener.getClass()).invoke(listener, border);
@@ -85,11 +73,7 @@ public final class Optimod {
         }
     };
 
-    /**
-     * Lithium's entity movement trackers (util.entity_movement_tracking) are shared through one Object2ReferenceOpenHashMap per entity
-     * section storage, sectionEntityMovementTrackers, which hoppers on every region thread fill at once (deduplicate) and empty (remove).
-     * It becomes a map with the same content whose methods take its lock.
-     */
+    /** Wraps Lithium's shared sectionEntityMovementTrackers map with a synchronized map. */
     private static void movementTrackers(ServerLevel level) {
         try {
             Object manager = fieldOfType(level, net.minecraft.world.level.entity.PersistentEntitySectionManager.class);
@@ -99,7 +83,7 @@ public final class Optimod {
             try {
                 f = storage.getClass().getDeclaredField("sectionEntityMovementTrackers");
             } catch (NoSuchFieldException e) {
-                return; // no Lithium entity movement tracking
+                return;
             }
             f.setAccessible(true);
             Object now = f.get(storage);
@@ -115,13 +99,7 @@ public final class Optimod {
         }
     }
 
-    /**
-     * Lithium-family alloc.chunk_random (Lithium, Harium, Canary, Radium) keeps one MutableBlockPos per level,
-     * randomPosInChunkCachedPos: tickChunk's random tick positions are written into it and read back. Region threads tick chunks of
-     * one level at once, so one thread read another's position, and LevelChunkSection.getBlockState got coordinates outside its
-     * section (ArrayIndexOutOfBoundsException in SimpleBitStorage). The field becomes a ThreadPos with the same coordinates:
-     * the mod's rule (no new BlockPos per random tick) stays, each thread has its own coordinates.
-     */
+    /** Replaces Lithium-family shared randomPosInChunk MutableBlockPos with a per-thread ThreadPos. */
     private static void randomPos(ServerLevel level) {
         for (Class<?> c = level.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
             for (Field f : c.getDeclaredFields()) {
@@ -142,18 +120,7 @@ public final class Optimod {
 
     private static volatile boolean familyLogged;
 
-    /**
-     * rustcore no longer switches any Lithium-family mixin off; each one it used to switch off is checked
-     * here once and named in the log with how free mode handles it.
-     * <ul>
-     * <li>alloc.chunk_ticking and Canary's chunk.replace_streams.servercore_compat hook ServerChunkCache.tickChunks, which free mode never
-     * calls (regions run RegionTick.chunks, which builds its own list and runs the same broadcast loop): inactive, nothing lost.
-     * <li>world.chunk_access caches chunks in fields of ServerChunkCache; region threads never reach its getChunk body
-     * (RegionChunkMixin cancels at HEAD), so the cache stays Server-thread only. That holds only while ServerChunkCache.mainThread is the
-     * Server thread: checked here, with a crash and a clear message otherwise.
-     * <li>util.world_border_listener: its listener map is locked by BorderListenersMixin (both Lithium and Canary class names).
-     * </ul>
-     */
+    /** Verifies Lithium-family chunk_access stays Server-thread-only and logs active hooks. */
     private static void lithiumFamily(ServerLevel level) {
         net.minecraft.server.level.ServerChunkCache cache = level.getChunkSource();
         boolean ticking = declares(net.minecraft.server.level.ServerChunkCache.class, "cachedChunkList");
@@ -235,7 +202,6 @@ public final class Optimod {
                             LOG.warn("ruby: ServerLevel.activeNavigations has type {}, not adapted", f.getType().getName());
                         }
                     } catch (NoSuchFieldException e) {
-                        // No Lithium-family mod with inactive navigations.
                     } catch (RuntimeException e) {
                         LOG.warn("ruby: cannot open ServerLevel.activeNavigations", e);
                     }

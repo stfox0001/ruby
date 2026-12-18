@@ -12,34 +12,21 @@ import net.minecraft.world.entity.ai.goal.WrappedGoal;
 import rustcore.PathRequest;
 import sun.misc.Unsafe;
 
-/**
- * Kind PATHSPEC (plan 5.3): a predicted 400-byte path request and Rust's answer. The use site in PathSearch compares the real request
- * byte for byte and checks the reads before it builds a fresh Path. Frozen interface. Owner: part B.
- *
- * <p>Predicted: a running MeleeAttackGoal whose path timer runs out this tick ({@code ticksUntilNextPathRecalculation <= 1}) and whose
- * target moved at least one block since the last path (the 5 % random case is not guessed). MoveTowardsTargetGoal is not predicted: it
- * asks for a path only in start(), right after canUse() drew random numbers for the place (DefaultRandomPos), which a prediction made
- * before the mob ticks cannot know without replaying the mob's random (plan 5.4).
- *
- * <p>All of it runs on the owner thread except the Rust search in {@link LookBatch#run()}. A spec is used only when its batch's claim is
- * DONE, its item is OK, the request bytes are equal and PathSearch's own check of the reads holds; then it goes through the same trust
- * rules as any Rust answer. At most {@link #MAX_IN_FLIGHT} specs per owner thread exist (about 0.3 MB each).
- */
+/** Predicts melee path requests without replaying random; each owner stays thread-local except native search.
+ * Consumes only DONE, successful items with matching request bytes; caller still validates recorded reads. */
 public final class PathSpec {
     public static final int MAX_IN_FLIGHT = 8;
     private static final int NODE = 44, MAX_PATH = 4096, MAX_READS = 4096, MAX_COLUMNS = 1024;
     private static final Unsafe U = PathRequest.unsafe();
     private static final boolean ON = OrderedFlag.kind(Kind.PATHSPEC);
 
-    // Hit-rate counters, over all threads.
     static final AtomicLong PREDICTED = new AtomicLong(), REFUSED = new AtomicLong(), HITS = new AtomicLong(), NOT_READY = new AtomicLong(),
         FAILED = new AtomicLong(), KEY = new AtomicLong(), CHANGED = new AtomicLong(), UNUSED = new AtomicLong(), FULL = new AtomicLong();
 
-    /** The specs of one owner thread. */
     private static final class Owner {
         final Map<Mob, PathSpec> pending = new IdentityHashMap<>();
         final ArrayDeque<PathSpec> free = new ArrayDeque<>();
-        /** Given up but maybe still read by a running batch: back to free once their batch ended. */
+        /** Retired specs still referenced by an in-flight batch; reclaimed once the batch ends. */
         final ArrayDeque<PathSpec> later = new ArrayDeque<>();
         int made;
         long sweptAt = Long.MIN_VALUE;
@@ -80,7 +67,6 @@ public final class PathSpec {
             }
         }
 
-        /** Predictions of earlier ticks are dropped (they would still be correct, but keep memory). */
         void sweep(long now) {
             if (sweptAt == now) return;
             sweptAt = now;
@@ -98,7 +84,6 @@ public final class PathSpec {
 
     final long request, columns, out, reads;
     int columnsLength;
-    /** True while the buffers hold a gathered prediction. */
     boolean ready;
     LookBatch batch;
     int round;
@@ -114,13 +99,12 @@ public final class PathSpec {
         reads = U.allocateMemory(8 + 16L * MAX_READS);
     }
 
-    /** Its batch ran to the end or was used again (which C does only after the end). */
     boolean ended() {
         int state = batch.claim().state();
         return batch.round != round || state == Claim.DONE || state == Claim.CANCELLED;
     }
 
-    /** Fills a prediction for {@code mob} into the batch; false when the goal is not one that is predicted. */
+    /** Enqueues a predicted path request for mob into batch if its melee goal is due. */
     public static boolean predict(Mob mob, LookBatch batch) {
         if (!ON || batch.size() == LookBatch.MAX_ITEMS) return false;
         LivingEntity target = due(mob);
@@ -162,7 +146,6 @@ public final class PathSpec {
         return true;
     }
 
-    /** The target of a running MeleeAttackGoal that will look for a path in the mob's coming tick, or null. */
     private static LivingEntity due(Mob mob) {
         LivingEntity target = mob.getTarget();
         if (target == null || !(mob instanceof rustcore.mixin.ordered.PathSpecMobAccess goals)) return null;
@@ -177,7 +160,7 @@ public final class PathSpec {
         return null;
     }
 
-    /** The native address of the answer when the predicted request equals {@code request} and is still valid, else 0. */
+    /** Returns the native answer pointer if the prediction is DONE and matches request, else 0. */
     public long answer(long request) {
         if (!ready || batch == null || batch.round != round || batch.claim().state() != Claim.DONE) return 0;
         if (batch.status(item) != LookBatch.OK || U.getInt(item + LookBatch.ITEM_HEAD + 40) <= 0) return 0;
@@ -185,10 +168,8 @@ public final class PathSpec {
         return item + LookBatch.ITEM_HEAD;
     }
 
-    /**
-     * The use site (PathSearch, owner thread): when a prediction for this mob holds for {@code request}, copies its nodes and reads into
-     * {@code out} and {@code reads} and returns what NativeLib.path would have returned; else 0. The caller still checks the reads.
-     */
+    /** Owner-thread lookup: copies predicted nodes and reads into out/reads if request matches,
+     * returning the native path result or 0. Caller still validates reads. */
     public static int use(Mob mob, long request, long out, long reads) {
         Owner owner = OWNER.get();
         PathSpec spec = owner.pending.remove(mob);
@@ -217,17 +198,14 @@ public final class PathSpec {
         }
     }
 
-    /** A used prediction whose reads held. */
     public static void hit() {
         HITS.incrementAndGet();
     }
 
-    /** A prediction matched the request, but something it read has changed since. */
     public static void changed() {
         CHANGED.incrementAndGet();
     }
 
-    /** One line for the report: the hit rate decides whether pathspec stays opt-in (plan 5.3). */
     public static String report() {
         long predicted = PREDICTED.get(), hits = HITS.get();
         return String.format(java.util.Locale.ROOT,

@@ -9,26 +9,17 @@ import java.util.Set;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.Supplier;
 
-/**
- * Who may touch which region. One object, one short lock; waiting threads are woken with unpark.
- *
- * <p>A thread uses a region when it holds it (own region inside a unit, an entered region, a region the Server thread took) or when
- * it holds the STOP. At any moment at most one running thread uses a region or a lane. A waiting thread uses what it holds but does
- * not touch it; others may pass it only in two cases: the Server thread's chunk steps pass a thread that waits for a chunk (it lends
- * all it holds), and the oldest request of a proven circle of waits passes the next waiter in the circle (counted as {@link #nested}).
- * A waiting thread goes on only when no running thread uses anything it holds.
- *
- * <p>Waits for a region, the STOP, a lane or a chunk are edges of one graph. Only a real circle is broken.
- */
+/** Arbitrates region, STOP, lane and chunk ownership under one gate lock; at most one running thread uses each resource.
+ * Idle holders may be passed only by chunk steps while lending or by the oldest request in a cycle; resume waits for idle resources. */
 public final class Gate {
     public enum Kind { OWN, ENTER, STOP, LANE, CHUNK, STEP, TAKE }
 
-    /** Fallback wake-up: every wait checks again after this long, even without unpark. Counted when that found a grant. */
+    /** Fallback wake-up interval when an unpark is missed. */
     private static final long PARK_NS = 2_000_000;
 
     public static class Res {
         public final String name;
-        /** Threads holding it, in the order they got it; several only when somebody passed a waiting holder. */
+        /** Threads holding this resource; multiple only when passing a waiting holder. */
         final List<Ctx> holders = new ArrayList<>(2);
 
         Res(String name) {
@@ -47,14 +38,11 @@ public final class Gate {
         }
     }
 
-    /** A mod lane: a lock for shared mod state, taken before the unit where possible. */
+    /** Shared mod state lock, taken before a unit where possible. */
     public static final class Lane extends Res {
-        /**
-         * A short lane (saved data) is held only until the end of the entity, block entity or scheduled tick that took it
-         * ({@link Gate#releaseShort}), not until the unit ends.
-         */
+        /** Released at the end of the entity, block entity, or scheduled tick instead of the unit. */
         public final boolean shortHold;
-        /** Region threads queued for this lane; while one is, a holder that let it go queues behind it instead of taking it again at once. */
+        /** Queued region threads; while non-zero, a releasing holder queues behind them. */
         volatile int waiters;
 
         public Lane(String name) {
@@ -72,16 +60,11 @@ public final class Gate {
         final Ctx ctx;
         Res[] wants;
         final long seq;
-        /** Waiting holders this request may pass, given by a circle break. */
+        /** Waiting holders this request may pass due to cycle breaking. */
         final Set<Ctx> pass = new HashSet<>();
-        /** CHUNK: the chunk is there. */
         boolean ready;
-        /** CHUNK: the step that loads it. */
         Step step;
-        /**
-         * CHUNK through {@link Gate#lend}: true, with the section, level and chunk; its step is not known, so the queued steps of that
-         * section up to the last one that may be for this level and chunk count (null / ANY_CHUNK: unknown, matches every step).
-         */
+        /** Lend wait: matches queued steps of this section up to the last matching level/chunk. */
         boolean lends;
         long section;
         Object level;
@@ -94,38 +77,29 @@ public final class Gate {
             this.seq = seq;
         }
 
-        /**
-         * What is asked first, then its number and who asked. The old form ("STOP#118765 of Server region thread 1 for [STOP]"),
-         * right after "Server region thread 1 waits", read as if the thread waited for itself.
-         */
         @Override
         public String toString() {
             return kind + " " + java.util.Arrays.toString(wants) + " (#" + seq + ", asked by " + ctx + ")";
         }
     }
 
-    /**
-     * Chunk work of the Server thread that must enter the owner region of its section. The owner is looked up each time it is tried,
-     * because land may have changed. Refused steps stay queued; the owner then parks at its next safe point.
-     */
+    /** Server-thread chunk work that enters its section's owner region (re-resolved on retry).
+     * Refused steps stay queued while the owner parks at its next safe point. */
     public static final class Step {
-        /** Steps of one section run in the order they were asked for. */
+        /** Steps of a section run in submission order. */
         public final long section;
         final Supplier<Region> owner;
         final Lane lane;
         final Runnable body;
-        /** The waiting thread this step serves, or null. */
         Request forWaiter;
-        /** The Server thread's request when it tries this step; also holds the circle-break permission. */
         Request asServer;
         Region wanting;
-        /** Set under the lock when the body starts: a nested poll (body waits in managedBlock) must not run it again. */
+        /** Set under the gate lock when the body starts so nested polls do not re-run it. */
         boolean running;
         public boolean done;
 
-        /** No chunk known (a step or lend without one counts for every chunk of its section). */
+        /** Unknown chunk marker; matches every chunk of the section. */
         public static final long ANY_CHUNK = Long.MIN_VALUE;
-        /** The level and chunk this step is for, so a lend only waits on steps it can really wait on; null / ANY_CHUNK: unknown. */
         public final Object level;
         public final long chunk;
 
@@ -150,25 +124,22 @@ public final class Gate {
     private long seq;
     private int stopWanted;
     private Request serverStop;
-    /** The Server thread holds every region for its window; no region may begin a tick meanwhile. */
+    /** Server thread holds all regions for its window; no region may begin a tick. */
     private volatile boolean holdAll;
     private final Steps steps;
 
-    // Counters, under the lock.
     public long nested, grants, waits, timeoutGrants, breaks;
-    /** Server thread only: chunk steps run and the time in their bodies (while holding the step's region). */
     public long stepRuns, stepNanos;
-    /** When a region asked to park for the window last ended its tick (System.nanoTime). */
+    // Count successful tick bodies before the Server thread can take the region.
+    private long endedTicks;
+    public synchronized long endedTicks() { return endedTicks; }
+
     public volatile long lastParkAt;
-    /** How deep the Server thread is in step bodies (nested steps count), and the saved data lanes it took inside them. */
     private int serverStepDepth;
     private final List<Lane> serverLanes = new ArrayList<>();
     public long serverLaneTakes, serverLaneWaits, serverLaneWaitNanos, serverLanePassed;
-    /** Region threads' wait time per lane, nanoseconds, by the lane's name. */
     public final java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicLong> laneWaitNs = new java.util.concurrent.ConcurrentHashMap<>();
-    /** Short lanes given back before the unit's end, and the takes of a short lane that queued behind a waiter. */
     public long shortReleases, shortYields;
-    /** Last circle broken, for the log. */
     public String lastCircle = "";
 
     public Gate(Steps steps) {
@@ -177,13 +148,13 @@ public final class Gate {
         server.thread = Thread.currentThread();
     }
 
-    // Regions: only the Server thread adds and removes them.
+    // Region registration: Server thread only.
 
     public synchronized void register(Region r) {
         regions.add(r);
     }
 
-    /** Adds a new region that the Server thread holds at once, for a split. */
+    /** Registers a new region already held by the Server thread (for a split). */
     public synchronized void registerTaken(Region r) {
         regions.add(r);
         r.parkWanted = true;
@@ -199,7 +170,6 @@ public final class Gate {
         return regions.size();
     }
 
-    // Who uses what.
 
     private boolean uses(Ctx z, Res r) {
         if (r instanceof Region) return r.holders.contains(z) || stop.holders.contains(z);
@@ -219,12 +189,11 @@ public final class Gate {
         return z.waiting != null && (q.kind == Kind.STEP && z.lending || q.pass.contains(z));
     }
 
-    /** Threads that keep this request from being granted now. */
     private Set<Ctx> conflicts(Request q) {
         return conflicts(q, null);
     }
 
-    /** As above; mate counts as the caller itself (another context of the same thread). */
+    /** Threads blocking this request; mate is treated as the caller itself. */
     private Set<Ctx> conflicts(Request q, Ctx mate) {
         Set<Ctx> users = new LinkedHashSet<>();
         for (Res r : q.wants) usersOf(r, users);
@@ -234,10 +203,7 @@ public final class Gate {
         return users;
     }
 
-    /**
-     * A waiting thread may go on only while no running thread uses anything it holds. The users of each held resource as
-     * {@link #usersOf} names them, looked at in place (no set built: this runs for every lane a region thread takes).
-     */
+    /** True if any running thread uses a resource held by c. */
     private boolean resumeBlocked(Ctx c) {
         for (int i = 0, n = c.held.size(); i < n; i++) {
             Res r = c.held.get(i);
@@ -267,80 +233,44 @@ public final class Gate {
         return false;
     }
 
-    /**
-     * -Druby.free.parkFirst (default true). A queued Server thread step that wants a region keeps that
-     * region from its next unit (serverWants), so the step gets in between two units. While the window waits for the region to end its
-     * tick (parkWanted and still ticking), that only made the park longer: the region waited for the step, the step for the Server thread,
-     * which was busy with chunk work, and every other region, already parked, waited for this one. In load tests the cause
-     * "step wants region" was 4 to 8 s per 10 s summed over the region threads. Now a region that is asked to park ends its tick first;
-     * the step stays queued and runs when the region is parked (the Server thread holds every region in the window) or after it. A region
-     * that waits for a chunk is not affected: CHUNK waits lend the region to the step as before.
-     */
+    /** Defer ordinary steps during a pending park so the park does not wait on its own chunk work. */
     public static final boolean PARK_FIRST = !"false".equals(System.getProperty(rustcore.RubyProperties.key("ruby.free.parkFirst")));
 
-    /** Under the lock: a queued step of the Server thread holds this region back from its next unit. */
     private static boolean stepBlocks(Region r) {
         return r.serverWants != 0 && !(PARK_FIRST && r.parkWanted && r.ticking);
     }
 
-    /**
-     * Ordered STOP: first only regions behind schedule park; when none of them runs, all others park too. The window's STOP
-     * ({@link #wantWindowStop}) asks every region at once; the order only made sense while a STOP waited for whole units (with item
-     * yields every region is out within one item, so asking the others later only makes the window later).
-     */
+    /** Ordered STOP: behind-schedule regions park first unless a window STOP asks all at once. */
     private boolean mustPark(Region r) {
         return stopWanted > 0 && (windowStopWanted || r.behind || !behindRunning());
     }
 
-    // Safe points inside units (item yields).
-
-    /** Region.wanted bits: a STOP wants the region to park (mustPark), an ENTER waits for it, a Server thread step holds it back (stepBlocks). */
+    /** Region.wanted bits for STOP, ENTER, and Server-thread step demand. */
     public static final int WANT_STOP = 1, WANT_ENTER = 2, WANT_STEP = 4, WANT_ANY = WANT_STOP | WANT_ENTER | WANT_STEP;
-    /** Under the lock: some region may carry WANT_STOP (so the bits are cleared once no STOP is wanted any more). */
     private boolean stopMarked;
-    /** Units given back at an item end ({@link #yieldUnit}), under the lock. */
     public long yields;
-    /**
-     * Written under the lock by the Server thread ({@link #stepsDeferred(boolean)}); read under the lock by yieldUnit and without
-     * it as a hint by the region threads ({@link #stepsDeferred()}).
-     */
     private volatile boolean stepsDeferred;
 
-    /**
-     * Server thread: true while it runs a part in which it does not try its queued steps again (mc1211: the chunk part of a free
-     * global tick). A region that a queued step holds back (WANT_STEP) would, after a yield, wait idle until that part ends: its new OWN
-     * request is not grantable while the step is queued (stepBlocks), whatever else wanted it. yieldUnit refuses then, so the region goes
-     * on to its unit's end without yielding (never slower than without the yield). Set under the lock so that yieldUnit's decision and
-     * this flag are seen together.
-     */
+    /** Server thread: true while queued steps are deferred so yieldUnit will not park regions
+     * behind an unserviced WANT_STEP. Synchronized so yieldUnit sees this atomically. */
     public synchronized void stepsDeferred(boolean on) {
         stepsDeferred = on;
     }
 
-    /** {@link #stepsDeferred(boolean)}, read without the lock (a hint; yieldUnit decides again under the lock). */
     public boolean stepsDeferred() {
         return stepsDeferred;
     }
 
-    /**
-     * Under the lock: what keeps this region's next unit back now, exactly the tests of grantable for an OWN request except the holders
-     * (a yield gives those back itself). Region.wanted carries it to the region's thread without the lock.
-     */
     private int wantedNow(Region r, boolean stop) {
         return (stop ? WANT_STOP : 0) | (r.enterWants != 0 ? WANT_ENTER : 0) | (stepBlocks(r) ? WANT_STEP : 0);
     }
 
-    /** Under the lock: stores r's wanted bits after one of their inputs changed (enterWants, serverWants, parkWanted, ticking). */
     private void want(Region r) {
         int w = wantedNow(r, mustPark(r));
         if (r.wanted != w) r.wanted = w;
     }
 
-    /**
-     * Under the lock, from every wake-up while a STOP is wanted (and once after): the STOP bit depends on stopWanted, on behind and on
-     * whether a behind region still runs a unit, which change with any take or release, so all regions are looked at again. Nothing is
-     * done while no STOP is wanted (the common case).
-     */
+    /** Under the lock: recompute WANT_STOP bits across all regions while a STOP is active. */
     private void refreshStop() {
         boolean any = stopWanted > 0;
         if (!any && !stopMarked) return;
@@ -352,10 +282,7 @@ public final class Gate {
         stopMarked = any;
     }
 
-    /**
-     * Without the lock, by the context's own running thread (nobody else changes what a running thread holds, see
-     * {@link #shortDue}): false when {@link #yieldUnit} would refuse for what the unit holds (the STOP, a unit-long lane).
-     */
+    /** Unlocked check on the running thread: false if held resources forbid yielding. */
     public static boolean mayYield(Ctx c) {
         for (int i = 0, n = c.held.size(); i < n; i++) {
             Res x;
@@ -370,20 +297,8 @@ public final class Gate {
         return true;
     }
 
-    /**
-     * The region thread is at the end of an item (an entity, a chunk, a block entity, a block event, a wave of cells) and its
-     * region is wanted (Region.wanted, read without the lock). If, decided again under the lock, one of the given causes (WANT_* bits)
-     * really holds the region's next unit back, the unit is given back here as at the end of a unit (everything entered and the short
-     * lanes go with it) and begun again as beginUnit does, after whoever wanted the region had it: an ENTER, a Server thread step or a
-     * STOP now waits one item instead of the rest of the phase. Nothing changes for them: they get the region at a point where no item
-     * of it runs, as between two units.
-     *
-     * <p>Refused (false, nothing given back) while the unit holds anything but regions and short lanes: the STOP (a command, a dimension
-     * change or saved data read under it may be used after this item), a unit-long lane (a mod lane or saved data lane that is not
-     * short: the mod state it guards may be kept across items), and while a queued step holds the region back and the Server thread does
-     * not serve steps ({@link #stepsDeferred(boolean)}). The caller checks the holds the gate does not see (LEAF, scoped lanes,
-     * a wide Isolate unit, Ordered's look-ahead, lockstep, cells). Never on the Server thread (it cannot wait for itself).
-     */
+    /** Recheck demand under the gate lock and yield at an item boundary, releasing entered
+     * regions and short lanes. Never yields while holding STOP, unit-long lanes, or on Server. */
     public boolean yieldUnit(Ctx c, int causes) {
         Region r;
         Request q;
@@ -393,8 +308,6 @@ public final class Gate {
             int w = wantedNow(r, mustPark(r));
             if (r.wanted != w) r.wanted = w;
             if ((w & causes) == 0) return false;
-            // A queued step holds the region back and the Server thread does not serve steps now: the OWN request below would not be
-            // granted before that part ends, whatever else (an ENTER, a STOP) wanted the region; going on to the unit's end loses nothing.
             if ((w & WANT_STEP) != 0 && stepsDeferred) return false;
             for (int i = 0, n = c.held.size(); i < n; i++) {
                 Res x = c.held.get(i);
@@ -404,8 +317,7 @@ public final class Gate {
             releaseAll(c);
             c.inUnit = false;
             yields++;
-            // The wanter is still counted (enterWants, serverWants, stopWanted until it is granted), so this OWN request is not granted
-            // before the wanter had the region: no item of this region runs in between.
+            // The wanter stays counted until granted, so this OWN request cannot cut ahead of it.
             q = new Request(Kind.OWN, c, new Res[] {r}, ++seq);
             register(c, q);
         }
@@ -429,7 +341,6 @@ public final class Gate {
         }
     }
 
-    /** Returns what was not held before. */
     private List<Res> take(Ctx c, Res[] wants) {
         List<Res> added = new ArrayList<>(wants.length);
         for (Res r : wants) {
@@ -449,18 +360,12 @@ public final class Gate {
         c.stopPinned = false;
     }
 
-    /** Under the lock: something a waiter may wait for changed. */
     void changed() {
         wakeAll();
     }
 
-    /**
-     * Set by the Server thread around its wait loops (Global: lockstep, window park, shutdown); every gate change then unparks it. Outside
-     * them it is unparked only while one of its queued steps waits for a region (serverWants), so a step that a lend or a release lets
-     * pass runs at once also inside vanilla's waits (managedBlock, waitUntilNextTick). Its other work wakes it on its own path: Steps.add
-     * unparks it, chunk tasks go through BlockableEventLoop.tell, a failure unparks it (Global.fail, Isolate.failed). A missed wake costs
-     * at most the park of the loop, which is bounded.
-     */
+    /** True while the Server thread is in a wait loop; gate changes then unpark it.
+     * Outside loops, it is only unparked when a queued step waits for a region. */
     public volatile boolean serverWaits;
 
     private void wakeAll() {
@@ -473,13 +378,11 @@ public final class Gate {
         if (s != Thread.currentThread() && (serverWaits || stepWaits())) LockSupport.unpark(s);
     }
 
-    /** Under the lock: a queued step of the Server thread waits for a region (Gate.tryStep counts it in serverWants). */
     private boolean stepWaits() {
         for (Region r : regions) if (r.serverWants > 0) return true;
         return false;
     }
 
-    /** Waits until granted. Holds the lock only for checks. */
     private void await(Ctx c, Request q) {
         synchronized (this) {
             register(c, q);
@@ -487,13 +390,11 @@ public final class Gate {
         awaitRegistered(c, q);
     }
 
-    /** Under the lock: the thread waits from now on. */
     private void register(Ctx c, Request q) {
         c.waiting = q;
         c.lending = q.kind == Kind.CHUNK;
         waiting.add(c);
         waits++;
-        // A new waiter may be passable now.
         wakeAll();
     }
 
@@ -520,7 +421,6 @@ public final class Gate {
                     Region r = (Region) q.wants[0];
                     why = mustPark(r) ? 0 : stepBlocks(r) ? 1 : r.enterWants != 0 ? 2 : !conflicts(q).isEmpty() ? 3 : 4;
                 }
-                // Granted although nobody signalled a change since the last check: a missing wake-up somewhere.
                 boolean unsignalled = !first && !c.woken;
                 first = false;
                 c.woken = false;
@@ -540,12 +440,8 @@ public final class Gate {
         }
     }
 
-    // Circles.
 
-    /**
-     * The requests whose grant this waiter needs. A chunk waiter needs its step, and before it every older step of the same section,
-     * since steps of a section never overtake each other.
-     */
+    /** Wait-graph edges for cycle detection; chunk waits include all older steps of the section. */
     private List<Request> edges(Ctx a) {
         Request q = a.waiting;
         if (q == null || q.kind == Kind.OWN) return List.of();
@@ -556,10 +452,7 @@ public final class Gate {
             if (q.step.done) return List.of();
             wait = steps.upTo(q.step);
         } else if (q.lends) {
-            // A lender does not know which step loads its chunk: any step queued for the chunk's section may be it or one before it.
             wait = steps.queued(q.section);
-            // Steps are keyed by section only, for all levels; the lent chunk's step, if queued, waits for the older ones of the key,
-            // so the edges end at the last step that may be for the lent level and chunk. None queued: the lend waits on no step.
             int last = -1;
             for (int i = 0; i < wait.size(); i++) if (mayLoad(wait.get(i), q)) last = i;
             wait = wait.subList(0, last + 1);
@@ -574,7 +467,6 @@ public final class Gate {
         return out;
     }
 
-    /** May this step be (or come with) the load a lend waits for? Unknown level or chunk on either side counts as yes. */
     private static boolean mayLoad(Step s, Request q) {
         return (s.level == null || q.level == null || s.level == q.level)
             && (s.chunk == Step.ANY_CHUNK || q.chunk == Step.ANY_CHUNK || s.chunk == q.chunk);
@@ -595,7 +487,7 @@ public final class Gate {
         return false;
     }
 
-    /** If this waiter is part of a circle of waits, the oldest request in it may pass the next waiter. */
+    /** Breaks a wait cycle by letting its oldest request pass the next waiter. */
     private void breakCircle(Ctx start) {
         List<Ctx> path = new ArrayList<>();
         List<Request> via = new ArrayList<>();
@@ -612,9 +504,8 @@ public final class Gate {
         breaks++;
     }
 
-    // Region threads.
 
-    /** Before a region's tick. False if the region must park at tick end; it then does not tick. */
+    /** Starts a region tick; returns false if the region must park instead. */
     public synchronized boolean beginTick(Ctx c, Region r) {
         if (r.parkWanted || r.retired || holdAll || r.frozen()) {
             wakeAll();
@@ -631,6 +522,7 @@ public final class Gate {
     public synchronized void endTick(Ctx c) {
         if (!c.held.isEmpty() || c.inUnit) throw new IllegalStateException(c + " ends a tick holding " + c.held);
         if (c.own.parkWanted) lastParkAt = System.nanoTime();
+        if (!c.own.failing) endedTicks++;
         c.own.ticking = false;
         c.own.failing = false;
         want(c.own);
@@ -638,7 +530,7 @@ public final class Gate {
         wakeAll();
     }
 
-    /** Starts a unit of the own region, with the lanes it needs taken first. Holds nothing while it waits. */
+    /** Starts a unit for the own region with required lanes; holds nothing while waiting. */
     public void beginUnit(Ctx c, Lane... lanes) {
         Res[] wants = new Res[lanes.length + 1];
         wants[0] = c.own;
@@ -659,10 +551,7 @@ public final class Gate {
         }
     }
 
-    /**
-     * beginUnit that never waits, for a region tick that runs on the Server thread (it cannot wait for itself). False means:
-     * something wants the region first (a step, an ENTER, the STOP); the caller serves the steps and tries again.
-     */
+    /** Non-blocking beginUnit for a region tick running inline on the Server thread. */
     public synchronized boolean tryBeginUnit(Ctx c, Lane... lanes) {
         if (c.inUnit || !c.held.isEmpty()) throw new IllegalStateException(c + " starts a unit holding " + c.held);
         Res[] wants = new Res[lanes.length + 1];
@@ -675,55 +564,41 @@ public final class Gate {
         return true;
     }
 
-    /** Ends the unit: everything entered, the STOP and the lanes are given back. */
+    /** Ends the unit and releases all held regions, STOP, and lanes. */
     public synchronized void endUnit(Ctx c) {
         releaseAll(c);
         c.inUnit = false;
         wakeAll();
     }
 
-    /**
-     * {@link #endUnit} for a unit whose body threw. The region is marked failing in the same lock hold that
-     * gives it back, so no window STOP can be granted between this and the region's {@link #endTick} ({@link #tryStopWindow} refuses while
-     * a region fails). Without the mark the thread holds nothing from here until its tick's catch has handed the throw to the Server thread
-     * (Global.fail, after RuntimeDetect wrote its report, milliseconds), and the STOP was granted in that gap: the whole window body ran with
-     * the failure not yet known. Park mode never had the gap (tryTakeAll waits for endTick, and the failure is published before it).
-     */
+    /** endUnit for a failed unit: marks the region failing under the same lock so no window STOP
+     * can be granted before endTick publishes the failure. */
     public synchronized void endUnitFailed(Ctx c) {
         if (c.own != null) c.own.failing = true;
         endUnit(c);
     }
 
-    /**
-     * First in a region tick's catch, for a throw from outside any unit (the code between units). Marks the
-     * region failing (no window STOP is granted from now on until its endTick), and, if a window STOP was granted while this thread was
-     * between units, waits until the Server thread gives it back (released, or upgraded to a full park: Global.upgrade, stopToPark): the
-     * catch (RuntimeDetect, Isolate.mayIsolate, freeze) then never runs beside a window body, as in park mode. The failure is found by the
-     * upgrade wait or the next window, before any further window body runs. Rare (a throw between units is a bug of this mod), so a polling
-     * wait; holds nothing while it waits.
-     */
+    /** Marks a region failing after a throw between units and waits for any granted window STOP
+     * to release so failure handling never runs concurrently with a window body. */
     public void failing(Ctx c) {
         while (true) {
             synchronized (this) {
                 if (c.own != null) c.own.failing = true;
-                // Only a granted STOP: one merely asked is never granted now (the mark), and the Server thread's wait finds the failure.
                 if (!windowStopGranted()) return;
             }
             LockSupport.parkNanos(this, PARK_NS);
         }
     }
 
-    /** Under the lock: the Server thread's window STOP is asked for or held. */
     private boolean windowStopHeld() {
         return windowStopWanted || windowStopGranted();
     }
 
-    /** Under the lock: the Server thread holds the window STOP (granted by tryStopWindow, until releaseWindow or stopToPark). */
     private boolean windowStopGranted() {
         return holdAll && server.held.contains(stop);
     }
 
-    /** Holds the region until the unit ends. The caller must look up the owner again afterwards: land may have changed. */
+    /** Enters a foreign region until unit end; caller must re-check ownership afterwards. */
     public void enter(Ctx c, Region r) {
         Request q;
         synchronized (this) {
@@ -747,7 +622,7 @@ public final class Gate {
         }
     }
 
-    /** Gives back one region entered by mistake (it was retired meanwhile). */
+    /** Releases a region entered before it was retired. */
     public synchronized void leave(Ctx c, Region r) {
         if (c.own == r && c.inUnit) return;
         r.holders.remove(c);
@@ -755,20 +630,16 @@ public final class Gate {
         wakeAll();
     }
 
-    /** Whether c holds the STOP now (every other region stands still), read under the lock. */
     public synchronized boolean holdsStop(Ctx c) {
         return c.held.contains(stop);
     }
 
-    /** All other regions stand still until the unit ends (also when the STOP is held already for one task only: it is then kept). */
+    /** Acquires STOP until unit end (pinning any task-scoped STOP already held). */
     public void stopAll(Ctx c) {
         stop(c, true);
     }
 
-    /**
-     * The STOP for one server task run in place. True if it was taken for this task alone: give it back with {@link #endTaskStop}
-     * when the task returns. False if the unit held it before (it stays).
-     */
+    /** Acquires STOP for a single server task; returns true if the caller must call endTaskStop. */
     public boolean stopForTask(Ctx c) {
         synchronized (this) {
             if (c.held.contains(stop)) return false;
@@ -778,20 +649,14 @@ public final class Gate {
         return true;
     }
 
-    /**
-     * After a task whose STOP {@link #stopForTask} took: gives back only the STOP (the own region, entered regions and lanes stay),
-     * unless a stopAll inside the task wants it until the unit ends.
-     */
+    /** Releases a task-scoped STOP unless pinStop or stopAll pinned it for the unit. */
     public synchronized void endTaskStop(Ctx c) {
         if (c.stopPinned || !stop.holders.remove(c)) return;
         c.held.remove(stop);
         wakeAll();
     }
 
-    /**
-     * the unit keeps the STOP it holds until the unit ends, also when it was taken for one server task only (stopForTask):
-     * a saved data object read under it may be used after the task, and without the STOP or its lane another region could use it too.
-     */
+    /** Pins a held STOP until unit end so state read under it stays protected. */
     public synchronized void pinStop(Ctx c) {
         if (c.held.contains(stop)) c.stopPinned = true;
     }
@@ -819,13 +684,8 @@ public final class Gate {
         }
     }
 
-    /**
-     * The Server thread is about to use what a saved data lane guards. Inside a step body it takes the lane until the step ends,
-     * after every region thread that holds it has ended its unit or waits in the gate (a waiting holder is paused at a gate call, as a
-     * lender is for steps; passing it also keeps a region that waits for this step's region from closing a circle). Meanwhile it serves
-     * other steps (serve), as the window park does. Outside a step body (and outside the window, where no region runs) it takes nothing
-     * and returns false. Returns true when it holds the lane.
-     */
+    /** Server thread: acquires a saved-data lane inside a step body, passing waiting holders
+     * while serving other steps. Returns false outside a step body. */
     public boolean serverLane(Lane lane, Runnable serve) {
         long t0 = 0;
         boolean passed = false;
@@ -853,7 +713,7 @@ public final class Gate {
                 passed = false;
             }
             boolean was = serverWaits;
-            serverWaits = true; // a release (endUnit, a waiter) wakes this loop
+            serverWaits = true;
             serverWantsLane = lane;
             try {
                 serve.run();
@@ -865,35 +725,24 @@ public final class Gate {
         }
     }
 
-    /** whether any thread holds this lane, read under the gate's lock (the holders list is changed under it). */
     public synchronized boolean laneHeld(Lane lane) {
         return !lane.holders.isEmpty();
     }
 
-    /** The STOP resource (a unit that holds it needs no lane). */
     public Res stopRes() {
         return stop;
     }
 
-    /** A lane taken inside a unit. */
     public void lane(Ctx c, Lane lane) {
         lane(c, lane, false);
     }
 
-    /**
-     * As {@link #lane(Ctx, Lane)}; scoped: taken for one merged mod method and given back when it returns (ModLanes.scope,
-     * {@link #releaseScoped}). Such a lane is not queued round by round when free (unlike short lanes): it is held for
-     * microseconds and given back at once, so queueing behind a waiter made every call of every region wait for a park and a wake-up in turn
-     * (on an Ad Astra test the threads holding Ad Astra's planet data lane waited so in getEntities, and the planet data waits went
-     * from 4 s to 11 s per 37 s). Nor does it start the slice of the short lanes.
-     */
+    /** Acquires a lane; scoped lanes are released on method return and skip round-robin
+     * queueing and short-lane slice tracking. */
     public void lane(Ctx c, Lane lane, boolean scoped) {
         Request q;
         synchronized (this) {
             if (lane.holders.contains(c)) return;
-            // The common case, a free lane taken by a running thread: what grantable decides for it (nobody else holds the lane, so no
-            // conflict; resumeBlocked), without the request and the sets it builds. Merged mod methods take scoped lanes tens of
-            // thousands of times a second.
             if (lane.holders.isEmpty() && (scoped || !lane.shortHold || lane.waiters == 0) && !resumeBlocked(c)) {
                 ++seq;
                 lane.holders.add(c);
@@ -902,8 +751,7 @@ public final class Gate {
                 return;
             }
             q = new Request(Kind.LANE, c, new Res[] {lane}, ++seq);
-            // A short lane given back at the end of an entity is asked for again at the next one; with another region queued
-            // for it, this one queues too, so the lane goes round instead of staying with the thread that reads it most.
+            // Queue behind existing waiters for short lanes so they rotate fairly.
             if ((scoped || !lane.shortHold || lane.waiters == 0) && grantable(c, q)) {
                 take(c, q.wants);
                 if (lane.shortHold && !scoped) shortTaken(c);
@@ -922,7 +770,6 @@ public final class Gate {
         }
     }
 
-    /** Under the lock: c got a short lane; the first one starts its slice. */
     private static void shortTaken(Ctx c) {
         if (!c.shortLanes) {
             c.shortLanes = true;
@@ -930,12 +777,7 @@ public final class Gate {
         }
     }
 
-    /**
-     * Should the thread give its short lanes back at the end of this entity? Only when another thread is queued for one of them
-     * and it has held them for slice nanoseconds: handing a lane over after every entity made two busy regions wait for each other at every
-     * entity (a 200-zombie region dropped to 15.8 TPS in a test); with nobody queued the lanes stay to the unit's end, as before.
-     * Read without the lock (a hint; the release itself takes it).
-     */
+    /** Unlocked hint: true when short lanes have been held for slice ns and another thread waits. */
     public static boolean shortDue(Ctx c, long slice) {
         if (!c.shortLanes || System.nanoTime() - c.shortSince < slice) return false;
         for (int i = 0, n = c.held.size(); i < n; i++) {
@@ -950,11 +792,7 @@ public final class Gate {
         return false;
     }
 
-    /**
-     * At the end of one entity, block entity or scheduled tick of a unit: the short lanes this thread holds are given back (saved
-     * data read in that entity's tick), so other regions that read the same saved data go on between this region's entities instead of
-     * after its whole unit. Only the thread itself calls this, while it runs; the region, the STOP and the other lanes stay held.
-     */
+    /** Releases short lanes at an entity/block-entity/scheduled tick boundary; caller's thread only. */
     public void releaseShort(Ctx c) {
         synchronized (this) {
             boolean any = false;
@@ -975,7 +813,6 @@ public final class Gate {
         }
     }
 
-    /** Under the lock: may z, queued in the gate, go on once lanes[from, to) are given back (releaseScoped)? */
     private static boolean wokenBy(Ctx z, Lane[] lanes, int from, int to) {
         Request q = z.waiting;
         if (q == null || q.kind != Kind.LANE) return true;
@@ -987,12 +824,8 @@ public final class Gate {
         return false;
     }
 
-    /**
-     * The lanes a merged mod method took for itself go back when it returns, not at the end of the
-     * entity or the unit (ModLanes.scope). Only the thread itself calls this, with lanes it took in that method; gen is
-     * {@link Ctx#releaseGen} when it took them: if lanes left this context since (a short release or the unit's end), they may have been
-     * taken again for something else, so they stay until the next of those.
-     */
+    /** Releases scoped lanes on method return if releaseGen still matches (no intervening
+     * short or unit release). Caller's thread only. */
     public void releaseScoped(Ctx c, Lane[] lanes, int from, int to, int gen) {
         synchronized (this) {
             if (c.releaseGen != gen) return;
@@ -1008,12 +841,7 @@ public final class Gate {
             for (Res r : c.held) if (r instanceof Lane l && l.shortHold) shortLeft = true;
             if (!shortLeft) c.shortLanes = false;
             scopedReleases++;
-            // A scoped release comes tens of thousands of times a second (every merged mod method of every entity): only the threads
-            // queued in the gate and a Server thread that waits for one of these lanes (serverLane) can go on because of it, so the
-            // Server thread is not woken at every call while it parks in its lockstep or window waits (wakeAll would, serverWaits).
-            // Only a thread whose request is not a lane request, wants one of these lanes, or holds one of them as well can go on because of
-            // this release; waking every queued thread at every call (hundreds of thousands a minute) made the threads queued for a saved
-            // data lane spin through the gate on a 4-core machine.
+            // Only wake waiters that can proceed from these lanes, avoiding unnecessary Server/waiter churn.
             for (Ctx z : waiting) {
                 if (!wokenBy(z, lanes, from, to)) continue;
                 z.woken = true;
@@ -1027,19 +855,17 @@ public final class Gate {
         }
     }
 
-    /** The lane the Server thread waits for in {@link #serverLane}, or null. */
     private volatile Lane serverWantsLane;
 
-    /** Lanes given back when the merged mod method that took them returned. */
     public long scopedReleases;
 
-    /** A worker needs the server's chunk executor. Read under the same lock as register and grant. */
+    /** True if any worker is lending while waiting for the server chunk executor. */
     public synchronized boolean hasChunkWaiter() {
         for (Ctx c : waiting) if (c.lending) return true;
         return false;
     }
 
-    /** Waits for a chunk the Server thread loads with the given step. Everything held is lent to the Server thread's chunk steps. */
+    /** Waits for a server chunk step, lending all held resources to Server chunk steps. */
     public void awaitChunk(Ctx c, Step step) {
         Request q;
         synchronized (this) {
@@ -1048,21 +874,16 @@ public final class Gate {
             step.forWaiter = q;
             step.asServer = new Request(Kind.STEP, server, stepWants(step), q.seq);
         }
-        // Queued before the wait starts, so the circle search sees it.
+        // Queue before waiting so cycle detection sees this step.
         steps.add(step);
         await(c, q);
     }
 
-    /**
-     * A region thread inside a unit waits for something only the Server thread can give (a chunk it loads through the original
-     * off-thread route). Meanwhile it lends all it holds to the Server thread's chunk steps, as for {@link #awaitChunk}; afterwards it goes on
-     * only when no step uses what it holds. Without a level and chunk, every step queued for the chunk's section is an edge of this wait in the circle search.
-     */
+    /** Lends held resources to Server chunk steps while waiting on an off-thread chunk load. */
     public <T> T lend(Ctx c, long section, java.util.function.Supplier<T> call) {
         return lend(c, section, null, Step.ANY_CHUNK, call);
     }
 
-    /** As above, for a chunk of a known level: only queued steps that may be for that level and chunk (and the older ones of the section) are edges. */
     public <T> T lend(Ctx c, long section, Object level, long chunk, java.util.function.Supplier<T> call) {
         Request q;
         synchronized (this) {
@@ -1083,12 +904,7 @@ public final class Gate {
         }
     }
 
-    // The window: all regions parked at the end of their tick, held by the Server thread.
-
-    /**
-     * Ordered parking for the window: first only the regions behind schedule are asked to park at the end of their tick; when none of them
-     * runs any more (or all is true), all regions are asked. Returns true when all regions were asked.
-     */
+    /** Requests tick-end parking for the window (behind-schedule regions first unless all is true). */
     public synchronized boolean windowPark(boolean all) {
         boolean behindTicking = false;
         if (!all) {
@@ -1111,7 +927,7 @@ public final class Gate {
         return true;
     }
 
-    /** True when every region is parked at the end of its tick; the Server thread then holds them all until {@link #releaseWindow}. */
+    /** Takes all regions once every region is parked at tick end, starting the window. */
     public synchronized boolean tryTakeAll() {
         for (Region r : regions) if (r.ticking || !r.parkWanted) return false;
         Request q = new Request(Kind.TAKE, server, regions.toArray(new Res[0]), 0);
@@ -1121,16 +937,11 @@ public final class Gate {
         return true;
     }
 
-    /** Ends the window: everything the Server thread holds is given back and all regions may tick again. */
     public synchronized void releaseWindow() {
         releaseWindow(List.of());
     }
 
-    /**
-     * Ends the window as {@link #releaseWindow()}, but the given regions stay asked to park (owed park): a region that was
-     * stopped mid-tick and has gone without its tick-boundary upkeep for too long, or that keeps land changes back, ends its current tick
-     * and then parks at its end until the next window, which it joins as a parked region.
-     */
+    /** Ends the window, keeping keepParked regions marked to park at their next tick end. */
     public synchronized void releaseWindow(Collection<Region> keepParked) {
         releaseAll(server);
         holdAll = false;
@@ -1141,22 +952,42 @@ public final class Gate {
         wakeAll();
     }
 
-    /**
-     * Read without the lock, as a hint for the scheduler: the window holds the regions (all parked at their tick end, or under
-     * the STOP with some stopped mid-tick); no region begins a tick meanwhile.
-     */
+    /** Releases non-reserved regions during a chunk wait while keeping swept areas held and parked. */
+    public synchronized void releaseForChunkWait(Set<Region> keep) {
+        if (!holdAll || serverStepDepth != 0 || server.held.contains(stop))
+            throw new IllegalStateException("chunk wait outside a full park");
+        for (java.util.Iterator<Res> it = server.held.iterator(); it.hasNext();) {
+            Res res = it.next();
+            if (res instanceof Region r && keep.contains(r)) continue;
+            res.holders.remove(server);
+            it.remove();
+        }
+        server.releaseGen++;
+        holdAll = false;
+        for (Region r : regions) {
+            r.parkWanted = keep.contains(r) && !r.retired;
+            want(r);
+        }
+        wakeAll();
+    }
+
+    /** Requests all regions to park before releasing Server holds after a chunk wait. */
+    public synchronized void reparkAfterChunkWait() {
+        windowPark(true);
+        releaseAll(server);
+        wakeAll();
+    }
+
+    /** Unlocked hint: true while the window holds all regions and blocks new ticks. */
     public boolean holdsAll() {
         return holdAll;
     }
 
-    /** Regions now registered (VOID included), a copy. */
     public synchronized List<Region> regionsNow() {
         return new ArrayList<>(regions);
     }
 
-    // The Server thread.
 
-    /** Under the lock, when a step is queued. */
     void prepare(Step s) {
         if (s.asServer == null) s.asServer = new Request(Kind.STEP, server, stepWants(s), ++seq);
     }
@@ -1166,12 +997,12 @@ public final class Gate {
         return s.lane == null ? new Res[] {r} : new Res[] {r, s.lane};
     }
 
-    /** Runs the step if its region (and lane) can be entered now; otherwise it stays queued and the region parks at its next safe point. */
+    /** Runs a chunk step if its region and lane are free; otherwise queues demand on the region. */
     public boolean tryStep(Step s) {
         return tryStep(s, null);
     }
 
-    /** As above; mate is another context of the Server thread (the region tick it runs), which a step may pass. */
+    /** Like tryStep(Step), treating mate (inline Server region tick) as passable. */
     public boolean tryStep(Step s, Ctx mate) {
         List<Res> taken;
         synchronized (this) {
@@ -1214,13 +1045,12 @@ public final class Gate {
             stepRuns++;
             synchronized (this) {
                 serverStepDepth--;
-                // The lanes this step took (serverLane) end with it.
                 while (serverLanes.size() > laneMark) {
                     Lane l = serverLanes.remove(serverLanes.size() - 1);
                     l.holders.remove(server);
                     server.held.remove(l);
                 }
-                // Only what the step took: the Server thread may hold regions for a land change meanwhile.
+                // Release only resources taken by this step; Server may hold others for land changes.
                 for (Res r : taken) {
                     r.holders.remove(server);
                     server.held.remove(r);
@@ -1234,7 +1064,7 @@ public final class Gate {
         return true;
     }
 
-    /** The window: asks all regions to park at their next safe point. */
+    /** Requests all regions to stop at their next safe point. */
     public synchronized void wantStop() {
         if (serverStop != null) return;
         serverStop = new Request(Kind.STOP, server, new Res[] {stop}, ++seq);
@@ -1242,7 +1072,7 @@ public final class Gate {
         wakeAll();
     }
 
-    /** True when the Server thread holds the STOP. Never waits, so the caller can keep serving chunk steps. */
+    /** Non-blocking STOP acquisition for the Server thread. */
     public synchronized boolean tryStop() {
         if (serverStop == null) throw new IllegalStateException("wantStop first");
         if (!conflicts(serverStop).isEmpty()) return false;
@@ -1253,7 +1083,7 @@ public final class Gate {
         return true;
     }
 
-    /** For merge, split and FOLD: the regions park at the end of their tick. */
+    /** Requests tick-end parking for the given regions (merge, split, fold). */
     public synchronized void wantPark(Collection<Region> rs) {
         for (Region r : rs) {
             r.parkWanted = true;
@@ -1262,7 +1092,7 @@ public final class Gate {
         wakeAll();
     }
 
-    /** True when all these regions are parked at tick end and the Server thread holds them. */
+    /** Non-blocking take of regions once all are parked at tick end. */
     public synchronized boolean tryTake(Collection<Region> rs) {
         Request q = new Request(Kind.TAKE, server, rs.toArray(new Res[0]), 0);
         for (Region r : rs) if (r.ticking || !r.parkWanted) return false;
@@ -1279,19 +1109,9 @@ public final class Gate {
         wakeAll();
     }
 
-    // The window under a STOP at safe points (item ends) instead of a park at every tick end.
-
-    /**
-     * True while the Server thread's window STOP is wanted; then every region carries WANT_STOP at once (no behind-first order,
-     * see {@link #mustPark}).
-     */
     private boolean windowStopWanted;
 
-    /**
-     * Server thread, after the grace: asks every region to stop at its next safe point (an item end, a unit end, its tick end),
-     * for the window. The caller has asked every region to park already (windowPark(true)), so no region begins a new tick meanwhile; a
-     * region that is at its tick end stays parked there. {@link #tryStopWindow} takes it; {@link #cancelWindowStop} withdraws it.
-     */
+    /** Requests every region to stop at its next safe point for the window (after windowPark(true)). */
     public synchronized void wantWindowStop() {
         if (serverStop != null) return;
         serverStop = new Request(Kind.STOP, server, new Res[] {stop}, ++seq);
@@ -1300,17 +1120,12 @@ public final class Gate {
         wakeAll();
     }
 
-    /**
-     * Never waits. When no thread holds a region any more (every region is parked at its tick end or waits, holding nothing, at a
-     * safe point of its tick), the Server thread holds the STOP and no region may begin a tick until {@link #releaseWindow} (holdAll, as in
-     * the full window). Returns the regions that were stopped in the middle of their tick (ticking: they wait in the gate for their own
-     * region at an item end or a unit start), in registration order; the others are parked at their tick end. Null while not granted.
-     */
+    /** Non-blocking window STOP acquisition; returns regions stopped mid-tick, or null if
+     * not yet grantable. Holds all regions until releaseWindow. */
     public synchronized List<Region> tryStopWindow() {
         if (serverStop == null) throw new IllegalStateException("wantWindowStop first");
         if (!conflicts(serverStop).isEmpty()) return null;
-        // A region whose tick threw and has not reached its endTick (its failure may not be published yet) is never
-        // stopped: the window waits for that tick end, as park mode does, and finds the failure first.
+        // Never stop a failing region mid-tick; wait for its endTick so the failure is observed first.
         for (Region r : regions) if (r.failing) return null;
         take(server, serverStop.wants);
         serverStop = null;
@@ -1323,7 +1138,7 @@ public final class Gate {
         return mid;
     }
 
-    /** Withdraws a window STOP that was asked for and not taken (the window took the full park instead, or the server fails). */
+    /** Withdraws a pending window STOP request. */
     public synchronized void cancelWindowStop() {
         if (serverStop == null || !windowStopWanted) return;
         serverStop = null;
@@ -1332,11 +1147,7 @@ public final class Gate {
         wakeAll();
     }
 
-    /**
-     * In a window held by the STOP, something needs every region at its tick end after all (a save, see Global.fullParkNow): the
-     * STOP goes back, every region is asked to park, and no region may begin a tick (holdAll stays), so the regions that were stopped run
-     * to the end of their tick; the caller then waits for {@link #tryTakeAll} as the window park does.
-     */
+    /** Releases window STOP while keeping holdAll so mid-tick regions finish and park at tick end. */
     public synchronized void stopToPark() {
         if (stop.holders.remove(server)) server.held.remove(stop);
         holdAll = true;
@@ -1347,22 +1158,18 @@ public final class Gate {
         wakeAll();
     }
 
-    /** Is the Server thread inside a step body now (it may hold a region for the step)? */
     public synchronized boolean inStep() {
         return serverStepDepth > 0;
     }
 
-    /** Whether the region is ticking now (stopped mid-tick, or running), under the lock. */
     public synchronized boolean ticking(Region r) {
         return r.ticking;
     }
 
-    /** What the Server thread holds now (a copy). */
     public synchronized Set<Res> serverHeld() {
         return new HashSet<>(server.held);
     }
 
-    /** Gives back all the Server thread holds except what it held before (a land change inside a step or inside the window). */
     public synchronized void releaseServerExcept(Set<Res> keep) {
         for (java.util.Iterator<Res> it = server.held.iterator(); it.hasNext();) {
             Res r = it.next();
@@ -1373,24 +1180,18 @@ public final class Gate {
         wakeAll();
     }
 
-    /** Gives back all the Server thread holds. */
     public synchronized void releaseServer() {
         releaseAll(server);
         wakeAll();
     }
 
-    // Checks.
-
-    /** May this thread touch this region or lane right now? */
+    /** True if c is running and currently holds or covers r. */
     public synchronized boolean mayTouch(Ctx c, Res r) {
         return c.waiting == null && uses(c, r);
     }
 
-    /**
-     * Server thread only, without the lock: does the Server thread (or mate, its inline region turn) hold r or the STOP? Only the Server
-     * thread changes what these two contexts hold (steps, the window, splits, the inline turn's units), and the Server thread never waits
-     * in the gate, so its own reads of their held lists are exact. Used by the tick mailbox (RegionTicks) and the foreign write counter.
-     */
+    /** Server thread only, unlocked: true if Server or its inline mate holds r or STOP.
+     * Safe because only the Server thread mutates these held lists. */
     public boolean serverHoldsUnlocked(Res r, Ctx mate) {
         List<Res> h = server.held;
         for (int i = 0, n = h.size(); i < n; i++) {
@@ -1404,7 +1205,6 @@ public final class Gate {
         return false;
     }
 
-    /** asked to park and still ticking (what a park wait waits for). */
     public synchronized boolean parkPending(Region r) {
         return r.parkWanted && r.ticking;
     }
@@ -1413,10 +1213,7 @@ public final class Gate {
         return r.parkWanted && !r.ticking;
     }
 
-    /**
-     * WATCHDOG: one thread's state in the gate, for a stall report: its own region, whether it is inside a unit, what it holds, and, if it
-     * waits, for what and who keeps that from being granted (the threads that use what it wants, or for a chunk the steps it needs).
-     */
+    /** Summarizes one thread's gate state and blockers for stall reports. */
     public synchronized String describe(Ctx c) {
         StringBuilder out = new StringBuilder();
         out.append(c).append(": own ").append(c.own).append(c.inUnit ? ", in a unit" : ", outside a unit").append(", holds ").append(c.held);
@@ -1448,11 +1245,7 @@ public final class Gate {
         return out.toString();
     }
 
-    /**
-     * Who waits for what, for a hang report: per waiting thread what it asked for, what it holds meanwhile and who keeps the request from
-     * being granted, each of those with whether it runs (inside or outside a unit) or waits itself, and what it holds. A request never
-     * waits for its own thread (conflicts leaves the asker out), so the asker is never among the threads it is blocked by.
-     */
+    /** Summarizes all waiting threads and their blockers for hang reports. */
     public synchronized String waits() {
         StringBuilder out = new StringBuilder();
         for (Ctx z : waiting) {
