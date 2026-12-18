@@ -1,10 +1,46 @@
 # Ruby
 
-Ruby is an optimization mod that lets a Minecraft server use more than one CPU core. It splits each world into regions and ticks regions that are far apart at the same time.
+Ruby is a mod for Forge and Fabric that brings Folia-style logic to Minecraft servers: it splits the world into regions and runs them on several CPU cores.
 
-The mod is installed on the server only. Players do not need it.
+## About
 
-## Versions
+When many people play a large modpack together, exploring new land and large numbers of mobs often make the game lag for everyone. A player fighting mobs far away or building machines can suddenly be hit by lag caused by someone else. Ruby was made to solve this kind of problem.
+
+## How It Works
+
+Ruby splits the world into regions that tick on separate threads. Players who are far apart are in different regions, each running on its own thread. In a region with many mobs, some of the work is shared with other cores as well.
+
+When one region gets busy, the other regions are affected much less than before, and a player exploring new land no longer freezes the whole server.
+
+## Installation
+
+Ruby is meant for multiplayer servers; in single player the difference is small.
+
+- Install it **on the server only**.
+- Players do **not** need to install it.
+
+## Compatibility
+
+Ruby has been tested with over 1,000 mods and several large modpacks. The problems we found were fixed. If something breaks with Ruby installed, please report it.
+
+## Supported Versions
+
+| Minecraft | Loader |
+|---|---|
+| 1.21 – 1.21.11 | Fabric/NeoForge |
+| 1.20.6 | Fabric/Forge |
+| 1.20.5 | Fabric |
+| 1.20 – 1.20.4 | Fabric/Forge |
+
+## Issues
+
+Please open an issue on [GitHub](https://github.com/stfox0001/ruby/issues) and include the output of `/ruby report`.
+
+## Credits
+
+- [Folia](https://github.com/PaperMC/Folia), for the idea of splitting the server into regions.
+
+## Source Branches
 
 | Minecraft | Loaders | Java | Branch |
 |---|---|---|---|
@@ -35,10 +71,6 @@ You need JDK 21 and [Rust](https://rustup.rs).
 The jar for NeoForge and Fabric is written to `build/libs`. It contains the Rust library for the system you build on. To add the library of the other system, build it there and pass `-PlinuxLib=<librustcore.so>` or `-PwindowsLib=<rustcore.dll>`.
 
 `./gradlew :core:modelTest` runs the model tests, which do not need the game.
-
-## Reporting issues
-
-Use the [issue tracker](https://github.com/stfox0001/ruby/issues). Run `/ruby report` on the server and attach the zip file it creates, together with your `latest.log`.
 
 ## License
 
