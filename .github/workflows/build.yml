@@ -1,0 +1,119 @@
+# Builds the released jar for Minecraft 1.21.x from the public source only.
+# The commits below are the sources of Ruby 1.0.0. Each step runs on GitHub's own machines.
+name: Build Ruby for Minecraft 1.21.x
+
+on:
+  push:
+    branches: ['1.21.x']
+    paths: ['.github/workflows/build.yml', 'pack121x/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUST_VERSION: '1.100.1'
+  NATIVE_COMMIT: 7e033165ecfcb24611d63067ac8be67ec441d314
+
+jobs:
+  windows-library:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: '${{ env.NATIVE_COMMIT }}', persist-credentials: false }
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with: { distribution: temurin, java-version: '21' }
+      - name: Build rustcore.dll
+        shell: bash
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+          ./gradlew cargoBuild --no-daemon
+          sha256sum build/cargo/release/rustcore.dll | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: rustcore-windows, path: build/cargo/release/rustcore.dll, if-no-files-found: error }
+
+  linux-library:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: '${{ env.NATIVE_COMMIT }}', persist-credentials: false }
+      # An old build system, so that the library also loads on older Linux servers (glibc 2.17).
+      - name: Build librustcore.so
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src/native -e RUST_VERSION \
+            quay.io/pypa/manylinux2014_x86_64@sha256:87d00d62fe5a878c2ac82a1b6dd025b930ff665db6204298eff11f5d13cd0c35 bash -euc '
+              curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$RUST_VERSION"
+              . "$HOME/.cargo/env"
+              export RUSTFLAGS="--remap-path-prefix=$HOME=. --remap-path-prefix=/src=. --remap-path-prefix=$HOME/.cargo=. --remap-path-prefix=$HOME/.rustup=. -Cstrip=symbols"
+              cargo build --release --lib --locked --target-dir /src/build/cargo
+            '
+          sha256sum build/cargo/release/librustcore.so | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: rustcore-linux, path: build/cargo/release/librustcore.so, if-no-files-found: error }
+
+  minecraft:
+    needs: [windows-library, linux-library]
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - { minecraft: '1.21.1', commit: 7e033165ecfcb24611d63067ac8be67ec441d314 }
+          - { minecraft: '1.21.4', commit: 826017e53d2d4b86a66552883fe80d179cf6aea7 }
+          - { minecraft: '1.21.5', commit: f7c8b63f5509476177eec4ddc5a86dd4e06e14ec }
+          - { minecraft: '1.21.8', commit: 8a2b26d50473aa00356895b39a30ef6eeb83cdcf }
+          - { minecraft: '1.21.10', commit: 174f1b2c1e25cebab07d835936c92ef39f6e0543 }
+          - { minecraft: '1.21.11', commit: 434ac3eea64d52f55f133255a8a6b8c9cb9d701f }
+    name: Minecraft ${{ matrix.minecraft }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: '${{ matrix.commit }}', persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { pattern: rustcore-*, path: libs, merge-multiple: true }
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: |
+            17
+            21
+      - name: Build the Minecraft ${{ matrix.minecraft }} jar
+        run: bash ./gradlew oneJar --no-daemon -PwindowsLib="$PWD/libs/rustcore.dll" -PlinuxLib="$PWD/libs/librustcore.so"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: 'jar-${{ matrix.minecraft }}', path: 'build/libs/ruby-1.0.0-mc${{ matrix.minecraft }}.jar', if-no-files-found: error }
+
+  pack:
+    needs: minecraft
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: 7e033165ecfcb24611d63067ac8be67ec441d314, path: v1211, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: 826017e53d2d4b86a66552883fe80d179cf6aea7, path: v1214, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: f7c8b63f5509476177eec4ddc5a86dd4e06e14ec, path: v1215, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: 8a2b26d50473aa00356895b39a30ef6eeb83cdcf, path: v1218, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: 174f1b2c1e25cebab07d835936c92ef39f6e0543, path: v12110, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: 434ac3eea64d52f55f133255a8a6b8c9cb9d701f, path: v12111, persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { pattern: jar-*, path: base21, merge-multiple: true }
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with: { distribution: temurin, java-version: '21' }
+      - name: Pack one jar for Minecraft 1.21.x
+        run: |
+          bash ./v1211/gradlew -p pack121x pack121x --no-daemon
+          cd pack121x/build/libs
+          sha256sum ruby-1.0.0-mc1.21.x.jar | tee -a "$GITHUB_STEP_SUMMARY"
+      # Signed proof that this file came from this workflow: gh attestation verify <jar> -R stfox0001/ruby
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with: { subject-path: 'pack121x/build/libs/ruby-1.0.0-mc1.21.x.jar' }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: 'ruby-1.0.0-mc1.21.x', path: 'pack121x/build/libs/ruby-1.0.0-mc1.21.x.jar', if-no-files-found: error }
