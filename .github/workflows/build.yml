@@ -80,7 +80,15 @@ jobs:
         if: matrix.minecraft == '1.20.6'
         run: cp gradle/wrapper/gradle-wrapper.jar forge1201/gradle/wrapper/
       - name: Build the Minecraft ${{ matrix.minecraft }} jar
-        run: bash ./gradlew oneJar --no-daemon -PwindowsLib="$PWD/libs/rustcore.dll" -PlinuxLib="$PWD/libs/librustcore.so"
+        run: |
+          build() { bash ./gradlew oneJar --no-daemon -PwindowsLib="$PWD/libs/rustcore.dll" -PlinuxLib="$PWD/libs/librustcore.so"; }
+          build
+          # MixinGradle only uses its name table if the file exists before compiling, so a clean checkout needs a second pass.
+          case '${{ matrix.minecraft }}' in 1.20.2|1.20.4)
+            build
+            unzip -p build/libs/ruby-1.0.0-mc${{ matrix.minecraft }}.jar rustcore/mixin/free/TeleportConnectionMixin.class > check.class
+            grep -q f_9743_ check.class || { echo '::error::The Forge mixins were not renamed'; exit 1; } ;;
+          esac
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: 'jar-${{ matrix.minecraft }}', path: 'build/libs/ruby-1.0.0-mc${{ matrix.minecraft }}.jar', if-no-files-found: error }
 
